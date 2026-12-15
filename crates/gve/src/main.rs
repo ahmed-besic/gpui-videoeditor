@@ -42,8 +42,21 @@ fn main() -> Result<()> {
                 OutputFormat::Raw => "out.bgra",
             };
             let out = flag("-o").map_or(default_out, |s| s.as_str());
-            let workers: u32 = flag("--workers").map_or(Ok(1), |s| s.parse())?;
+            let default_workers = std::thread::available_parallelism()
+                .map(|n| (n.get() as u32).saturating_sub(2).clamp(1, 3))
+                .unwrap_or(1);
+            let workers: u32 = flag("--workers").map_or(Ok(default_workers), |s| s.parse())?;
             let range = flag("--range").map(|s| parse_range(s)).transpose()?;
+
+            // When running multiple in-process isolated llvmpipe renderers, run each
+            // rasterizer inline on its worker thread (LP_NUM_THREADS=0) unless the caller
+            // explicitly configured LP_NUM_THREADS, avoiding N*cores thread oversubscription.
+            if workers > 1 && std::env::var_os("LP_NUM_THREADS").is_none() {
+                // SAFETY: called on the main thread in `main()` before spawning any threads.
+                unsafe {
+                    std::env::set_var("LP_NUM_THREADS", "0");
+                }
+            }
 
             let pixel_pipe = match std::env::var("GVE_PIPE").as_deref() {
                 Ok("bgra") => PixelPipe::Bgra,
@@ -85,9 +98,7 @@ fn render_cmd(
     config: RenderConfig,
 ) -> Result<()> {
     let start = Instant::now();
-    let total_frames = Scene::load(scene_path)?.meta.total_frames();
-    let (a, b) = range.unwrap_or((0, total_frames));
-    let timings = render::render_video(scene_path, a..b, out, config)?;
+    let timings = render::render_video(scene_path, range.map(|(a, b)| a..b), out, config)?;
     timings.report(start.elapsed());
     Ok(())
 }

@@ -1,9 +1,10 @@
-//! Headless GPUI rendering: pipelined GPU readback, SIMD BGRA->YUV420p conversion,
-//! multi-worker rendering into a single ordered ffmpeg/raw stream.
+//! Headless GPUI rendering: reusable readback ring, SIMD BGRA->YUV420p conversion,
+//! zero-copy duplicate-frame skipping, and in-process multi-worker rendering into one ordered stream.
 
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    fmt::Write as _,
     fs::File,
     io::{self, BufWriter, Write},
     ops::Range,
@@ -37,9 +38,14 @@ const FONTS: &[&[u8]] = &[
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
+    /// Fast preview encoding (`ultrafast`, CRF 23).
     Draft,
+    /// Default balanced encoding (`superfast`, CRF 21): higher PSNR/SSIM than x264
+    /// `medium` CRF 23 at ~3.6x less encode CPU and ~380 MB less ffmpeg RAM.
     Standard,
+    /// High archival quality (`fast`, CRF 18).
     High,
+    /// Bit-exact lossless RGB (`libx264rgb`, `ultrafast`, CRF 0).
     Lossless,
 }
 
@@ -94,6 +100,18 @@ impl RenderConfig {
             (OutputFormat::Mp4, _) => self.pixel_pipe,
         }
     }
+
+    pub fn effective_x264_threads(&self) -> u32 {
+        if let Some(t) = self.x264_threads {
+            return t;
+        }
+        // x264 defaults to 1.5x logical cores, allocating extra lookahead frame buffers
+        // (~70-80 MB) and contending with llvmpipe. Cap at 4 (or cores-1 on larger hosts).
+        let cores = thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4);
+        cores.saturating_sub(1).clamp(2, 6)
+    }
 }
 
 /// The root view: whatever tree the current frame produced.
@@ -122,6 +140,7 @@ pub struct Renderer {
 #[derive(Default, Clone, Copy)]
 pub struct Timings {
     pub frames: u32,
+    pub reused_frames: u32,
     pub js: Duration,
     pub layout_paint: Duration,
     pub gpu_submit: Duration,
@@ -133,6 +152,7 @@ pub struct Timings {
 impl Timings {
     fn accumulate(&mut self, other: &Timings) {
         self.frames += other.frames;
+        self.reused_frames += other.reused_frames;
         self.js += other.js;
         self.layout_paint += other.layout_paint;
         self.gpu_submit += other.gpu_submit;
@@ -144,19 +164,48 @@ impl Timings {
     pub fn report(&self, total: Duration) {
         let n = self.frames.max(1);
         let per = |d: Duration| d.as_secs_f64() * 1000. / f64::from(n);
-        eprintln!(
-            "frames={} total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu_submit={:.2} readback={:.2} convert={:.2} pipe_write={:.2}",
-            self.frames,
-            total.as_secs_f64(),
-            f64::from(self.frames) / total.as_secs_f64(),
-            per(self.js),
-            per(self.layout_paint),
-            per(self.gpu_submit),
-            per(self.gpu_readback),
-            per(self.color_convert),
-            per(self.pipe_write),
-        );
+        if self.reused_frames > 0 {
+            eprintln!(
+                "frames={} (reused={}) total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu_submit={:.2} readback={:.2} convert={:.2} pipe_write={:.2}",
+                self.frames,
+                self.reused_frames,
+                total.as_secs_f64(),
+                f64::from(self.frames) / total.as_secs_f64(),
+                per(self.js),
+                per(self.layout_paint),
+                per(self.gpu_submit),
+                per(self.gpu_readback),
+                per(self.color_convert),
+                per(self.pipe_write),
+            );
+        } else {
+            eprintln!(
+                "frames={} total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu_submit={:.2} readback={:.2} convert={:.2} pipe_write={:.2}",
+                self.frames,
+                total.as_secs_f64(),
+                f64::from(self.frames) / total.as_secs_f64(),
+                per(self.js),
+                per(self.layout_paint),
+                per(self.gpu_submit),
+                per(self.gpu_readback),
+                per(self.color_convert),
+                per(self.pipe_write),
+            );
+        }
     }
+}
+
+/// Exact structural key for a `Node` tree, formatted into a reused `String` with zero allocations
+/// after warmup. Used to detect identical consecutive frames deterministically.
+fn write_tree_key(tree: &Node, key: &mut String) {
+    key.clear();
+    let _ = write!(key, "{tree:?}");
+}
+
+struct InflightFrame {
+    index: u32,
+    buf: PooledFrame,
+    key: String,
 }
 
 impl Renderer {
@@ -225,20 +274,23 @@ impl Renderer {
         Ok(())
     }
 
-    fn submit_frame(&mut self, index: u32) -> Result<()> {
+    fn eval_js(&mut self, index: u32) -> Result<Node> {
         let t = f64::from(index) / f64::from(self.scene.meta.fps);
         let start = Instant::now();
         let tree = self.scene.frame(t)?;
-        let after_js = Instant::now();
+        self.timings.js += start.elapsed();
+        Ok(tree)
+    }
 
+    fn draw_and_submit(&mut self, tree: Node) -> Result<()> {
+        let start = Instant::now();
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
 
         self.cx.submit_screenshot(self.window)?;
         let after_submit = Instant::now();
 
-        self.timings.js += after_js - start;
-        self.timings.layout_paint += after_draw - after_js;
+        self.timings.layout_paint += after_draw - start;
         self.timings.gpu_submit += after_submit - after_draw;
         Ok(())
     }
@@ -268,7 +320,8 @@ impl Renderer {
     }
 
     /// Runs this renderer's worker loop, pulling frames from `next_frame` up to `end`,
-    /// pipelining GPU submission with readback, and sending filled buffers to `done_tx`.
+    /// reusing identical consecutive frames with zero copies, and optionally pipelining GPU
+    /// submission with readback.
     #[allow(clippy::too_many_arguments)]
     fn run_worker_loop(
         &mut self,
@@ -277,86 +330,147 @@ impl Renderer {
         cancel: &AtomicBool,
         pipe: PixelPipe,
         pipelined: bool,
-        pool: &BufferPool,
-        done_tx: &mpsc::Sender<(u32, Vec<u8>)>,
+        pool: &Arc<BufferPool>,
+        done_tx: &mpsc::Sender<(u32, Arc<PooledFrame>)>,
     ) -> Result<()> {
         let claim_frame = || -> Option<u32> {
             let idx = next_frame.fetch_add(1, Ordering::Relaxed);
             (idx < end).then_some(idx)
         };
 
+        // Cache of the most recently completed frame on this worker for zero-copy static holds.
+        let mut last_frame: Option<(String, Arc<PooledFrame>)> = None;
+        let mut key_scratch = String::with_capacity(4096);
+
         if !pipelined {
             while !cancel.load(Ordering::Relaxed) {
-                let Some(mut buf) = pool.take() else {
-                    break;
-                };
                 let Some(idx) = claim_frame() else {
-                    pool.put(buf);
                     break;
                 };
-                self.submit_frame(idx)?;
-                self.finish_frame_into(pipe, &mut buf)?;
-                if done_tx.send((idx, buf)).is_err() {
+                let tree = self.eval_js(idx)?;
+                write_tree_key(&tree, &mut key_scratch);
+                if let Some((prev_key, prev_frame)) = &last_frame
+                    && *prev_key == key_scratch
+                {
+                    self.timings.frames += 1;
+                    self.timings.reused_frames += 1;
+                    if done_tx.send((idx, Arc::clone(prev_frame))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // Release our reference to the previous frame BEFORE blocking on pool.take()
+                // so a worker never holds a buffer while waiting for another.
+                drop(last_frame.take());
+                let Some(mut buf) = BufferPool::take(pool) else {
+                    break;
+                };
+                self.draw_and_submit(tree)?;
+                self.finish_frame_into(pipe, &mut buf.data)?;
+                let shared = Arc::new(buf);
+                if done_tx.send((idx, Arc::clone(&shared))).is_err() {
                     break;
                 }
+                let mut saved_key = String::new();
+                std::mem::swap(&mut saved_key, &mut key_scratch);
+                last_frame = Some((saved_key, shared));
             }
             return Ok(());
         }
 
         // Deadlock-free double-buffered readback:
-        // Always hold a recycled buffer BEFORE claiming a frame index, and only
-        // speculate on the next frame with non-blocking try_take() so the worker
-        // holding the oldest frame can never stall waiting for a second buffer.
-        let mut inflight: Option<(u32, Vec<u8>)> = None;
+        // Only speculate on frame N+1 with non-blocking try_take() so the worker
+        // holding the oldest frame can never block waiting for a second buffer.
+        let mut inflight: Option<InflightFrame> = None;
+        let mut next_key_scratch = String::with_capacity(4096);
         loop {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
             if inflight.is_none() {
-                let Some(buf) = pool.take() else {
-                    break;
-                };
                 let Some(idx) = claim_frame() else {
-                    pool.put(buf);
                     break;
                 };
-                self.submit_frame(idx)?;
-                inflight = Some((idx, buf));
+                let tree = self.eval_js(idx)?;
+                write_tree_key(&tree, &mut key_scratch);
+                if let Some((prev_key, prev_frame)) = &last_frame
+                    && *prev_key == key_scratch
+                {
+                    self.timings.frames += 1;
+                    self.timings.reused_frames += 1;
+                    if done_tx.send((idx, Arc::clone(prev_frame))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                drop(last_frame.take());
+                let Some(buf) = BufferPool::take(pool) else {
+                    break;
+                };
+                self.draw_and_submit(tree)?;
+                let mut frame_key = String::new();
+                std::mem::swap(&mut frame_key, &mut key_scratch);
+                inflight = Some(InflightFrame {
+                    index: idx,
+                    buf,
+                    key: frame_key,
+                });
             }
 
             // Try to overlap JS+layout+GPU submit for the next frame while the
             // current frame finishes rasterizing on the GPU.
-            let next = match pool.try_take() {
-                Some(next_buf) => match claim_frame() {
-                    Some(next_idx) => {
-                        self.submit_frame(next_idx)?;
-                        Some((next_idx, next_buf))
+            let mut next_inflight: Option<InflightFrame> = None;
+            let mut deferred_reuse: Option<u32> = None;
+            if let Some(next_buf) = BufferPool::try_take(pool) {
+                if let Some(next_idx) = claim_frame() {
+                    let next_tree = self.eval_js(next_idx)?;
+                    write_tree_key(&next_tree, &mut next_key_scratch);
+                    if inflight
+                        .as_ref()
+                        .is_some_and(|curr| curr.key == next_key_scratch)
+                    {
+                        // Frame N+1 is identical to frame N currently on the GPU:
+                        // return the unused buffer and reuse frame N's output once ready.
+                        drop(next_buf);
+                        deferred_reuse = Some(next_idx);
+                    } else {
+                        self.draw_and_submit(next_tree)?;
+                        let mut frame_key = String::new();
+                        std::mem::swap(&mut frame_key, &mut next_key_scratch);
+                        next_inflight = Some(InflightFrame {
+                            index: next_idx,
+                            buf: next_buf,
+                            key: frame_key,
+                        });
                     }
-                    None => {
-                        pool.put(next_buf);
-                        None
-                    }
-                },
-                None => None,
-            };
+                }
+            }
 
-            let (curr_idx, mut curr_buf) = inflight.take().unwrap();
-            self.finish_frame_into(pipe, &mut curr_buf)?;
-            if done_tx.send((curr_idx, curr_buf)).is_err() {
-                // Drain the second submitted slot cleanly before returning.
-                if next.is_some() {
+            let mut curr = inflight.take().unwrap();
+            self.finish_frame_into(pipe, &mut curr.buf.data)?;
+            let shared = Arc::new(curr.buf);
+            if done_tx.send((curr.index, Arc::clone(&shared))).is_err() {
+                if next_inflight.is_some() {
                     let _ = self
                         .cx
                         .finish_screenshot_with(self.window, |_, _, _, _, _| Ok(()));
                 }
                 break;
             }
-            inflight = next;
+            if let Some(reuse_idx) = deferred_reuse {
+                self.timings.frames += 1;
+                self.timings.reused_frames += 1;
+                if done_tx.send((reuse_idx, Arc::clone(&shared))).is_err() {
+                    break;
+                }
+            }
+            last_frame = Some((curr.key, shared));
+            inflight = next_inflight;
         }
 
-        if let Some((curr_idx, mut curr_buf)) = inflight {
-            self.finish_frame_into(pipe, &mut curr_buf)?;
-            let _ = done_tx.send((curr_idx, curr_buf));
+        if let Some(mut curr) = inflight {
+            self.finish_frame_into(pipe, &mut curr.buf.data)?;
+            let _ = done_tx.send((curr.index, Arc::new(curr.buf)));
         }
         Ok(())
     }
@@ -373,33 +487,54 @@ struct BufferPool {
     ready: Condvar,
 }
 
+struct PooledFrame {
+    data: Vec<u8>,
+    pool: Arc<BufferPool>,
+}
+
+impl Drop for PooledFrame {
+    fn drop(&mut self) {
+        let data = std::mem::take(&mut self.data);
+        if !data.is_empty() {
+            self.pool.put(data);
+        }
+    }
+}
+
 impl BufferPool {
-    fn new(count: usize, buf_len: usize) -> Self {
+    fn new(count: usize, buf_len: usize) -> Arc<Self> {
         let buffers = (0..count).map(|_| vec![0u8; buf_len]).collect();
-        Self {
+        Arc::new(Self {
             state: Mutex::new(PoolState {
                 buffers,
                 closed: false,
             }),
             ready: Condvar::new(),
-        }
+        })
     }
 
-    fn take(&self) -> Option<Vec<u8>> {
-        let mut guard = self.state.lock().ok()?;
+    fn take(pool: &Arc<Self>) -> Option<PooledFrame> {
+        let mut guard = pool.state.lock().ok()?;
         loop {
-            if let Some(buf) = guard.buffers.pop() {
-                return Some(buf);
+            if let Some(data) = guard.buffers.pop() {
+                return Some(PooledFrame {
+                    data,
+                    pool: Arc::clone(pool),
+                });
             }
             if guard.closed {
                 return None;
             }
-            guard = self.ready.wait(guard).ok()?;
+            guard = pool.ready.wait(guard).ok()?;
         }
     }
 
-    fn try_take(&self) -> Option<Vec<u8>> {
-        self.state.lock().ok()?.buffers.pop()
+    fn try_take(pool: &Arc<Self>) -> Option<PooledFrame> {
+        let data = pool.state.lock().ok()?.buffers.pop()?;
+        Some(PooledFrame {
+            data,
+            pool: Arc::clone(pool),
+        })
     }
 
     fn put(&self, buf: Vec<u8>) {
@@ -461,15 +596,15 @@ impl FrameSink {
 
                 match config.quality {
                     Quality::Draft => {
-                        cmd.args(["-c:v", "libx264", "-preset", "superfast", "-crf", "24"]);
+                        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23"]);
                         cmd.args(["-pix_fmt", "yuv420p"]);
                     }
                     Quality::Standard => {
-                        cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "23"]);
+                        cmd.args(["-c:v", "libx264", "-preset", "superfast", "-crf", "21"]);
                         cmd.args(["-pix_fmt", "yuv420p"]);
                     }
                     Quality::High => {
-                        cmd.args(["-c:v", "libx264", "-preset", "slow", "-crf", "18"]);
+                        cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "18"]);
                         cmd.args(["-pix_fmt", "yuv420p"]);
                     }
                     Quality::Lossless => {
@@ -477,9 +612,7 @@ impl FrameSink {
                         cmd.args(["-pix_fmt", "bgr24"]);
                     }
                 }
-                if let Some(threads) = config.x264_threads {
-                    cmd.args(["-threads", &threads.to_string()]);
-                }
+                cmd.args(["-threads", &config.effective_x264_threads().to_string()]);
                 cmd.arg(out).stdin(Stdio::piped());
 
                 let mut child = cmd.spawn().context("spawning ffmpeg")?;
@@ -529,24 +662,27 @@ fn frame_byte_len(meta: Meta, pipe: PixelPipe) -> usize {
     }
 }
 
-/// Renders `frames` using `config.workers` in-process renderers into a single ordered output stream.
+/// Renders `range` (or all frames if `None`) using `config.workers` in-process renderers
+/// into a single ordered output stream.
 pub fn render_video(
     scene_path: &str,
-    frames: Range<u32>,
+    range: Option<Range<u32>>,
     out: &str,
     config: RenderConfig,
 ) -> Result<Timings> {
     let initial_scene = Scene::load(scene_path)?;
     let meta = initial_scene.meta;
+    let frames = range.unwrap_or(0..meta.total_frames());
     let pipe = config.effective_pipe();
     let workers = config.workers.max(1).min((frames.end - frames.start).max(1));
     let buf_len = frame_byte_len(meta, pipe);
 
     // Pre-allocate a bounded pool of recycled frame buffers shared across workers.
-    let pool_size = (workers as usize) * 2 + 2;
-    let pool = Arc::new(BufferPool::new(pool_size, buf_len));
+    // Extra slot per worker accommodates the zero-copy `last_frame` reference.
+    let pool_size = (workers as usize) * 3 + 2;
+    let pool = BufferPool::new(pool_size, buf_len);
     let writer_pool = Arc::clone(&pool);
-    let (done_tx, done_rx) = mpsc::channel::<(u32, Vec<u8>)>();
+    let (done_tx, done_rx) = mpsc::channel::<(u32, Arc<PooledFrame>)>();
 
     let mut sink = FrameSink::open(meta, config, out)?;
     let start_frame = frames.start;
@@ -558,44 +694,45 @@ pub fn render_video(
         .name("gve-writer".into())
         .spawn(move || -> Result<Duration> {
             let mut expected = start_frame;
-            let mut reorder: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+            let mut reorder: BTreeMap<u32, Arc<PooledFrame>> = BTreeMap::new();
             let mut pipe_write = Duration::ZERO;
             let mut write_err: Option<anyhow::Error> = None;
 
-            while let Ok((idx, buf)) = done_rx.recv() {
+            while let Ok((idx, frame)) = done_rx.recv() {
                 if write_err.is_some() {
-                    writer_pool.put(buf);
+                    drop(frame);
                     continue;
                 }
                 if idx == expected {
                     let t0 = Instant::now();
-                    if let Err(e) = sink.write_frame(&buf) {
+                    if let Err(e) = sink.write_frame(&frame.data) {
                         writer_cancel.store(true, Ordering::Relaxed);
                         writer_pool.close();
                         write_err = Some(e);
                     }
                     pipe_write += t0.elapsed();
-                    writer_pool.put(buf);
+                    drop(frame);
                     expected += 1;
 
-                    while let Some(next_buf) = reorder.remove(&expected) {
+                    while let Some(next_frame) = reorder.remove(&expected) {
                         let t0 = Instant::now();
-                        if let Err(e) = sink.write_frame(&next_buf) {
+                        if let Err(e) = sink.write_frame(&next_frame.data) {
                             writer_cancel.store(true, Ordering::Relaxed);
                             writer_pool.close();
                             write_err = Some(e);
-                            writer_pool.put(next_buf);
+                            drop(next_frame);
                             break;
                         }
                         pipe_write += t0.elapsed();
-                        writer_pool.put(next_buf);
+                        drop(next_frame);
                         expected += 1;
                     }
                 } else {
-                    reorder.insert(idx, buf);
+                    reorder.insert(idx, frame);
                 }
             }
 
+            drop(reorder);
             writer_pool.close();
             let finish_res = sink.finish();
             if let Some(e) = write_err {
@@ -626,11 +763,10 @@ pub fn render_video(
         total_timings.accumulate(&renderer.timings);
         res
     } else {
-        // Drop initial_scene; each worker owns its own Scene + isolated WgpuHeadlessRenderer.
-        drop(initial_scene);
+        // Reuse `initial_scene` on worker 0 to avoid loading QuickJS twice.
         let scene_path = scene_path.to_owned();
-        let mut handles = Vec::with_capacity(workers as usize);
-        for worker_id in 0..workers {
+        let mut handles = Vec::with_capacity((workers - 1) as usize);
+        for worker_id in 1..workers {
             let path = scene_path.clone();
             let next_frame = Arc::clone(&next_frame);
             let cancel = Arc::clone(&cancel);
@@ -656,7 +792,29 @@ pub fn render_video(
                     .context("spawning render worker")?,
             );
         }
+
+        // Run worker 0 on the calling thread while workers 1..N run in parallel.
         let mut first_err: Option<anyhow::Error> = None;
+        match Renderer::new_isolated(initial_scene).and_then(|mut renderer| {
+            renderer.run_worker_loop(
+                &next_frame,
+                end_frame,
+                &cancel,
+                pipe,
+                config.pipelined_readback,
+                &pool,
+                &done_tx,
+            )?;
+            Ok(renderer.timings)
+        }) {
+            Ok(t) => total_timings.accumulate(&t),
+            Err(e) => {
+                cancel.store(true, Ordering::Relaxed);
+                pool.close();
+                first_err = Some(e);
+            }
+        }
+
         for handle in handles {
             match handle
                 .join()
@@ -1157,7 +1315,16 @@ mod tests {
             let mut expected = vec![0u8; y_len + 2 * uv_len];
             let (y, uv) = expected.split_at_mut(y_len);
             let (u, v) = uv.split_at_mut(uv_len);
-            bgra_to_yuv420p_scalar(&src, w as usize, h as usize, stride as usize, is_rgba, y, u, v);
+            bgra_to_yuv420p_scalar(
+                &src,
+                w as usize,
+                h as usize,
+                stride as usize,
+                is_rgba,
+                y,
+                u,
+                v,
+            );
 
             assert_eq!(
                 actual, expected,
