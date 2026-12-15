@@ -177,6 +177,16 @@ impl HeadlessAppContext {
         app.update_window(window, |_, window, _| window.render_to_image())?
     }
 
+    /// Captures a screenshot and passes the mapped pixel buffer directly to `f` without copying.
+    pub fn capture_screenshot_with(
+        &mut self,
+        window: AnyWindowHandle,
+        mut f: impl FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut app = self.app.borrow_mut();
+        app.update_window(window, |_, window, _| window.render_to_pixels(&mut f))?
+    }
+
     /// Returns the text system.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system

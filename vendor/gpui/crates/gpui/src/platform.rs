@@ -1569,6 +1569,17 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_image(&self, _scene: &Scene) -> Result<crate::BgraImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
+
+    /// Renders the given scene to a texture and invokes `callback` with the mapped pixel buffer
+    /// `(bytes, width, height, bytes_per_row, is_rgba)` without an intermediate copy.
+    #[cfg(any(test, feature = "test-support"))]
+    fn render_to_pixels(
+        &self,
+        _scene: &Scene,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("render_to_pixels not implemented for this platform")
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.
@@ -1580,6 +1591,17 @@ pub trait PlatformHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> Result<crate::BgraImage>;
+
+    /// Render a scene and invoke `callback` with the mapped readback buffer
+    /// `(bytes, width, height, bytes_per_row, is_rgba)`.
+    fn render_scene_with(
+        &mut self,
+        _scene: &Scene,
+        _size: Size<DevicePixels>,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("render_scene_with not implemented for this renderer")
+    }
 
     /// Render a scene to an offscreen target without reading the result back.
     ///
