@@ -1,0 +1,1055 @@
+//! Tailwind v4 class strings.
+
+use std::cmp::Reverse;
+
+use gpui::{
+    AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
+    FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Overflow, Position,
+    StrikethroughStyle, TextAlign, TextOverflow, UnderlineStyle, Visibility, WhiteSpace,
+    linear_color_stop, linear_gradient, px,
+};
+
+use super::color::{class_color, css_color, modifier_alpha, over, split_modifier};
+use super::{
+    Axis::{self, Both, X, Y},
+    ColorProp, Corner, Diagnostic, Len, LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform,
+    angle, css_len, num, ratio, suggest,
+};
+
+pub(super) fn parse(class: &str) -> Parsed {
+    let mut state = State::default();
+    let mut resolved = Vec::new();
+    for token in class.split_whitespace() {
+        match resolve(token) {
+            Ok(class) => resolved.push((token, class)),
+            Err(message) => state.diagnose(token, message),
+        }
+    }
+    resolved.sort_by_key(|(_, class)| Reverse(class.rank()));
+    for (token, class) in resolved {
+        let result = match class {
+            Class::Static { apply, .. } => {
+                apply(&mut state.out);
+                Ok(())
+            }
+            Class::Rule {
+                rule,
+                value,
+                negative,
+            } => state.apply(rule, value, negative),
+        };
+        if let Err(message) = result {
+            state.diagnose(token, message);
+        }
+    }
+    state.finish()
+}
+
+enum Class<'a> {
+    Static {
+        apply: fn(&mut Parsed),
+        rank: u8,
+    },
+    Rule {
+        rule: Rule,
+        value: &'a str,
+        negative: bool,
+    },
+}
+
+impl Class<'_> {
+    fn rank(&self) -> u8 {
+        match self {
+            Class::Static { rank, .. } => *rank,
+            Class::Rule { rule, .. } => match rule {
+                Rule::Len(prop) => prop.rank(),
+                Rule::Border(side) => LenProp::BorderWidth(*side).rank(),
+                Rule::Num(prop) => prop.rank(),
+                // Sets the clamp and both overflow axes.
+                Rule::LineClamp => 3,
+                _ => 1,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Len(LenProp),
+    Num(NumProp),
+    Border(Side),
+    Text,
+    Font,
+    Bg,
+    /// `bg-linear-*` (v4); `legacy` is v3's `bg-gradient-to-*`.
+    Linear {
+        legacy: bool,
+    },
+    /// Gradient stop: 0 = `from-*`, 1 = `to-*`.
+    Stop(usize),
+    Shadow,
+    Leading,
+    Tracking,
+    Origin,
+    GridCols,
+    GridRows,
+    ColSpan,
+    RowSpan,
+    LineClamp,
+    Aspect,
+}
+
+impl Rule {
+    fn allows_negative(self) -> bool {
+        matches!(
+            self,
+            Rule::Len(LenProp::Margin(_) | LenProp::Inset(_) | LenProp::Translate(_))
+                | Rule::Num(NumProp::Rotate | NumProp::Scale(_))
+                | Rule::Linear { legacy: false }
+                | Rule::Tracking
+        )
+    }
+}
+
+/// Utility prefixes; a bare prefix (`border`, `rounded`, `shadow`, `grow`) gets value "".
+const RULES: &[(&str, Rule)] = {
+    use LenProp::*;
+    use NumProp::{Grow, Opacity, Rotate, Scale, Shrink};
+    use Side::{All, Bottom, Left, Right, Top};
+    &[
+        ("p", Rule::Len(Padding(All))),
+        ("px", Rule::Len(Padding(Side::X))),
+        ("py", Rule::Len(Padding(Side::Y))),
+        ("pt", Rule::Len(Padding(Top))),
+        ("pr", Rule::Len(Padding(Right))),
+        ("pb", Rule::Len(Padding(Bottom))),
+        ("pl", Rule::Len(Padding(Left))),
+        ("ps", Rule::Len(Padding(Left))),
+        ("pe", Rule::Len(Padding(Right))),
+        ("m", Rule::Len(Margin(All))),
+        ("mx", Rule::Len(Margin(Side::X))),
+        ("my", Rule::Len(Margin(Side::Y))),
+        ("mt", Rule::Len(Margin(Top))),
+        ("mr", Rule::Len(Margin(Right))),
+        ("mb", Rule::Len(Margin(Bottom))),
+        ("ml", Rule::Len(Margin(Left))),
+        ("ms", Rule::Len(Margin(Left))),
+        ("me", Rule::Len(Margin(Right))),
+        ("inset", Rule::Len(Inset(All))),
+        ("inset-x", Rule::Len(Inset(Side::X))),
+        ("inset-y", Rule::Len(Inset(Side::Y))),
+        ("top", Rule::Len(Inset(Top))),
+        ("right", Rule::Len(Inset(Right))),
+        ("bottom", Rule::Len(Inset(Bottom))),
+        ("left", Rule::Len(Inset(Left))),
+        ("start", Rule::Len(Inset(Left))),
+        ("end", Rule::Len(Inset(Right))),
+        ("gap", Rule::Len(Gap(Both))),
+        ("gap-x", Rule::Len(Gap(X))),
+        ("gap-y", Rule::Len(Gap(Y))),
+        ("w", Rule::Len(Size(X))),
+        ("h", Rule::Len(Size(Y))),
+        ("size", Rule::Len(Size(Both))),
+        ("min-w", Rule::Len(MinSize(X))),
+        ("min-h", Rule::Len(MinSize(Y))),
+        ("max-w", Rule::Len(MaxSize(X))),
+        ("max-h", Rule::Len(MaxSize(Y))),
+        ("basis", Rule::Len(Basis)),
+        ("translate", Rule::Len(Translate(Both))),
+        ("translate-x", Rule::Len(Translate(X))),
+        ("translate-y", Rule::Len(Translate(Y))),
+        ("rounded", Rule::Len(Radius(Corner::All))),
+        ("rounded-t", Rule::Len(Radius(Corner::Top))),
+        ("rounded-r", Rule::Len(Radius(Corner::Right))),
+        ("rounded-b", Rule::Len(Radius(Corner::Bottom))),
+        ("rounded-l", Rule::Len(Radius(Corner::Left))),
+        ("rounded-tl", Rule::Len(Radius(Corner::TopLeft))),
+        ("rounded-tr", Rule::Len(Radius(Corner::TopRight))),
+        ("rounded-br", Rule::Len(Radius(Corner::BottomRight))),
+        ("rounded-bl", Rule::Len(Radius(Corner::BottomLeft))),
+        ("border", Rule::Border(All)),
+        ("border-x", Rule::Border(Side::X)),
+        ("border-y", Rule::Border(Side::Y)),
+        ("border-t", Rule::Border(Top)),
+        ("border-r", Rule::Border(Right)),
+        ("border-b", Rule::Border(Bottom)),
+        ("border-l", Rule::Border(Left)),
+        ("opacity", Rule::Num(Opacity)),
+        ("rotate", Rule::Num(Rotate)),
+        ("scale", Rule::Num(Scale(Both))),
+        ("scale-x", Rule::Num(Scale(X))),
+        ("scale-y", Rule::Num(Scale(Y))),
+        ("grow", Rule::Num(Grow)),
+        ("flex-grow", Rule::Num(Grow)),
+        ("shrink", Rule::Num(Shrink)),
+        ("flex-shrink", Rule::Num(Shrink)),
+        ("text", Rule::Text),
+        ("font", Rule::Font),
+        ("bg", Rule::Bg),
+        ("bg-linear", Rule::Linear { legacy: false }),
+        ("bg-gradient", Rule::Linear { legacy: true }),
+        ("from", Rule::Stop(0)),
+        ("to", Rule::Stop(1)),
+        ("shadow", Rule::Shadow),
+        ("leading", Rule::Leading),
+        ("tracking", Rule::Tracking),
+        ("origin", Rule::Origin),
+        ("grid-cols", Rule::GridCols),
+        ("grid-rows", Rule::GridRows),
+        ("col-span", Rule::ColSpan),
+        ("row-span", Rule::RowSpan),
+        ("line-clamp", Rule::LineClamp),
+        ("aspect", Rule::Aspect),
+    ]
+};
+
+/// Whole classes with no value.
+#[rustfmt::skip]
+const STATICS: &[(&str, fn(&mut Parsed))] = &[
+    ("flex", |p| p.refinement.display = Some(Display::Flex)),
+    ("inline-flex", |p| p.refinement.display = Some(Display::Flex)),
+    ("grid", |p| p.refinement.display = Some(Display::Grid)),
+    ("inline-grid", |p| p.refinement.display = Some(Display::Grid)),
+    ("block", |p| p.refinement.display = Some(Display::Block)),
+    ("hidden", |p| p.refinement.display = Some(Display::None)),
+    ("visible", |p| p.refinement.visibility = Some(Visibility::Visible)),
+    ("invisible", |p| p.refinement.visibility = Some(Visibility::Hidden)),
+    ("flex-row", |p| p.refinement.flex_direction = Some(FlexDirection::Row)),
+    ("flex-row-reverse", |p| p.refinement.flex_direction = Some(FlexDirection::RowReverse)),
+    ("flex-col", |p| p.refinement.flex_direction = Some(FlexDirection::Column)),
+    ("flex-col-reverse", |p| p.refinement.flex_direction = Some(FlexDirection::ColumnReverse)),
+    ("flex-wrap", |p| p.refinement.flex_wrap = Some(FlexWrap::Wrap)),
+    ("flex-wrap-reverse", |p| p.refinement.flex_wrap = Some(FlexWrap::WrapReverse)),
+    ("flex-nowrap", |p| p.refinement.flex_wrap = Some(FlexWrap::NoWrap)),
+    ("flex-1", |p| flex(p, 1., 1., gpui::relative(0.).into())),
+    ("flex-auto", |p| flex(p, 1., 1., gpui::Length::Auto)),
+    ("flex-initial", |p| flex(p, 0., 1., gpui::Length::Auto)),
+    ("flex-none", |p| flex(p, 0., 0., gpui::Length::Auto)),
+    ("items-start", |p| p.refinement.align_items = Some(AlignItems::FlexStart)),
+    ("items-end", |p| p.refinement.align_items = Some(AlignItems::FlexEnd)),
+    ("items-center", |p| p.refinement.align_items = Some(AlignItems::Center)),
+    ("items-baseline", |p| p.refinement.align_items = Some(AlignItems::Baseline)),
+    ("items-stretch", |p| p.refinement.align_items = Some(AlignItems::Stretch)),
+    ("self-start", |p| p.refinement.align_self = Some(AlignItems::FlexStart)),
+    ("self-end", |p| p.refinement.align_self = Some(AlignItems::FlexEnd)),
+    ("self-center", |p| p.refinement.align_self = Some(AlignItems::Center)),
+    ("self-baseline", |p| p.refinement.align_self = Some(AlignItems::Baseline)),
+    ("self-stretch", |p| p.refinement.align_self = Some(AlignItems::Stretch)),
+    ("justify-start", |p| p.refinement.justify_content = Some(AlignContent::FlexStart)),
+    ("justify-end", |p| p.refinement.justify_content = Some(AlignContent::FlexEnd)),
+    ("justify-center", |p| p.refinement.justify_content = Some(AlignContent::Center)),
+    ("justify-between", |p| p.refinement.justify_content = Some(AlignContent::SpaceBetween)),
+    ("justify-around", |p| p.refinement.justify_content = Some(AlignContent::SpaceAround)),
+    ("justify-evenly", |p| p.refinement.justify_content = Some(AlignContent::SpaceEvenly)),
+    ("justify-stretch", |p| p.refinement.justify_content = Some(AlignContent::Stretch)),
+    ("content-start", |p| p.refinement.align_content = Some(AlignContent::FlexStart)),
+    ("content-end", |p| p.refinement.align_content = Some(AlignContent::FlexEnd)),
+    ("content-center", |p| p.refinement.align_content = Some(AlignContent::Center)),
+    ("content-between", |p| p.refinement.align_content = Some(AlignContent::SpaceBetween)),
+    ("content-around", |p| p.refinement.align_content = Some(AlignContent::SpaceAround)),
+    ("content-evenly", |p| p.refinement.align_content = Some(AlignContent::SpaceEvenly)),
+    ("content-stretch", |p| p.refinement.align_content = Some(AlignContent::Stretch)),
+    ("relative", |p| p.refinement.position = Some(Position::Relative)),
+    ("absolute", |p| p.refinement.position = Some(Position::Absolute)),
+    ("overflow-hidden", |p| overflow(p, Both, Overflow::Hidden)),
+    ("overflow-clip", |p| overflow(p, Both, Overflow::Clip)),
+    ("overflow-visible", |p| overflow(p, Both, Overflow::Visible)),
+    ("overflow-x-hidden", |p| overflow(p, X, Overflow::Hidden)),
+    ("overflow-y-hidden", |p| overflow(p, Y, Overflow::Hidden)),
+    ("overflow-x-clip", |p| overflow(p, X, Overflow::Clip)),
+    ("overflow-y-clip", |p| overflow(p, Y, Overflow::Clip)),
+    ("overflow-x-visible", |p| overflow(p, X, Overflow::Visible)),
+    ("overflow-y-visible", |p| overflow(p, Y, Overflow::Visible)),
+    ("border-solid", |p| p.refinement.border_style = Some(BorderStyle::Solid)),
+    ("border-dashed", |p| p.refinement.border_style = Some(BorderStyle::Dashed)),
+    ("italic", |p| p.refinement.text.font_style = Some(FontStyle::Italic)),
+    ("not-italic", |p| p.refinement.text.font_style = Some(FontStyle::Normal)),
+    ("underline", |p| p.refinement.text.underline = Some(UnderlineStyle { thickness: px(1.), ..Default::default() })),
+    ("line-through", |p| p.refinement.text.strikethrough = Some(StrikethroughStyle { thickness: px(1.), ..Default::default() })),
+    ("uppercase", |p| p.text_transform = Some(TextTransform::Uppercase)),
+    ("lowercase", |p| p.text_transform = Some(TextTransform::Lowercase)),
+    ("capitalize", |p| p.text_transform = Some(TextTransform::Capitalize)),
+    ("normal-case", |p| p.text_transform = Some(TextTransform::None)),
+    ("whitespace-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
+    ("text-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
+    ("whitespace-normal", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
+    ("text-wrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
+    ("text-ellipsis", |p| p.refinement.text.text_overflow = Some(TextOverflow::Truncate("…".into()))),
+    ("truncate", |p| {
+        overflow(p, Both, Overflow::Hidden);
+        p.refinement.text.white_space = Some(WhiteSpace::Nowrap);
+        p.refinement.text.text_overflow = Some(TextOverflow::Truncate("…".into()));
+    }),
+    ("object-cover", |p| p.object_fit = Some(ObjectFit::Cover)),
+    ("object-contain", |p| p.object_fit = Some(ObjectFit::Contain)),
+    ("object-fill", |p| p.object_fit = Some(ObjectFit::Fill)),
+    ("object-none", |p| p.object_fit = Some(ObjectFit::None)),
+    ("object-scale-down", |p| p.object_fit = Some(ObjectFit::ScaleDown)),
+];
+
+fn flex(p: &mut Parsed, grow: f32, shrink: f32, basis: gpui::Length) {
+    p.refinement.flex_grow = Some(grow);
+    p.refinement.flex_shrink = Some(shrink);
+    p.refinement.flex_basis = Some(basis);
+}
+
+fn overflow(p: &mut Parsed, axis: Axis, value: Overflow) {
+    let [x, y] = axis.axes();
+    if x {
+        p.refinement.overflow.x = Some(value);
+    }
+    if y {
+        p.refinement.overflow.y = Some(value);
+    }
+}
+
+const ANIMATE: &str = "CSS transitions and animations don't run in video; animate with t \
+                       (interpolate, spring)";
+const FILTERS: &str = "filters aren't supported in v1";
+const INTERACTIVE: &str = "interaction classes have no meaning in video";
+const SCROLL: &str = "scrolling has no meaning in video; use overflow-hidden";
+const OPACITY_V3: &str = "v3 opacity utilities are gone; use a modifier like bg-black/50";
+const THREE_D: &str = "3D transforms aren't supported in v1";
+
+/// Known-unsupported class prefixes, with what to do instead.
+const UNSUPPORTED: &[(&str, &str)] = &[
+    ("z-", "z-index isn't supported; later siblings paint on top"),
+    ("space-x-", "space-x isn't supported; use flex with gap-x-*"),
+    (
+        "space-y-",
+        "space-y isn't supported; use flex flex-col with gap-y-*",
+    ),
+    (
+        "divide-",
+        "divide isn't supported; put border-* on the children",
+    ),
+    (
+        "via-",
+        "bg-gradient via- stops: GPUI gradients have 2 stops (use from-* and to-*)",
+    ),
+    (
+        "bg-radial",
+        "radial gradients aren't supported; use bg-linear-*",
+    ),
+    (
+        "bg-conic",
+        "conic gradients aren't supported; use bg-linear-*",
+    ),
+    (
+        "bg-[url",
+        "background images aren't supported; use an absolute <img> with object-cover",
+    ),
+    ("bg-opacity-", OPACITY_V3),
+    ("text-opacity-", OPACITY_V3),
+    ("border-opacity-", OPACITY_V3),
+    ("transition", ANIMATE),
+    ("duration-", ANIMATE),
+    ("ease-", ANIMATE),
+    ("delay-", ANIMATE),
+    ("animate-", ANIMATE),
+    ("blur", FILTERS),
+    ("backdrop-", FILTERS),
+    ("drop-shadow", FILTERS),
+    ("brightness-", FILTERS),
+    ("contrast-", FILTERS),
+    ("grayscale", FILTERS),
+    ("saturate-", FILTERS),
+    ("hue-rotate-", FILTERS),
+    ("invert", FILTERS),
+    ("sepia", FILTERS),
+    ("mix-blend-", "blend modes aren't supported in v1"),
+    ("bg-blend-", "blend modes aren't supported in v1"),
+    ("text-shadow", "text shadows aren't supported in v1"),
+    ("ring", "rings aren't supported; use border-* or shadow-*"),
+    ("outline", "outlines aren't supported; use border-*"),
+    ("cursor-", INTERACTIVE),
+    ("pointer-events-", INTERACTIVE),
+    ("select-", INTERACTIVE),
+    ("overflow-auto", SCROLL),
+    ("overflow-scroll", SCROLL),
+    ("overflow-x-", SCROLL),
+    ("overflow-y-", SCROLL),
+    (
+        "fixed",
+        "fixed isn't supported; use absolute (the video frame is the viewport)",
+    ),
+    ("sticky", "sticky has no meaning in video; use absolute"),
+    (
+        "static",
+        "static isn't supported; elements are relative by default",
+    ),
+    (
+        "inline",
+        "inline layout isn't supported; use flex, or <span>s inside a text block",
+    ),
+    ("float-", "floats aren't supported; use flex"),
+    ("columns-", "columns aren't supported; use grid grid-cols-*"),
+    ("text-justify", "justified text isn't supported"),
+    (
+        "text-balance",
+        "text-balance isn't supported; break lines explicitly",
+    ),
+    (
+        "text-pretty",
+        "text-pretty isn't supported; break lines explicitly",
+    ),
+    (
+        "decoration-",
+        "decoration styles aren't supported; underline uses the text color",
+    ),
+    ("skew-", "skew isn't supported; use rotate-* and scale-*"),
+    ("rotate-x-", THREE_D),
+    ("rotate-y-", THREE_D),
+    ("rotate-z-", THREE_D),
+    ("translate-z-", THREE_D),
+    ("scale-z-", THREE_D),
+    ("perspective", THREE_D),
+    ("transform-3d", THREE_D),
+    ("backface-", THREE_D),
+];
+
+fn resolve(token: &str) -> Result<Class<'_>, String> {
+    if has_variant(token) {
+        return Err(
+            "variants (hover:, md:, dark:, …) don't apply in video; write the final style, \
+             or animate with t"
+                .into(),
+        );
+    }
+    if let Some((_, apply)) = STATICS.iter().find(|(name, _)| *name == token) {
+        let rank = match token {
+            "flex-1" | "flex-auto" | "flex-initial" | "flex-none" | "truncate" => 3,
+            "overflow-hidden" | "overflow-clip" | "overflow-visible" => 2,
+            _ => 1,
+        };
+        return Ok(Class::Static {
+            apply: *apply,
+            rank,
+        });
+    }
+    let (negative, body) = match token.strip_prefix('-') {
+        Some(body) => (true, body),
+        None => (false, token),
+    };
+    if let Some((_, message)) = UNSUPPORTED
+        .iter()
+        .find(|(prefix, _)| body.starts_with(prefix))
+    {
+        return Err((*message).into());
+    }
+    let Some((prefix, rule, value)) = RULES
+        .iter()
+        .filter_map(|(prefix, rule)| match body.strip_prefix(prefix) {
+            Some("") => Some((*prefix, *rule, "")),
+            Some(rest) => rest.strip_prefix('-').map(|value| (*prefix, *rule, value)),
+            None => None,
+        })
+        .max_by_key(|(prefix, ..)| prefix.len())
+    else {
+        let hint = suggest(token, STATICS.iter().map(|(name, _)| *name));
+        return Err(match hint {
+            Some(hint) => format!("unknown class; did you mean {hint}?"),
+            None => "unknown class".into(),
+        });
+    };
+    if value.starts_with('-') {
+        return Err("double dash: put the minus first, e.g. -m-4".into());
+    }
+    if negative && !rule.allows_negative() {
+        return Err(format!("{prefix}-* can't be negative"));
+    }
+    if value.starts_with('(') || value.contains("var(") {
+        return Err(
+            "CSS variables aren't supported; compute the value in JS and pass it \
+                    through style"
+                .into(),
+        );
+    }
+    Ok(Class::Rule {
+        rule,
+        value,
+        negative,
+    })
+}
+
+/// `hover:bg-red-500`, ignoring colons inside arbitrary values.
+fn has_variant(token: &str) -> bool {
+    let mut depth = 0i32;
+    token.chars().any(|c| {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            _ => {}
+        }
+        c == ':' && depth == 0
+    })
+}
+
+/// rem
+const CONTAINERS: &[(&str, f32)] = &[
+    ("3xs", 16.),
+    ("2xs", 18.),
+    ("xs", 20.),
+    ("sm", 24.),
+    ("md", 28.),
+    ("lg", 32.),
+    ("xl", 36.),
+    ("2xl", 42.),
+    ("3xl", 48.),
+    ("4xl", 56.),
+    ("5xl", 64.),
+    ("6xl", 72.),
+    ("7xl", 80.),
+];
+
+/// rem; "" is bare `rounded`.
+const RADII: &[(&str, f32)] = &[
+    ("none", 0.),
+    ("xs", 0.125),
+    ("sm", 0.25),
+    ("", 0.25),
+    ("md", 0.375),
+    ("lg", 0.5),
+    ("xl", 0.75),
+    ("2xl", 1.),
+    ("3xl", 1.5),
+    ("4xl", 2.),
+    ("full", 624.9375), // 9999px / 16
+];
+
+/// (name, rem, line height as a multiple of the font size)
+const TEXT_SIZES: &[(&str, f32, f32)] = &[
+    ("xs", 0.75, 1. / 0.75),
+    ("sm", 0.875, 1.25 / 0.875),
+    ("base", 1., 1.5),
+    ("lg", 1.125, 1.75 / 1.125),
+    ("xl", 1.25, 1.75 / 1.25),
+    ("2xl", 1.5, 2. / 1.5),
+    ("3xl", 1.875, 2.25 / 1.875),
+    ("4xl", 2.25, 2.5 / 2.25),
+    ("5xl", 3., 1.),
+    ("6xl", 3.75, 1.),
+    ("7xl", 4.5, 1.),
+    ("8xl", 6., 1.),
+    ("9xl", 8., 1.),
+];
+
+const WEIGHTS: &[(&str, f32)] = &[
+    ("thin", 100.),
+    ("extralight", 200.),
+    ("light", 300.),
+    ("normal", 400.),
+    ("medium", 500.),
+    ("semibold", 600.),
+    ("bold", 700.),
+    ("extrabold", 800.),
+    ("black", 900.),
+];
+
+/// Generic family names; the font loader maps them to the bundled defaults.
+const FAMILIES: &[(&str, &str)] = &[
+    ("sans", "sans-serif"),
+    ("serif", "serif"),
+    ("mono", "monospace"),
+];
+
+const LEADING: &[(&str, f32)] = &[
+    ("none", 1.),
+    ("tight", 1.25),
+    ("snug", 1.375),
+    ("normal", 1.5),
+    ("relaxed", 1.625),
+    ("loose", 2.),
+];
+
+/// em
+const TRACKING: &[(&str, f32)] = &[
+    ("tighter", -0.05),
+    ("tight", -0.025),
+    ("normal", 0.),
+    ("wide", 0.025),
+    ("wider", 0.05),
+    ("widest", 0.1),
+];
+
+/// (x, y, blur, spread, black alpha) per layer; "" is bare `shadow`.
+type Layer = [f32; 5];
+const SHADOWS: &[(&str, &[Layer])] = &[
+    ("none", &[]),
+    ("2xs", &[[0., 1., 0., 0., 0.05]]),
+    ("xs", &[[0., 1., 2., 0., 0.05]]),
+    ("sm", &[[0., 1., 3., 0., 0.1], [0., 1., 2., -1., 0.1]]),
+    ("", &[[0., 1., 3., 0., 0.1], [0., 1., 2., -1., 0.1]]),
+    ("md", &[[0., 4., 6., -1., 0.1], [0., 2., 4., -2., 0.1]]),
+    ("lg", &[[0., 10., 15., -3., 0.1], [0., 4., 6., -4., 0.1]]),
+    ("xl", &[[0., 20., 25., -5., 0.1], [0., 8., 10., -6., 0.1]]),
+    ("2xl", &[[0., 25., 50., -12., 0.25]]),
+];
+
+/// Gradient angles in CSS degrees (0 = to top, clockwise).
+const DIRECTIONS: &[(&str, f32)] = &[
+    ("t", 0.),
+    ("tr", 45.),
+    ("r", 90.),
+    ("br", 135.),
+    ("b", 180.),
+    ("bl", 225.),
+    ("l", 270.),
+    ("tl", 315.),
+];
+
+/// (x, y) as fractions of the box.
+const ORIGINS: &[(&str, [f32; 2])] = &[
+    ("center", [0.5, 0.5]),
+    ("top", [0.5, 0.]),
+    ("top-right", [1., 0.]),
+    ("right", [1., 0.5]),
+    ("bottom-right", [1., 1.]),
+    ("bottom", [0.5, 1.]),
+    ("bottom-left", [0., 1.]),
+    ("left", [0., 0.5]),
+    ("top-left", [0., 0.]),
+];
+
+fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
+    table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+/// `[...]` contents, with underscores as spaces.
+fn arbitrary(v: &str) -> Option<String> {
+    v.strip_prefix('[')?
+        .strip_suffix(']')
+        .map(|s| s.replace('_', " "))
+}
+
+fn fraction(v: &str) -> Option<f32> {
+    let (a, b) = v.split_once('/')?;
+    let (a, b) = (num(a)?, num(b)?);
+    (b != 0.).then(|| a / b)
+}
+
+/// The spacing scale (4 = 16px), fractions, `full`, `auto`, `px`, `screen`, `[123px]`.
+fn spacing(v: &str) -> Option<Len> {
+    match v {
+        "px" => Some(Len::Px(1.)),
+        "full" => Some(Len::Frac(1.)),
+        "auto" => Some(Len::Auto),
+        "screen" | "dvw" | "dvh" | "svw" | "svh" | "lvw" | "lvh" => Some(Len::Frac(1.)),
+        _ => arbitrary(v)
+            .and_then(|a| css_len(&a))
+            .or_else(|| fraction(v).map(Len::Frac))
+            .or_else(|| num(v).map(|n| Len::Px(n * 4.))),
+    }
+}
+
+const SPACING_HINT: &str =
+    "expected a spacing number (4 = 16px), a fraction (1/2), full, auto, px, or [123px]";
+
+/// Tailwind's `leading-*` and `text-*/N` line heights.
+fn leading(v: &str) -> Option<Len> {
+    if let Some(ratio) = lookup(LEADING, v) {
+        return Some(Len::Frac(ratio));
+    }
+    match arbitrary(v) {
+        // Unitless arbitrary line heights are multiples of the font size, as in CSS.
+        Some(a) => num(&a).map(Len::Frac).or_else(|| css_len(&a)),
+        None => num(v).map(|n| Len::Px(n * 4.)),
+    }
+}
+
+#[derive(Default)]
+struct State {
+    out: Parsed,
+    /// From `leading-*` or `text-*/N`; beats a text size's default line height.
+    leading: Option<Len>,
+    size_leading: Option<f32>,
+    gradient: Option<(f32, ColorSpace)>,
+    stops: [Stop; 2],
+    stop_token: Option<String>,
+    shadow: Option<Vec<BoxShadow>>,
+    shadow_alpha: Option<f32>,
+    shadow_color: Option<(Hsla, String)>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Stop {
+    color: Option<Hsla>,
+    position: Option<f32>,
+}
+
+impl State {
+    fn diagnose(&mut self, input: &str, message: String) {
+        self.out.diagnostics.push(Diagnostic {
+            input: input.into(),
+            message,
+        });
+    }
+
+    fn apply(&mut self, rule: Rule, v: &str, negative: bool) -> Result<(), String> {
+        let sign = if negative { -1. } else { 1. };
+        match rule {
+            Rule::Len(prop) => {
+                let len = match prop {
+                    LenProp::Radius(_) => lookup(RADII, v)
+                        .map(|rem| Len::Px(rem * 16.))
+                        .or_else(|| arbitrary(v).and_then(|a| css_len(&a)))
+                        .ok_or("expected sm, md, lg, xl, 2xl, 3xl, full, none or [12px]")?,
+                    LenProp::MaxSize(_) if v == "none" => Len::Auto,
+                    LenProp::Size(_)
+                    | LenProp::MinSize(_)
+                    | LenProp::MaxSize(_)
+                    | LenProp::Basis => lookup(CONTAINERS, v)
+                        .map(|rem| Len::Px(rem * 16.))
+                        .or_else(|| spacing(v))
+                        .ok_or(SPACING_HINT)?,
+                    _ => spacing(v).ok_or(SPACING_HINT)?,
+                };
+                self.out.set_len(prop, if negative { -len } else { len })
+            }
+            Rule::Num(prop) => {
+                let n = match (prop, arbitrary(v)) {
+                    (NumProp::Grow | NumProp::Shrink, _) if v.is_empty() => Some(1.),
+                    (NumProp::Rotate, Some(a)) => angle(&a),
+                    (NumProp::Rotate, None) => num(v),
+                    (_, Some(a)) => ratio(&a),
+                    (NumProp::Grow | NumProp::Shrink, None) => num(v),
+                    // opacity-50, scale-110
+                    (_, None) => num(v).map(|n| n / 100.),
+                }
+                .ok_or_else(|| format!("can't parse '{v}' as a number"))?;
+                self.out.set_num(prop, n * sign);
+                Ok(())
+            }
+            Rule::Border(side) => {
+                let width = match v {
+                    "" => Some(Len::Px(1.)),
+                    _ => num(v).map(Len::Px).or_else(|| {
+                        arbitrary(v)
+                            .filter(|a| css_color(a).is_none())
+                            .and_then(|a| css_len(&a))
+                    }),
+                };
+                if let Some(width) = width {
+                    return self.out.set_len(LenProp::BorderWidth(side), width);
+                }
+                let color = class_color(v)?;
+                if !matches!(side, Side::All) {
+                    return Err(
+                        "per-side border colors aren't supported (GPUI has one border \
+                                color); use border-<color>"
+                            .into(),
+                    );
+                }
+                self.out.set_color(ColorProp::Border, color);
+                Ok(())
+            }
+            Rule::Text => self.text(v),
+            Rule::Font => {
+                if let Some(weight) = lookup(WEIGHTS, v) {
+                    self.out.set_num(NumProp::FontWeight, weight);
+                    return Ok(());
+                }
+                let family = match (lookup(FAMILIES, v), arbitrary(v)) {
+                    (Some(family), _) => family.to_string(),
+                    (None, Some(a)) => {
+                        let weight = match a.as_str() {
+                            "normal" => Some(400.),
+                            "bold" => Some(700.),
+                            "bolder" | "lighter" | "inherit" | "initial" | "unset" => {
+                                return Err(format!(
+                                    "'{a}' is ambiguous here; use a weight \
+                                                    like font-bold or font-[600]"
+                                ));
+                            }
+                            k if lookup(WEIGHTS, k).is_some() => {
+                                return Err(format!(
+                                    "use font-{k} for a weight; quote a \
+                                                    family named '{k}' as font-['{k}']"
+                                ));
+                            }
+                            a => num(a),
+                        };
+                        if let Some(weight) = weight {
+                            self.out.set_num(NumProp::FontWeight, weight);
+                            return Ok(());
+                        }
+                        a.trim_matches(|c| c == '\'' || c == '"').to_string()
+                    }
+                    (None, None) => {
+                        return Err("expected a weight (thin…black), sans, serif, mono, or \
+                                    font-[Family_Name]"
+                            .into());
+                    }
+                };
+                self.out.refinement.text.font_family = Some(family.into());
+                Ok(())
+            }
+            Rule::Bg => {
+                self.out.set_color(ColorProp::Background, class_color(v)?);
+                Ok(())
+            }
+            Rule::Linear { legacy } => {
+                let (base, modifier) = split_modifier(v);
+                let mut space = match modifier {
+                    None | Some("oklab") => ColorSpace::Oklab,
+                    Some("srgb") => ColorSpace::Srgb,
+                    Some(m) => {
+                        return Err(format!(
+                            "unsupported interpolation '/{m}'; use /srgb or /oklab"
+                        ));
+                    }
+                };
+                let angle = match (base.strip_prefix("to-"), arbitrary(base)) {
+                    (Some(dir), _) => lookup(DIRECTIONS, dir),
+                    _ if legacy => None,
+                    (None, Some(a)) => {
+                        // Tailwind interpolates arbitrary angles in sRGB.
+                        space = modifier.map_or(ColorSpace::Srgb, |_| space);
+                        angle(&a)
+                    }
+                    (None, None) => num(base),
+                }
+                .ok_or("expected to-t/tr/r/br/b/bl/l/tl, an angle (45) or [135deg]")?;
+                self.gradient = Some((angle * sign, space));
+                Ok(())
+            }
+            Rule::Stop(i) => {
+                let stop = &mut self.stops[i];
+                let pct = arbitrary(v).unwrap_or_else(|| v.into());
+                match pct.trim().strip_suffix('%').and_then(num) {
+                    Some(pct) => stop.position = Some(pct / 100.),
+                    None => stop.color = Some(class_color(v)?),
+                }
+                let prefix = if i == 0 { "from" } else { "to" };
+                self.stop_token
+                    .get_or_insert_with(|| format!("{prefix}-{v}"));
+                Ok(())
+            }
+            Rule::Shadow => {
+                let (base, modifier) = split_modifier(v);
+                if let Some(layers) = lookup(SHADOWS, base) {
+                    self.shadow = Some(layers.iter().map(|l| preset_shadow(*l)).collect());
+                    // v4.1 `shadow-xl/20` replaces each layer's alpha.
+                    self.shadow_alpha = modifier.map(modifier_alpha).transpose()?;
+                    return Ok(());
+                }
+                if let Some(shadows) = arbitrary(v).and_then(|a| super::object::box_shadow(&a).ok())
+                {
+                    self.shadow = Some(shadows);
+                    return Ok(());
+                }
+                self.shadow_color = Some((class_color(v)?, format!("shadow-{v}")));
+                Ok(())
+            }
+            Rule::Leading => {
+                self.leading = Some(leading(v).ok_or(
+                    "expected none, tight, snug, normal, \
+                                                      relaxed, loose, a spacing number or [1.1]",
+                )?);
+                Ok(())
+            }
+            Rule::Tracking => {
+                let em = lookup(TRACKING, v).map(Len::Em);
+                let len = em
+                    .or_else(|| arbitrary(v).and_then(|a| css_len(&a)))
+                    .ok_or("expected tighter, tight, normal, wide, wider, widest or [0.02em]")?;
+                self.out
+                    .set_len(LenProp::LetterSpacing, if negative { -len } else { len })
+            }
+            Rule::Origin => {
+                let [x, y] = lookup(ORIGINS, v)
+                    .or_else(|| arbitrary(v).and_then(|a| origin_pair(&a)))
+                    .ok_or("expected center, top, top-right, …, or [25%_75%]")?;
+                self.out.transform.origin_x = x;
+                self.out.transform.origin_y = y;
+                Ok(())
+            }
+            Rule::GridCols | Rule::GridRows => {
+                let repeat = count(v)?;
+                let template = GridTemplate {
+                    repeat,
+                    min_size: GridTemplateMinSize::Zero,
+                };
+                match rule {
+                    Rule::GridCols => self.out.refinement.grid_cols = Some(template),
+                    _ => self.out.refinement.grid_rows = Some(template),
+                }
+                Ok(())
+            }
+            Rule::ColSpan | Rule::RowSpan => {
+                let span = match v {
+                    "full" => GridPlacement::Line(1)..GridPlacement::Line(-1),
+                    _ => {
+                        let n = count(v)?;
+                        GridPlacement::Span(n)..GridPlacement::Span(n)
+                    }
+                };
+                let location = self.out.refinement.grid_location_mut();
+                match rule {
+                    Rule::ColSpan => location.column = span,
+                    _ => location.row = span,
+                }
+                Ok(())
+            }
+            Rule::LineClamp => {
+                self.out.refinement.text.line_clamp = Some(count(v)?.into());
+                overflow(&mut self.out, Both, Overflow::Hidden);
+                Ok(())
+            }
+            Rule::Aspect => {
+                let ratio = match v {
+                    "square" => Some(1.),
+                    "video" => Some(16. / 9.),
+                    _ => fraction(v).or_else(|| {
+                        arbitrary(v).and_then(|a| fraction(&a.replace(' ', "")).or_else(|| num(&a)))
+                    }),
+                }
+                .ok_or("expected square, video, 4/3 or [4/3]")?;
+                self.out.refinement.aspect_ratio = Some(ratio);
+                Ok(())
+            }
+        }
+    }
+
+    fn text(&mut self, v: &str) -> Result<(), String> {
+        let (base, modifier) = split_modifier(v);
+        let size = match TEXT_SIZES.iter().find(|(name, ..)| *name == base) {
+            Some((_, rem, line_height)) => {
+                self.size_leading = Some(*line_height);
+                Some(Len::Px(rem * 16.))
+            }
+            None => arbitrary(base)
+                .filter(|a| css_color(a).is_none())
+                .and_then(|a| css_len(&a)),
+        };
+        if let Some(size) = size {
+            self.out.set_len(LenProp::FontSize, size)?;
+            if let Some(m) = modifier {
+                self.leading = Some(leading(m).ok_or_else(|| format!("bad line height '/{m}'"))?);
+            }
+            return Ok(());
+        }
+        let align = match v {
+            "left" | "start" => Some(TextAlign::Left),
+            "center" => Some(TextAlign::Center),
+            "right" | "end" => Some(TextAlign::Right),
+            _ => None,
+        };
+        if let Some(align) = align {
+            self.out.refinement.text.text_align = Some(align);
+            return Ok(());
+        }
+        let color = class_color(v)
+            .map_err(|e| format!("{e} (text-* takes a size xs…9xl, an alignment, or a color)"))?;
+        self.out.set_color(ColorProp::Text, color);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Parsed {
+        if let Some(ratio) = self.size_leading {
+            self.out.refinement.text.line_height = Some(gpui::relative(ratio));
+        }
+        if let Some(len) = self.leading
+            && let Err(message) = self.out.set_len(LenProp::LineHeight, len)
+        {
+            self.diagnose("leading", message);
+        }
+        match (self.gradient, self.stop_token.take()) {
+            (Some((angle, space)), _) => {
+                let [from, to] = gradient_stops(
+                    self.stops.map(|s| s.color),
+                    self.out
+                        .refinement
+                        .background
+                        .as_ref()
+                        .and_then(|f| f.color()?.as_solid()),
+                );
+                let [p0, p1] = [
+                    self.stops[0].position.unwrap_or(0.),
+                    self.stops[1].position.unwrap_or(1.),
+                ];
+                let gradient = linear_gradient(
+                    angle.rem_euclid(360.),
+                    linear_color_stop(from, p0),
+                    linear_color_stop(to, p1),
+                )
+                .color_space(space);
+                self.out.refinement.background = Some(gradient.into());
+            }
+            (None, Some(token)) => self.diagnose(
+                &token,
+                "gradient stops need a direction; add bg-linear-to-r (or bg-linear-<angle>)".into(),
+            ),
+            (None, None) => {}
+        }
+        match (self.shadow.take(), self.shadow_color.take()) {
+            (Some(mut shadows), color) => {
+                for shadow in &mut shadows {
+                    shadow.color = match (color.as_ref(), self.shadow_alpha) {
+                        (Some((c, _)), alpha) => c.opacity(alpha.unwrap_or(1.)),
+                        (None, Some(a)) => Hsla { a, ..shadow.color },
+                        (None, None) => shadow.color,
+                    };
+                }
+                self.out.refinement.box_shadow = Some(shadows);
+            }
+            (None, Some((_, token))) => self.diagnose(
+                &token,
+                "a shadow color needs a shadow size, e.g. shadow-lg".into(),
+            ),
+            (None, None) => {}
+        }
+        self.out
+    }
+}
+
+fn preset_shadow([x, y, blur, spread, alpha]: Layer) -> BoxShadow {
+    BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: gpui::point(px(x), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }
+}
+
+fn count(v: &str) -> Result<u16, String> {
+    v.parse::<u16>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("expected a positive whole number, not '{v}'"))
+}
+
+/// CSS `transform-origin`: one or two keywords/percentages, e.g. `top`, `25% 75%`, `top left`.
+fn origin_pair(s: &str) -> Option<[f32; 2]> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    let keyword = |k: &str| match k {
+        "left" | "top" => Some(0.),
+        "center" => Some(0.5),
+        "right" | "bottom" => Some(1.),
+        _ => ratio(k),
+    };
+    let vertical = |k: &str| matches!(k, "top" | "bottom");
+    let horizontal = |k: &str| matches!(k, "left" | "right");
+    // A lone vertical keyword sets y; a vertical keyword first (or horizontal second) swaps.
+    let (x, y) = match parts.as_slice() {
+        [a] if vertical(a) => ("center", *a),
+        [a] => (*a, "center"),
+        [a, b] if vertical(a) || horizontal(b) => (*b, *a),
+        [a, b] => (*a, *b),
+        _ => return None,
+    };
+    Some([keyword(x)?, keyword(y)?])
+}
+
+/// Gradient stops as CSS renders them. A transparent stop fades the other stop's color (GPUI
+/// interpolates unpremultiplied, so transparent black would go grey), and a background color
+/// set alongside the gradient is composited under both stops, since GPUI has one background.
+fn gradient_stops(colors: [Option<Hsla>; 2], base: Option<Hsla>) -> [Hsla; 2] {
+    let [from, to] = colors.map(|c| c.unwrap_or_else(gpui::transparent_black));
+    let fade = |stop: Hsla, other: Hsla| match stop.a == 0. && other.a > 0. {
+        true => Hsla { a: 0., ..other },
+        false => stop,
+    };
+    [fade(from, to), fade(to, from)].map(|stop| base.map_or(stop, |base| over(stop, base)))
+}

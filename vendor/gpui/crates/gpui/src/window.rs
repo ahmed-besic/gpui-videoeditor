@@ -3376,6 +3376,16 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
+    /// Renders the current frame's scene and invokes `callback` with the mapped readback buffer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn render_to_pixels(
+        &self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.platform_window
+            .render_to_pixels(&self.rendered_frame.scene, callback)
+    }
+
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
     #[cfg(feature = "bench-support")]

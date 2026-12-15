@@ -1,0 +1,4 @@
+#!/bin/sh
+# Build gate for this small VM: one cargo command at a time across every
+# checkout and worktree, at low CPU/IO priority, with 3 compile jobs.
+exec flock /tmp/gve-cargo.lock nice -n 15 ionice -c3 env CARGO_BUILD_JOBS=3 cargo "$@"

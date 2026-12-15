@@ -1,0 +1,444 @@
+use gpui::{
+    AlignContent, AlignItems, BoxShadow, ColorSpace, Display, FlexDirection, FontStyle, FontWeight,
+    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Length, Overflow, Position, Rgba,
+    StyleRefinement, TextAlign, TextOverflow, UnderlineStyle, WhiteSpace, linear_color_stop,
+    linear_gradient, point, px, relative,
+};
+use serde_json::{Map, Value, json};
+
+use super::color::class_color;
+use super::*;
+
+fn classes(class: &str) -> Parsed {
+    parse(class, &Map::new())
+}
+
+fn style(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => unreachable!("tests pass objects"),
+    }
+}
+
+fn hex(color: Hsla) -> String {
+    let Rgba { r, g, b, a } = color.into();
+    let [r, g, b, a] = [r, g, b, a].map(|v| (v * 255.).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+fn len(v: f32) -> Length {
+    px(v).into()
+}
+
+#[test]
+fn classes_map_to_the_whole_refinement() {
+    let red = class_color("red-500").unwrap();
+    let blue = class_color("blue-500/50").unwrap();
+    let cases: &[(&str, fn(&mut StyleRefinement, Hsla, Hsla))] = &[
+        (
+            "flex flex-col items-center justify-between gap-4",
+            |s, _, _| {
+                s.display = Some(Display::Flex);
+                s.flex_direction = Some(FlexDirection::Column);
+                s.align_items = Some(AlignItems::Center);
+                s.justify_content = Some(AlignContent::SpaceBetween);
+                s.gap.width = Some(px(16.).into());
+                s.gap.height = Some(px(16.).into());
+            },
+        ),
+        ("absolute inset-0 -top-2 left-1/2", |s, _, _| {
+            s.position = Some(Position::Absolute);
+            s.inset.top = Some(len(-8.));
+            s.inset.right = Some(len(0.));
+            s.inset.bottom = Some(len(0.));
+            s.inset.left = Some(relative(0.5).into());
+        }),
+        ("w-1/2 h-screen max-w-md min-h-0 size-[123px]", |s, _, _| {
+            // size-* is broader than w-/h-, so the narrower classes win.
+            s.size.width = Some(relative(0.5).into());
+            s.size.height = Some(relative(1.).into());
+            s.max_size.width = Some(len(448.));
+            s.min_size.height = Some(len(0.));
+        }),
+        ("pt-8 p-4 mx-auto -mt-1 px-2.5", |s, _, _| {
+            s.padding.top = Some(px(32.).into());
+            s.padding.right = Some(px(10.).into());
+            s.padding.bottom = Some(px(16.).into());
+            s.padding.left = Some(px(10.).into());
+            s.margin.top = Some(len(-4.));
+            s.margin.right = Some(Length::Auto);
+            s.margin.left = Some(Length::Auto);
+        }),
+        ("grid grid-cols-3 col-span-2 flex-1", |s, _, _| {
+            s.display = Some(Display::Grid);
+            let template = GridTemplate {
+                repeat: 3,
+                min_size: GridTemplateMinSize::Zero,
+            };
+            s.grid_cols = Some(template);
+            s.grid_location_mut().column = GridPlacement::Span(2)..GridPlacement::Span(2);
+            s.flex_grow = Some(1.);
+            s.flex_shrink = Some(1.);
+            s.flex_basis = Some(relative(0.).into());
+        }),
+        (
+            "rounded-tl-none rounded-full border-2 border-black/50 overflow-hidden opacity-50",
+            |s, _, _| {
+                s.corner_radii.top_left = Some(px(0.).into());
+                for corner in [
+                    &mut s.corner_radii.top_right,
+                    &mut s.corner_radii.bottom_right,
+                    &mut s.corner_radii.bottom_left,
+                ] {
+                    *corner = Some(px(9999.).into());
+                }
+                for edge in [
+                    &mut s.border_widths.top,
+                    &mut s.border_widths.right,
+                    &mut s.border_widths.bottom,
+                    &mut s.border_widths.left,
+                ] {
+                    *edge = Some(px(2.).into());
+                }
+                s.border_color = Some(gpui::black().opacity(0.5));
+                s.overflow.x = Some(Overflow::Hidden);
+                s.overflow.y = Some(Overflow::Hidden);
+                s.opacity = Some(0.5);
+            },
+        ),
+        ("shadow-black/50 shadow-2xl", |s, _, _| {
+            s.box_shadow = Some(vec![BoxShadow {
+                color: gpui::black().opacity(0.5),
+                offset: point(px(0.), px(25.)),
+                blur_radius: px(50.),
+                spread_radius: px(-12.),
+                inset: false,
+            }]);
+        }),
+        (
+            "to-blue-500/50 bg-linear-to-r from-red-500 from-10%",
+            |s, red, blue| {
+                let g = linear_gradient(
+                    90.,
+                    linear_color_stop(red, 0.1),
+                    linear_color_stop(blue, 1.),
+                );
+                s.background = Some(g.color_space(ColorSpace::Oklab).into());
+            },
+        ),
+        // A missing stop fades the other stop's color instead of going through grey.
+        ("bg-linear-[135deg] from-red-500", |s, red, _| {
+            let to = linear_color_stop(Hsla { a: 0., ..red }, 1.);
+            let g = linear_gradient(135., linear_color_stop(red, 0.), to);
+            s.background = Some(g.color_space(ColorSpace::Srgb).into());
+        }),
+        ("bg-linear-to-r from-red-500 from-[20%]", |s, red, _| {
+            let to = linear_color_stop(Hsla { a: 0., ..red }, 1.);
+            let g = linear_gradient(90., linear_color_stop(red, 0.2), to);
+            s.background = Some(g.color_space(ColorSpace::Oklab).into());
+        }),
+        ("bg-linear-to-t from-white to-transparent", |s, _, _| {
+            let white = gpui::white();
+            let to = linear_color_stop(Hsla { a: 0., ..white }, 1.);
+            let g = linear_gradient(0., linear_color_stop(white, 0.), to);
+            s.background = Some(g.color_space(ColorSpace::Oklab).into());
+        }),
+        // CSS paints bg-black under the gradient; GPUI has one slot, so it's composited in.
+        (
+            "bg-black bg-linear-to-b from-transparent to-white",
+            |s, _, _| {
+                let from = linear_color_stop(gpui::black(), 0.);
+                let g = linear_gradient(180., from, linear_color_stop(gpui::white(), 1.));
+                s.background = Some(g.color_space(ColorSpace::Oklab).into());
+            },
+        ),
+        // Shorthands are broader than the longhands they set, whatever the order.
+        (
+            "grow-0 basis-1/2 flex-1 overflow-x-visible overflow-hidden",
+            |s, _, _| {
+                s.flex_grow = Some(0.);
+                s.flex_shrink = Some(1.);
+                s.flex_basis = Some(relative(0.5).into());
+                s.overflow.x = Some(Overflow::Visible);
+                s.overflow.y = Some(Overflow::Hidden);
+            },
+        ),
+        // v4.1 shadow opacity replaces each layer's alpha.
+        ("shadow-xl/20", |s, _, _| {
+            let layer = |y: f32, blur: f32, spread: f32| BoxShadow {
+                color: Hsla {
+                    a: 0.2,
+                    ..gpui::black()
+                },
+                offset: point(px(0.), px(y)),
+                blur_radius: px(blur),
+                spread_radius: px(spread),
+                inset: false,
+            };
+            s.box_shadow = Some(vec![layer(20., 25., -5.), layer(8., 10., -6.)]);
+        }),
+    ];
+    for (class, build) in cases {
+        let mut expected = StyleRefinement::default();
+        build(&mut expected, red, blue);
+        let parsed = classes(class);
+        assert_eq!(parsed.diagnostics, [], "{class}");
+        assert_eq!(parsed.refinement, expected, "{class}");
+    }
+}
+
+#[test]
+fn text_classes_set_text_style_with_tailwind_line_heights() {
+    let cases: &[(&str, fn(&mut StyleRefinement))] = &[
+        ("text-xl font-bold", |s| {
+            s.text.font_size = Some(px(20.).into());
+            s.text.line_height = Some(relative(1.4));
+            s.text.font_weight = Some(FontWeight(700.));
+        }),
+        // leading-* beats the size's default line height regardless of order.
+        ("leading-tight text-[44px] text-8xl", |s| {
+            s.text.font_size = Some(px(96.).into());
+            s.text.line_height = Some(relative(1.25));
+        }),
+        ("text-sm/6 font-[Inter_Tight] italic text-center", |s| {
+            s.text.font_size = Some(px(14.).into());
+            s.text.line_height = Some(px(24.).into());
+            s.text.font_family = Some("Inter Tight".into());
+            s.text.font_style = Some(FontStyle::Italic);
+            s.text.text_align = Some(TextAlign::Center);
+        }),
+        ("text-[44px]/[1.1]", |s| {
+            s.text.font_size = Some(px(44.).into());
+            s.text.line_height = Some(relative(1.1));
+        }),
+        ("text-[2rem]/tight font-[bold]", |s| {
+            s.text.font_size = Some(px(32.).into());
+            s.text.line_height = Some(relative(1.25));
+            s.text.font_weight = Some(FontWeight(700.));
+        }),
+        ("text-[#ffffff]/[0.5] underline truncate", |s| {
+            s.text.color = Some(gpui::rgb(0xffffff).into());
+            s.text.color = s.text.color.map(|c| c.opacity(0.5));
+            s.text.underline = Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            });
+            s.text.white_space = Some(WhiteSpace::Nowrap);
+            s.text.text_overflow = Some(TextOverflow::Truncate("…".into()));
+            s.overflow.x = Some(Overflow::Hidden);
+            s.overflow.y = Some(Overflow::Hidden);
+        }),
+    ];
+    for (class, build) in cases {
+        let mut expected = StyleRefinement::default();
+        build(&mut expected);
+        let parsed = classes(class);
+        assert_eq!(parsed.diagnostics, [], "{class}");
+        assert_eq!(parsed.refinement, expected, "{class}");
+    }
+}
+
+#[test]
+fn transform_and_extra_fields_come_out_of_the_refinement() {
+    let identity = Transform::default();
+    let cases = [
+        (
+            "-translate-x-1/2 translate-y-4 -rotate-12 scale-110 -scale-x-100 origin-top-left",
+            Transform {
+                translate_x: Offset::Fraction(-0.5),
+                translate_y: Offset::Px(16.),
+                rotate: -12.,
+                scale_x: -1.,
+                scale_y: 1.1,
+                origin_x: 0.,
+                origin_y: 0.,
+            },
+        ),
+        // CSS transform-origin keywords: a lone vertical keyword sets y.
+        (
+            "origin-[top]",
+            Transform {
+                origin_x: 0.5,
+                origin_y: 0.,
+                ..identity
+            },
+        ),
+        (
+            "origin-[top_center]",
+            Transform {
+                origin_x: 0.5,
+                origin_y: 0.,
+                ..identity
+            },
+        ),
+        (
+            "origin-[bottom]",
+            Transform {
+                origin_x: 0.5,
+                origin_y: 1.,
+                ..identity
+            },
+        ),
+        (
+            "origin-[25%_75%]",
+            Transform {
+                origin_x: 0.25,
+                origin_y: 0.75,
+                ..identity
+            },
+        ),
+    ];
+    for (class, expected) in cases {
+        let p = classes(class);
+        assert_eq!(p.diagnostics, [], "{class}");
+        assert_eq!(p.refinement, StyleRefinement::default(), "{class}");
+        assert_eq!(p.transform, expected, "{class}");
+    }
+
+    let p = classes("tracking-wide uppercase object-cover");
+    assert_eq!(p.diagnostics, []);
+    assert_eq!(p.letter_spacing, Some(LetterSpacing::Em(0.025)));
+    assert_eq!(p.text_transform, Some(TextTransform::Uppercase));
+    assert_eq!(p.object_fit, Some(ObjectFit::Cover));
+}
+
+#[test]
+fn colors_match_tailwind_v4_and_css_syntax() {
+    let cases = [
+        // oklch palette → the sRGB hex Tailwind v4 publishes.
+        ("red-500", "#fb2c36ff"),
+        ("blue-500", "#2b7fffff"),
+        ("slate-500", "#62748eff"),
+        ("emerald-500", "#00bc7dff"),
+        ("zinc-950", "#09090bff"),
+        ("black/50", "#00000080"),
+        ("transparent", "#00000000"),
+        ("[#0b0b0d]", "#0b0b0dff"),
+        ("[#f00a]", "#ff0000aa"),
+        ("[rgba(255,0,0,0.5)]", "#ff000080"),
+        ("[rgb(0_128_255_/_25%)]/50", "#0080ff20"),
+        ("[hsl(0,100%,50%)]", "#ff0000ff"),
+        ("[oklch(63.7%_0.237_25.331)]", "#fb2c36ff"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(
+            class_color(value).map(hex),
+            Ok(expected.to_string()),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn style_object_overrides_classes() {
+    let p = parse(
+        "opacity-50 p-4 text-red-500 rotate-12 leading-loose",
+        &style(json!({
+            "paddingTop": 10,
+            "padding": "2rem",
+            "opacity": 0.8,
+            "color": "#fff",
+            "rotate": "0.25turn",
+            "x": "50%",
+            "y": -20,
+            "lineHeight": 1.2,
+            "letterSpacing": "0.05em",
+            "boxShadow": "0 10px 30px rgba(0,0,0,0.5), inset 0 1px 0 #ffffff",
+        })),
+    );
+    assert_eq!(p.diagnostics, []);
+    let s = &p.refinement;
+    assert_eq!(s.opacity, Some(0.8));
+    assert_eq!(s.padding.top, Some(px(10.).into()));
+    assert_eq!(s.padding.left, Some(px(32.).into()));
+    assert_eq!(s.text.color.map(hex).as_deref(), Some("#ffffffff"));
+    assert_eq!(s.text.line_height, Some(relative(1.2)));
+    assert_eq!(p.transform.rotate, 90.);
+    assert_eq!(p.transform.translate_x, Offset::Fraction(0.5));
+    assert_eq!(p.transform.translate_y, Offset::Px(-20.));
+    assert_eq!(p.letter_spacing, Some(LetterSpacing::Em(0.05)));
+    let shadows = s.box_shadow.as_ref().unwrap();
+    assert_eq!(shadows.len(), 2);
+    assert_eq!((shadows[0].blur_radius, shadows[1].inset), (px(30.), true));
+}
+
+#[test]
+fn unsupported_input_explains_itself() {
+    let cases: &[(&str, Value, &str, &str)] = &[
+        (
+            "hover:bg-red-500",
+            json!({}),
+            "hover:bg-red-500",
+            "don't apply in video",
+        ),
+        ("md:flex", json!({}), "md:flex", "variants"),
+        ("p--4", json!({}), "p--4", "double dash"),
+        ("w--1/2", json!({}), "w--1/2", "double dash"),
+        ("font-[bolder]", json!({}), "font-[bolder]", "ambiguous"),
+        ("z-10", json!({}), "z-10", "later siblings paint on top"),
+        ("space-x-4", json!({}), "space-x-4", "gap"),
+        (
+            "bg-linear-to-r via-blue-500",
+            json!({}),
+            "via-blue-500",
+            "2 stops",
+        ),
+        (
+            "itmes-center",
+            json!({}),
+            "itmes-center",
+            "did you mean items-center",
+        ),
+        (
+            "bg-gren-500",
+            json!({}),
+            "bg-gren-500",
+            "did you mean green-500",
+        ),
+        ("-p-4", json!({}), "-p-4", "can't be negative"),
+        ("w-banana", json!({}), "w-banana", "spacing number"),
+        ("animate-spin", json!({}), "animate-spin", "animate with t"),
+        ("border", json!({}), "border", "border-<color>"),
+        (
+            "",
+            json!({ "zIndex": 2 }),
+            "style.zIndex: 2",
+            "later siblings paint on top",
+        ),
+        (
+            "",
+            json!({ "fontsize": 20 }),
+            "style.fontsize: 20",
+            "did you mean fontSize",
+        ),
+        (
+            "",
+            json!({ "fontSize": true }),
+            "style.fontSize: true",
+            "expected a number",
+        ),
+    ];
+    for (class, object, input, hint) in cases {
+        let p = parse(class, &style(object.clone()));
+        let [d] = p.diagnostics.as_slice() else {
+            panic!(
+                "{class} {object}: expected one diagnostic, got {:?}",
+                p.diagnostics
+            );
+        };
+        assert_eq!(d.input, *input);
+        assert!(d.message.contains(hint), "{input}: {}", d.message);
+    }
+}
+
+#[test]
+fn garbage_never_panics_and_is_reported() {
+    for class in [
+        "-", "[", "w-[", "bg-[#]", "text-/", "p-nan", "w-1/0", "from-", ":", "🎬", "bg-[rgb(",
+        "text-[", "-[x]",
+    ] {
+        let p = classes(class);
+        assert!(!p.diagnostics.is_empty(), "{class}");
+    }
+    assert_eq!(classes("  \n ").diagnostics, []);
+}

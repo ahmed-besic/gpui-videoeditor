@@ -1,3 +1,6 @@
 /target
 .x43/
 /out/
+/bench/hyperframes/.hyperframes/
+x43.json
+.claude/

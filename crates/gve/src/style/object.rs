@@ -1,0 +1,277 @@
+//! The `style` prop: camelCase CSS-like keys that override classes.
+//! Numbers are px (degrees for `rotate`), except where CSS/React treat them as unitless:
+//! `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`, and
+//! `originX/Y` (fraction of the box).
+
+use std::cmp::Reverse;
+
+use gpui::{BoxShadow, point, px};
+use serde_json::{Map, Value};
+
+use super::color::css_color;
+use super::{
+    Axis, ColorProp, Corner, Diagnostic, Len, LenProp, NumProp, Parsed, Side, angle, css_len, num,
+    ratio, suggest,
+};
+
+#[derive(Clone, Copy)]
+enum Key {
+    Len(LenProp),
+    Num(NumProp),
+    Color(ColorProp),
+    Origin(Axis),
+    BoxShadow,
+}
+
+const KEYS: &[(&str, Key)] = {
+    use LenProp::*;
+    use Side::{All, Bottom, Left, Right, Top};
+    &[
+        ("x", Key::Len(Translate(Axis::X))),
+        ("y", Key::Len(Translate(Axis::Y))),
+        ("rotate", Key::Num(NumProp::Rotate)),
+        ("scale", Key::Num(NumProp::Scale(Axis::Both))),
+        ("scaleX", Key::Num(NumProp::Scale(Axis::X))),
+        ("scaleY", Key::Num(NumProp::Scale(Axis::Y))),
+        ("originX", Key::Origin(Axis::X)),
+        ("originY", Key::Origin(Axis::Y)),
+        ("opacity", Key::Num(NumProp::Opacity)),
+        ("width", Key::Len(Size(Axis::X))),
+        ("height", Key::Len(Size(Axis::Y))),
+        ("left", Key::Len(Inset(Left))),
+        ("top", Key::Len(Inset(Top))),
+        ("right", Key::Len(Inset(Right))),
+        ("bottom", Key::Len(Inset(Bottom))),
+        ("backgroundColor", Key::Color(ColorProp::Background)),
+        ("color", Key::Color(ColorProp::Text)),
+        ("borderColor", Key::Color(ColorProp::Border)),
+        ("fontSize", Key::Len(FontSize)),
+        ("fontWeight", Key::Num(NumProp::FontWeight)),
+        ("letterSpacing", Key::Len(LetterSpacing)),
+        ("lineHeight", Key::Len(LineHeight)),
+        ("borderRadius", Key::Len(Radius(Corner::All))),
+        ("borderWidth", Key::Len(BorderWidth(All))),
+        ("padding", Key::Len(Padding(All))),
+        ("paddingX", Key::Len(Padding(Side::X))),
+        ("paddingY", Key::Len(Padding(Side::Y))),
+        ("paddingTop", Key::Len(Padding(Top))),
+        ("paddingRight", Key::Len(Padding(Right))),
+        ("paddingBottom", Key::Len(Padding(Bottom))),
+        ("paddingLeft", Key::Len(Padding(Left))),
+        ("margin", Key::Len(Margin(All))),
+        ("marginX", Key::Len(Margin(Side::X))),
+        ("marginY", Key::Len(Margin(Side::Y))),
+        ("marginTop", Key::Len(Margin(Top))),
+        ("marginRight", Key::Len(Margin(Right))),
+        ("marginBottom", Key::Len(Margin(Bottom))),
+        ("marginLeft", Key::Len(Margin(Left))),
+        ("gap", Key::Len(Gap(Axis::Both))),
+        ("columnGap", Key::Len(Gap(Axis::X))),
+        ("rowGap", Key::Len(Gap(Axis::Y))),
+        ("boxShadow", Key::BoxShadow),
+    ]
+};
+
+/// Well-known keys that aren't supported, with what to use instead.
+const HINTS: &[(&str, &str)] = &[
+    (
+        "zIndex",
+        "z-index isn't supported; later siblings paint on top",
+    ),
+    (
+        "transform",
+        "use the x, y, rotate, scale and originX/originY keys",
+    ),
+    ("translateX", "use x"),
+    ("translateY", "use y"),
+    (
+        "background",
+        "use backgroundColor, or bg-linear-* classes for gradients",
+    ),
+    (
+        "backgroundImage",
+        "use bg-linear-* classes, or an absolute <img>",
+    ),
+    (
+        "transition",
+        "CSS transitions don't run in video; animate with t",
+    ),
+    (
+        "animation",
+        "CSS animations don't run in video; animate with t",
+    ),
+    ("filter", "filters aren't supported in v1"),
+];
+
+pub(super) fn apply(out: &mut Parsed, style: &Map<String, Value>) {
+    let mut entries: Vec<_> = style
+        .iter()
+        .map(|(name, value)| {
+            (
+                name,
+                value,
+                KEYS.iter()
+                    .find(|(k, _)| *k == name.as_str())
+                    .map(|(_, key)| *key),
+            )
+        })
+        .collect();
+    // Broader keys first, so `paddingTop` beats `padding` whatever the order.
+    entries.sort_by_key(|(_, _, key)| {
+        Reverse(match key {
+            Some(Key::Len(prop)) => prop.rank(),
+            Some(Key::Num(prop)) => prop.rank(),
+            _ => 1,
+        })
+    });
+    for (name, value, key) in entries {
+        let result = match key {
+            Some(key) => apply_key(out, key, value),
+            None => Err(unknown_key(name)),
+        };
+        if let Err(message) = result {
+            out.diagnostics.push(Diagnostic {
+                input: format!("style.{name}: {value}"),
+                message,
+            });
+        }
+    }
+}
+
+fn unknown_key(name: &str) -> String {
+    if let Some((_, hint)) = HINTS.iter().find(|(k, _)| *k == name) {
+        return (*hint).into();
+    }
+    match suggest(name, KEYS.iter().map(|(k, _)| *k)) {
+        Some(k) => format!("unknown style key; did you mean {k}?"),
+        None => "unknown style key; use a class instead".into(),
+    }
+}
+
+fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
+    match key {
+        Key::Len(prop) => {
+            let len = match (prop, value) {
+                (LenProp::LineHeight, Value::Number(n)) => n.as_f64().map(|n| Len::Frac(n as f32)),
+                (_, Value::Number(n)) => n.as_f64().map(|n| Len::Px(n as f32)),
+                (LenProp::LineHeight, Value::String(s)) => {
+                    num(s).map(Len::Frac).or_else(|| css_len(s))
+                }
+                (_, Value::String(s)) => css_len(s),
+                _ => None,
+            }
+            .ok_or("expected a number (px) or a CSS length like \"2rem\" or \"50%\"")?;
+            out.set_len(prop, len)
+        }
+        Key::Num(prop) => {
+            let n = match (prop, value) {
+                (_, Value::Number(n)) => n.as_f64().map(|n| n as f32),
+                (NumProp::Rotate, Value::String(s)) => angle(s),
+                (NumProp::FontWeight, Value::String(s)) => match s.as_str() {
+                    "normal" => Some(400.),
+                    "bold" => Some(700.),
+                    s => num(s),
+                },
+                (_, Value::String(s)) => ratio(s),
+                _ => None,
+            }
+            .ok_or("expected a number")?;
+            out.set_num(prop, n);
+            Ok(())
+        }
+        Key::Color(prop) => {
+            let color = value.as_str().and_then(css_color).ok_or(
+                "expected a color: #rrggbb, rgb(), hsl(), oklch() or a palette name like red-500",
+            )?;
+            out.set_color(prop, color);
+            Ok(())
+        }
+        Key::Origin(axis) => {
+            let fraction = match value {
+                Value::Number(n) => n.as_f64().map(|n| n as f32),
+                Value::String(s) => match s.as_str() {
+                    "left" | "top" => Some(0.),
+                    "center" => Some(0.5),
+                    "right" | "bottom" => Some(1.),
+                    s => ratio(s),
+                },
+                _ => None,
+            }
+            .ok_or("expected a fraction of the box (0.5), a percentage, or left/center/right")?;
+            let [x, y] = axis.axes();
+            if x {
+                out.transform.origin_x = fraction;
+            }
+            if y {
+                out.transform.origin_y = fraction;
+            }
+            Ok(())
+        }
+        Key::BoxShadow => {
+            let s = value.as_str().ok_or("expected a CSS box-shadow string")?;
+            out.refinement.box_shadow = Some(box_shadow(s)?);
+            Ok(())
+        }
+    }
+}
+
+/// CSS `box-shadow`: `none`, or comma-separated `[inset] x y [blur [spread]] [color]` layers.
+pub(super) fn box_shadow(s: &str) -> Result<Vec<BoxShadow>, String> {
+    if s.trim() == "none" {
+        return Ok(Vec::new());
+    }
+    split_top_level(s, ',').map(shadow_layer).collect()
+}
+
+fn shadow_layer(layer: &str) -> Result<BoxShadow, String> {
+    let mut inset = false;
+    let mut color = None;
+    let mut lengths = Vec::new();
+    for part in split_top_level(layer, ' ') {
+        if part == "inset" {
+            inset = true;
+        } else if let Some(Len::Px(v)) = css_len(part) {
+            lengths.push(v);
+        } else {
+            color =
+                Some(css_color(part).ok_or_else(|| format!("can't parse shadow part '{part}'"))?);
+        }
+    }
+    let [x, y, blur, spread] = match lengths.as_slice() {
+        [x, y] => [*x, *y, 0., 0.],
+        [x, y, blur] => [*x, *y, *blur, 0.],
+        [x, y, blur, spread] => [*x, *y, *blur, *spread],
+        _ => {
+            return Err(format!(
+                "shadow '{layer}' needs 2 to 4 lengths (x y blur spread)"
+            ));
+        }
+    };
+    Ok(BoxShadow {
+        color: color.unwrap_or_else(gpui::black),
+        offset: point(px(x), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset,
+    })
+}
+
+/// Splits on `sep` (or any whitespace when `sep` is a space) outside parentheses.
+fn split_top_level(s: &str, sep: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if depth == 0 && (c == sep || (sep == ' ' && c.is_whitespace())) => {
+                parts.push(&s[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts.into_iter().map(str::trim).filter(|p| !p.is_empty())
+}
