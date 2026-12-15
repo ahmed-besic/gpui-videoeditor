@@ -1,6 +1,8 @@
 mod assets;
 mod bridge;
 mod js;
+#[allow(dead_code, unused_imports)] // Until render.rs and the bridge use it.
+mod media;
 mod render;
 mod tree;
 mod style;

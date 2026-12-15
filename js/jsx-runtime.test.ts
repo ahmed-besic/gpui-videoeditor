@@ -151,7 +151,7 @@ test("video and audio compute media time from local time, trim and speed", () =>
   );
   assert.ok(typeof tree !== "string");
   assert.deepEqual(tree.children, [
-    { type: "video", props: { src: "demo.mp4", time: 6, volume: 1, muted: false }, children: [] },
+    { type: "video", props: { src: "demo.mp4", time: 6, rate: 2, volume: 1, muted: false, key: "/Clip@1/demo.mp4" }, children: [] },
     { type: "audio", props: { src: "music.mp3", time: 1, rate: 1, volume: 0.5, key: "/Clip@1/music.mp3" }, children: [] },
   ]);
 });

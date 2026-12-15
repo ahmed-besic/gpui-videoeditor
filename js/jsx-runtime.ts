@@ -241,20 +241,26 @@ function intrinsic(tag: string, props: Props, key: string | number | undefined):
     }
     case "video": {
       const { src, trimStart = 0, playbackRate = 1, volume = 1, muted = false, ...rest } = props;
-      const time = Number(trimStart) + currentScope("<video>").t * Number(playbackRate);
-      return { type: "video", props: { ...commonProps(rest), src, time, volume, muted }, children: [] };
+      const { t, path } = currentScope("<video>");
+      const time = Number(trimStart) + t * Number(playbackRate);
+      const id = mediaKey(path, src, key);
+      return { type: "video", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, muted, key: id }, children: [] };
     }
     case "audio": {
       const { src, trimStart = 0, playbackRate = 1, volume = 1, ...rest } = props;
       const { t, path } = currentScope("<audio>");
       const time = Number(trimStart) + t * Number(playbackRate);
-      const id = `${path}/${String(src)}${key === undefined ? "" : `#${key}`}`;
+      const id = mediaKey(path, src, key);
       return { type: "audio", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, key: id }, children: [] };
     }
     default:
       throw new Error(`<${tag}> isn't supported. Use div (or any block tag), span, b, i, code, img, svg, video or audio.`);
   }
 }
+
+/** A media track's identity across frames: sequence path, `src` and the JSX key, so the mixer can stitch it. */
+const mediaKey = (path: string, src: unknown, key: string | number | undefined): string =>
+  `${path}/${String(src)}${key === undefined ? "" : `#${key}`}`;
 
 // SVG attributes that keep their camelCase spelling; every other camelCase prop becomes kebab-case.
 const CAMEL_SVG_ATTRS = new Set(

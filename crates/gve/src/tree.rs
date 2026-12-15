@@ -44,8 +44,11 @@ pub enum Kind {
         src: String,
         /// Seconds into the media file.
         time: f64,
+        rate: f64,
         volume: f64,
         muted: bool,
+        /// Stable across frames, so the mixer can stitch the clip's audio.
+        key: String,
     },
     Audio {
         src: String,
@@ -188,6 +191,10 @@ mod tests {
             (
                 json!({ "type": "img", "props": { "src": "a.png", "alt": "" }, "children": [] }),
                 "unknown field `alt`",
+            ),
+            (
+                json!({ "type": "video", "props": { "src": "a.mp4", "time": 0, "rate": 1, "volume": 1, "muted": false }, "children": [] }),
+                "missing field `key`",
             ),
         ] {
             let error = serde_json::from_value::<Node>(node)
