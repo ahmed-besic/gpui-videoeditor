@@ -205,6 +205,8 @@ struct ModuleSet {
 }
 
 const EXTENSIONS: [&str; 4] = ["tsx", "ts", "jsx", "js"];
+/// Imported as a default-exported string (subtitles, data, copy).
+const TEXT_EXTENSIONS: [&str; 5] = ["srt", "vtt", "txt", "csv", "md"];
 
 impl Modules {
     fn resolve_name(&self, base: &str, name: &str) -> Result<String, String> {
@@ -268,11 +270,29 @@ impl Modules {
         if let Some(module) = LIBRARY.get(name) {
             return Ok(module.code.clone());
         }
+        // Extensions match case-insensitively (`NOTES.TXT`, `Title.TSX`).
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let ext = ext.as_str();
+        if ext != "json" && !TEXT_EXTENSIONS.contains(&ext) && !EXTENSIONS.contains(&ext) {
+            return Err(format!(
+                "{name}: can't import a .{ext} file; import code (.{}), .json or text (.{})",
+                EXTENSIONS.join(", ."),
+                TEXT_EXTENSIONS.join(", .")
+            ));
+        }
         let source = fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
-        if name.ends_with(".json") {
+        if ext == "json" {
             serde_json::from_str::<serde::de::IgnoredAny>(&source)
                 .map_err(|e| format!("{name}: {e}"))?;
             return Ok(format!("export default {source};"));
+        }
+        if TEXT_EXTENSIONS.contains(&ext) {
+            let text = serde_json::to_string(&source).map_err(|e| format!("{name}: {e}"))?;
+            return Ok(format!("export default {text};"));
         }
         let module = transpile(name, &source)?;
         let code = module.code.clone();

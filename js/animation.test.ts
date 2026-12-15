@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Easing, interpolate, spring } from "./animation.ts";
+import type { SpringConfig } from "./animation.ts";
 
 test("interpolate maps, eases and extrapolates like Remotion", () => {
   const cases: [string, number, number[], number[], Parameters<typeof interpolate>[3], number][] = [
@@ -28,15 +29,21 @@ test("interpolate rejects ranges that don't increase or don't match", () => {
 
 test("spring starts at rest at `from`, settles at `to`, and depends only on its inputs", () => {
   assert.equal(spring({ t: 0.2, from: 10, to: 20, delay: 0.5 }), 10);
+  // Remotion parity. Reference values from Remotion 4.0.200's `spring({ frame, fps: 30, config })`, run in Node.
+  const remotion: [string, number, SpringConfig, number][] = [
+    ["damping 200 at 0.25 s", 0.25, { damping: 200 }, 0.712703],
+    ["damping 200 at 0.5 s", 0.5, { damping: 200 }, 0.959572],
+    ["damping 200 at 1 s", 1, { damping: 200 }, 0.999501],
+    ["clamped while overshooting (frame 12)", 12 / 30, { damping: 5, overshootClamping: true }, 1],
+    ["clamped dips on the return swing (frame 19)", 19 / 30, { damping: 5, overshootClamping: true }, 0.805017],
+  ];
+  for (const [name, t, config, expected] of remotion) {
+    assert.ok(Math.abs(spring({ t, config }) - expected) < 1e-6, name);
+  }
   for (const damping of [5, 20, 40]) {
     assert.ok(Math.abs(spring({ t: 10, from: 10, to: 20, config: { damping } }) - 20) < 1e-3, `damping ${damping}`);
   }
   const fresh = spring({ t: 0.37, config: { damping: 8 } });
   for (let t = 0; t < 2; t += 0.01) spring({ t, config: { damping: 8 } });
   assert.equal(spring({ t: 0.37, config: { damping: 8 } }), fresh);
-  // Clamped: rises to `to`, then stays exactly there.
-  const clamped = Array.from({ length: 100 }, (_, i) => spring({ t: i / 30, config: { overshootClamping: true } }));
-  const reached = clamped.indexOf(1);
-  assert.ok(reached > 0 && clamped.slice(reached).every((v) => v === 1), String(clamped));
-  assert.ok(clamped.slice(0, reached).every((v) => v < 1));
 });

@@ -27,6 +27,12 @@ const LIBRARY_SOURCES: &[(&str, &str)] = &[
     ("time.ts", include_str!("../../../../js/time.ts")),
     ("animation.ts", include_str!("../../../../js/animation.ts")),
     ("host.ts", include_str!("../../../../js/host.ts")),
+    (
+        "transitions.ts",
+        include_str!("../../../../js/transitions.ts"),
+    ),
+    ("captions.ts", include_str!("../../../../js/captions.ts")),
+    ("text.ts", include_str!("../../../../js/text.ts")),
 ];
 
 /// Module names of library files are `gve:<file>`; transpiled once per process.
@@ -64,7 +70,10 @@ impl Transpiled {
 /// come back as `name:line:col: message` with a code frame.
 pub fn transpile(name: &str, source: &str) -> Result<Transpiled, String> {
     let allocator = Allocator::default();
-    let source_type = SourceType::from_path(name).map_err(|e| format!("{name}: {e}"))?;
+    // oxc matches extensions case-sensitively; module files may be `Title.TSX`.
+    let path = Path::new(name);
+    let path = path.with_extension(path.extension().unwrap_or_default().to_ascii_lowercase());
+    let source_type = SourceType::from_path(&path).map_err(|e| format!("{name}: {e}"))?;
     let parsed = Parser::new(&allocator, source, source_type).parse();
     first_error(name, source, &parsed.diagnostics)?;
     let mut program = parsed.program;
@@ -217,6 +226,12 @@ pub fn declarations() -> String {
             }
         }
         out.push_str("}\n");
+    }
+    // Text files import as their contents (see the module loader).
+    for ext in super::TEXT_EXTENSIONS {
+        out.push_str(&format!(
+            "\ndeclare module \"*.{ext}\" {{\n  const text: string;\n  export default text;\n}}\n"
+        ));
     }
     out
 }

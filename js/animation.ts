@@ -112,7 +112,7 @@ export type SpringConfig = {
   damping?: number;
   mass?: number;
   stiffness?: number;
-  /** Stop at `to` instead of overshooting it. */
+  /** Never go past `to` (Remotion's rule: the value is capped at `to`, but may fall back below it). */
   overshootClamping?: boolean;
 };
 
@@ -142,23 +142,18 @@ export function spring({ t, from = 0, to = 1, config = {}, delay = 0 }: SpringOp
   if (time <= 0) return from;
   const w0 = Math.sqrt(stiffness / mass);
   const zeta = damping / (2 * Math.sqrt(stiffness * mass));
-  const x0 = from - to; // displacement from the target, starting at rest
-  let x: number;
+  // Progress of a 0 → 1 spring from rest. Like Remotion, any damping ratio ≥ 1 moves as critically
+  // damped, so `damping: 200` is a quick, bounce-free ease rather than a physically overdamped crawl.
+  let progress: number;
   if (zeta < 1) {
     const wd = w0 * Math.sqrt(1 - zeta * zeta);
-    // Underdamped springs first reach `to` here; clamped ones stay there.
-    if (overshootClamping && time >= (Math.PI - Math.atan2(wd, zeta * w0)) / wd) return to;
-    x = Math.exp(-zeta * w0 * time) * (x0 * Math.cos(wd * time) + ((zeta * w0 * x0) / wd) * Math.sin(wd * time));
-  } else if (zeta === 1) {
-    x = Math.exp(-w0 * time) * x0 * (1 + w0 * time);
+    progress = 1 - Math.exp(-zeta * w0 * time) * (Math.cos(wd * time) + ((zeta * w0) / wd) * Math.sin(wd * time));
   } else {
-    const s = w0 * Math.sqrt(zeta * zeta - 1);
-    const r1 = -zeta * w0 + s;
-    const r2 = -zeta * w0 - s;
-    const c2 = (-r1 * x0) / (r2 - r1);
-    x = (x0 - c2) * Math.exp(r1 * time) + c2 * Math.exp(r2 * time);
+    progress = 1 - Math.exp(-w0 * time) * (1 + w0 * time);
   }
-  return to + x;
+  // As in Remotion, clamping caps progress at 1 at each instant, so it can still dip on the return swing.
+  if (overshootClamping) progress = Math.min(progress, 1);
+  return from + (to - from) * progress;
 }
 
 function cubicBezier(x1: number, y1: number, x2: number, y2: number): EasingFunction {

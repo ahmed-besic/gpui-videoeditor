@@ -24,3 +24,10 @@ Covered by B1 (JS runtime):
 - [ ] Rotated `overflow-hidden` clips to the rotated element's bounding box, not the rotated box (needs local-space clip masks). `gve check` should warn when overflow-hidden sits on a rotated element.
 - [ ] Path gradients don't follow element transforms (evaluated in device space).
 - [ ] Glyph atlas tiles are never evicted: a long zoom on large text grows the atlas for the window's lifetime.
+
+## Renderer gaps found by the transitions/captions work
+- [ ] Text shadow (CSS `text-shadow` / Tailwind `text-shadow-*`): captions over bright footage need it. GPUI has no text shadow; would need a GPUI patch (blurred glyph pass).
+- [ ] Wire scale so `zoom`, `flip` and the `pop` caption look render fully (comes with the transform patch).
+
+## From the media review
+- [ ] `playbackRate` is constant per clip (decision: changing it mid-clip would need integrating rate over time, which breaks "pure function of t"). Document it in the jsx-runtime doc comment for <video>/<audio>, and have `gve check` warn when a media key's rate changes between frames.

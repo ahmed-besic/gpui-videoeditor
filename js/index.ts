@@ -22,3 +22,18 @@ export { AbsoluteFill, Loop, Sequence, Series } from "./time.ts";
 export type { LoopProps, SequenceProps, SeriesSequenceProps } from "./time.ts";
 export { Easing, interpolate, interpolateColors, noise2D, noise3D, random, spring, stagger } from "./animation.ts";
 export type { EasingFunction, Extrapolate, InterpolateOptions, SpringConfig, SpringOptions } from "./animation.ts";
+export { fade, flip, linearTiming, slide, springTiming, Transition, TransitionSeries, wipe, zoom } from "./transitions.ts";
+export type {
+  SlideDirection,
+  TransitionLayer,
+  TransitionPhase,
+  TransitionPresentation,
+  TransitionProps,
+  TransitionSeriesSequenceProps,
+  TransitionSeriesTransitionProps,
+  TransitionTiming,
+} from "./transitions.ts";
+export { Captions, cuesToWords, paginate, parseSRT, parseVTT } from "./captions.ts";
+export type { CaptionLook, CaptionsProps, Cue, Page, PaginateOptions, Word } from "./captions.ts";
+export { parseCSV, splitChars, splitWords, typewriter } from "./text.ts";
+export type { PieceProps } from "./text.ts";

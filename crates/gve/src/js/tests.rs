@@ -20,7 +20,7 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 const META: &str = "export const meta = { width: 640, height: 360, fps: 30, duration: 2 };";
 
 #[test]
-fn renders_a_scene_with_relative_tsx_and_json_imports() {
+fn renders_a_scene_with_relative_tsx_json_and_text_imports() {
     let scene = project(
         "imports",
         &[
@@ -30,11 +30,16 @@ fn renders_a_scene_with_relative_tsx_and_json_imports() {
                     r#"import {{ Sequence }} from "gve";
                     import Title from "./components/Title";
                     import data from "./data.json";
+                    import subs from "./subs.srt";
+                    import notes from "./NOTES.TXT";
+                    import Shout from "./Shout.TSX";
                     {META}
                     export default function Video() {{
                       return <main class="size-full">
                         <Sequence from={{1}} name="Intro"><Title text={{data.title}} /></Sequence>
                         {{data.tags.map((tag) => <span {{...tag}} key={{tag.id}} />)}}
+                        <pre>{{subs}}</pre>
+                        <Shout>{{notes}}</Shout>
                       </main>;
                     }}"#
                 ),
@@ -50,6 +55,15 @@ fn renders_a_scene_with_relative_tsx_and_json_imports() {
                 "data.json",
                 r#"{ "title": "Hello", "tags": [{ "id": "a", "class": "tag" }] }"#,
             ),
+            ("NOTES.TXT", "upper-case extensions work"),
+            (
+                "Shout.TSX",
+                "export default ({ children }: { children: string }) => <b>{children}</b>;",
+            ),
+            (
+                "subs.srt",
+                "1\r\n00:00:01,000 --> 00:00:02,000\r\n\"Hi\" ${x} \\ `\r\n",
+            ),
         ],
     );
     let scene = Scene::load(&scene).unwrap();
@@ -58,7 +72,9 @@ fn renders_a_scene_with_relative_tsx_and_json_imports() {
             "type": "sequence", "props": { "name": "Intro", "from": 1, "duration": 1 }, "children": [
                 { "type": "div", "props": { "class": "text-8xl" }, "children": ["Hello at 0.5"] }
             ]
-        }, { "type": "span", "props": { "id": "a", "class": "tag" }, "children": [] }]
+        }, { "type": "span", "props": { "id": "a", "class": "tag" }, "children": [] },
+        { "type": "div", "props": {}, "children": ["1\r\n00:00:01,000 --> 00:00:02,000\r\n\"Hi\" ${x} \\ `\r\n"] },
+        { "type": "span", "props": { "class": "font-bold" }, "children": ["upper-case extensions work"] }]
     }))
     .unwrap();
     assert_eq!(scene.frame(1.5).unwrap(), expected);
@@ -132,9 +148,20 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
             "import x from \"./link\";\nexport default () => <p>{x}</p>;",
             "outside the project folder",
         ),
+        (
+            "unsupported",
+            "import x from \"./logo.PNG\";\nexport default () => <p>{x}</p>;",
+            "can't import a .png file; import code (.tsx, .ts, .jsx, .js), .json or text",
+        ),
     ];
     for (name, body, expected) in cases {
-        let scene = project(name, &[("scene.tsx", &format!("{META}\n{body}\n"))]);
+        let scene = project(
+            name,
+            &[
+                ("scene.tsx", &format!("{META}\n{body}\n")),
+                ("logo.PNG", ""),
+            ],
+        );
         std::os::unix::fs::symlink(&outside, scene.with_file_name("link.tsx")).unwrap();
         let error = match Scene::load(&scene) {
             Ok(scene) => format!("{:#}", scene.frame(0.0).unwrap_err()),
@@ -214,6 +241,8 @@ fn declarations_are_valid_typescript_for_gve_and_its_jsx_runtime() {
         "declare module \"gve/jsx-runtime\" {",
         "export namespace JSX",
         "export function interpolate(",
+        "declare module \"*.srt\" {\n  const text: string;\n  export default text;\n}",
+        "declare module \"*.md\" {",
     ] {
         assert!(dts.contains(needle), "missing {needle} in:\n{dts}");
     }
