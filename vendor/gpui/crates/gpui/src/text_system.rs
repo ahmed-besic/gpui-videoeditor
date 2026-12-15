@@ -1394,6 +1394,54 @@ impl TextRun {
 #[repr(C)]
 pub struct GlyphId(pub u32);
 
+/// Blurs a coverage mask by a Gaussian with standard deviation `sigma` texels, into a mask
+/// `margin` texels larger on every side, so that the blur can fade out.
+pub(crate) fn blur_coverage(
+    mask: &[u8],
+    size: Size<DevicePixels>,
+    sigma: f32,
+    margin: usize,
+) -> (Size<DevicePixels>, Vec<u8>) {
+    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+    debug_assert_eq!(
+        mask.len(),
+        width * height,
+        "a coverage mask has a byte per texel"
+    );
+    let kernel = (0..=2 * margin)
+        .map(|i| {
+            let x = i as f32 - margin as f32;
+            (-x * x / (2. * sigma * sigma)).exp()
+        })
+        .collect::<Vec<_>>();
+    let total = kernel.iter().sum::<f32>();
+    let (out_width, out_height) = (width + 2 * margin, height + 2 * margin);
+    // Each texel spreads along its row, then each of those along its column.
+    let mut across = vec![0f32; out_width * height];
+    for (index, &coverage) in mask.iter().enumerate().filter(|(_, c)| **c != 0) {
+        let start = index / width * out_width + index % width;
+        for (texel, weight) in across[start..start + kernel.len()].iter_mut().zip(&kernel) {
+            *texel += coverage as f32 * weight / total;
+        }
+    }
+    let mut blurred = vec![0f32; out_width * out_height];
+    for (index, &coverage) in across.iter().enumerate().filter(|(_, c)| **c != 0.) {
+        for (k, weight) in kernel.iter().enumerate() {
+            blurred[index + k * out_width] += coverage * weight / total;
+        }
+    }
+    (
+        Size {
+            width: DevicePixels(out_width as i32),
+            height: DevicePixels(out_height as i32),
+        },
+        blurred
+            .into_iter()
+            .map(|coverage| coverage.round().min(255.) as u8)
+            .collect(),
+    )
+}
+
 /// Parameters for rendering a glyph, used as cache keys for raster bounds.
 ///
 /// This struct identifies a specific glyph rendering configuration including
@@ -1756,6 +1804,30 @@ pub(crate) mod font_resolution_tests {
             1000 + overflow_font.0 as u32
         );
         assert_eq!(platform.font_metrics_calls.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[cfg(test)]
+mod blur_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn blurring_coverage_keeps_its_total_and_centers_it_in_the_margin() {
+        let size = Size {
+            width: DevicePixels(3),
+            height: DevicePixels(2),
+        };
+        let mask = [0, 255, 0, 0, 255, 0];
+        let (blurred_size, blurred) = blur_coverage(&mask, size, 1.5, 5);
+
+        assert_eq!((blurred_size.width.0, blurred_size.height.0), (13, 12));
+        let total = blurred.iter().map(|&c| c as i32).sum::<i32>();
+        assert!((total - 510).abs() <= 20, "{total}");
+        // Symmetric about the column the coverage was in, and darkest there.
+        for row in blurred.chunks(13) {
+            assert_eq!(row[6 - 2], row[6 + 2]);
+            assert!(row[6] >= row[5]);
+        }
     }
 }
 

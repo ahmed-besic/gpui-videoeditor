@@ -357,6 +357,18 @@ pub enum Visibility {
     Hidden,
 }
 
+/// A shadow of text, like a layer of the CSS `text-shadow` property: the glyphs' coverage,
+/// moved, blurred and filled with a color.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TextShadow {
+    /// The shadow's color.
+    pub color: Hsla,
+    /// How far the shadow is moved from the text.
+    pub offset: Point<Pixels>,
+    /// The Gaussian's standard deviation, half the CSS blur radius, as for [`BoxShadow`].
+    pub blur_radius: Pixels,
+}
+
 /// The possible values of the box-shadow property
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoxShadow {
@@ -483,6 +495,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// Shadows painted under the text, the first on top, like the CSS `text-shadow`
+    /// property. Text inherits them.
+    pub text_shadow: Vec<TextShadow>,
 }
 
 impl Default for TextStyle {
@@ -505,6 +521,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            text_shadow: Vec::new(),
         }
     }
 }

@@ -21,7 +21,7 @@ use crate::{
     RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
     ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
     SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, Task,
-    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextShadow, TextStyle,
     TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
     WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
@@ -4131,7 +4131,9 @@ impl Window {
             if self.scale_factor != self.last_atlas_scale_factor && self.refreshing {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
-                    AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
+                    AtlasKey::Glyph(params) | AtlasKey::GlyphShadow { glyph: params, .. } => {
+                        params.scale_factor != scale_factor
+                    }
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
@@ -5887,6 +5889,109 @@ impl Window {
                     transformation: self.primitive_transformation(),
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// The shadows of text painted here: those of the innermost text style that sets them,
+    /// without the invisible ones.
+    pub(crate) fn text_shadows(&self) -> SmallVec<[TextShadow; 3]> {
+        self.text_style_stack
+            .iter()
+            .rev()
+            .find_map(|style| style.text_shadow.as_ref())
+            .map(|shadows| {
+                shadows
+                    .iter()
+                    .filter(|shadow| !shadow.color.is_transparent())
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Paints a monochrome glyph's shadow: its coverage blurred by a Gaussian with standard
+    /// deviation `blur_radius`, in the color `state` was prepared with. `origin` is where the
+    /// glyph would be painted, moved by the shadow's offset.
+    pub(crate) fn paint_glyph_shadow_with_state(
+        &mut self,
+        state: &PreparedGlyphRun,
+        origin: Point<Pixels>,
+        glyph_id: GlyphId,
+        blur_radius: Pixels,
+    ) -> Result<()> {
+        let raster_scale = self.raster_scale();
+        let scale_factor = self.scale_factor * raster_scale;
+        let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
+        let quantized_origin = Point::new(
+            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                / SUBPIXEL_VARIANTS_X as f32,
+            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                / SUBPIXEL_VARIANTS_Y as f32,
+        );
+        let subpixel_variant = Point::new(
+            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+        );
+        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let params = RenderGlyphParams {
+            font_id: state.font_id,
+            glyph_id,
+            font_size: state.font_size,
+            subpixel_variant,
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: state.dilation,
+        };
+
+        // Blurs are told apart to a quarter texel, so animating one reuses its tiles.
+        let blur = (blur_radius.0 * scale_factor * 4.).round() as u32;
+        let (origin, tile) = if blur == 0 {
+            let (raster_bounds, tile) =
+                self.glyph_cache
+                    .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
+            (raster_bounds.origin, tile)
+        } else {
+            let raster_bounds = self.text_system.raster_bounds(&params)?;
+            if raster_bounds.is_zero() {
+                return Ok(());
+            }
+            let sigma = blur as f32 / 4.;
+            // A Gaussian is negligible past three standard deviations.
+            let margin = (3. * sigma).ceil() as usize;
+            let text_system = &self.text_system;
+            let tile = self.sprite_atlas.get_or_insert_with(
+                AtlasKey::GlyphShadow {
+                    glyph: params.clone(),
+                    blur,
+                },
+                &mut || {
+                    let (size, coverage) =
+                        text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
+                    let (size, blurred) =
+                        crate::text_system::blur_coverage(&coverage, size, sigma, margin);
+                    Ok(Some((size, Cow::Owned(blurred))))
+                },
+            )?;
+            let margin = DevicePixels(margin as i32);
+            (raster_bounds.origin.map(|value| value - margin), tile)
+        };
+        if let Some(tile) = tile {
+            let bounds = Bounds {
+                origin: integer_origin + origin.map(Into::into),
+                size: tile.bounds.size.map(Into::into),
+            }
+            .map(|value| ScaledPixels(value.0 / raster_scale));
+            self.next_frame.scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                bounds,
+                content_mask: state.content_mask,
+                color: state.color,
+                tile,
+                transformation: self.primitive_transformation(),
+            });
         }
         Ok(())
     }

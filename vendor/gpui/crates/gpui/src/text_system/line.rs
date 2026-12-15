@@ -1,7 +1,8 @@
 use crate::{
     App, Bounds, DevicePixels, FontId, Half, Hsla, LineLayout, Pixels, PlacedLine, Point,
-    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign, UnderlineStyle,
-    Window, WindowTextSystem, WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
+    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign, TextShadow,
+    UnderlineStyle, Window, WindowTextSystem, WrappedLineLayout, black, fill, point, px, size,
+    underline_y_offset,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -551,6 +552,11 @@ fn paint_line(
         return Ok(());
     }
 
+    // CSS paints the first shadow on top, and all of them under the text.
+    for shadow in window.text_shadows().iter().rev() {
+        paint_line_shadow(line, shadow, window)?;
+    }
+
     window.paint_layer(|window| {
         let layout = line.layout;
         let line_height = line.line_height;
@@ -766,6 +772,39 @@ fn is_outside_content_mask(
                 .size
                 .height
             <= mask.top()
+    })
+}
+
+/// Paints a line's glyphs as one of their shadows, in a layer of its own under the text.
+/// Emoji and decorations have no shadow.
+fn paint_line_shadow(line: PlacedLine<'_>, shadow: &TextShadow, window: &mut Window) -> Result<()> {
+    window.paint_layer(|window| {
+        let layout = line.layout;
+        let baseline_offset = point(px(0.), layout.baseline_offset(line.line_height));
+        let mut glyph_state = window.glyph_paint_state();
+        for placed in line.rows() {
+            for (font_id, glyphs) in placed.row.runs() {
+                let run = window.prepare_glyph_run(
+                    &mut glyph_state,
+                    font_id,
+                    layout.font_size,
+                    shadow.color,
+                );
+                for glyph in glyphs.iter().filter(|glyph| !glyph.is_emoji) {
+                    let origin = point(placed.glyph_x(glyph), placed.origin.y)
+                        + baseline_offset
+                        + point(px(0.), glyph.position.y)
+                        + shadow.offset;
+                    window.paint_glyph_shadow_with_state(
+                        &run,
+                        origin,
+                        glyph.id,
+                        shadow.blur_radius,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     })
 }
 

@@ -514,6 +514,15 @@ pub trait Styled: Sized {
         &mut style.text
     }
 
+    /// Sets the shadows painted under this element's text, the first on top, like the CSS
+    /// `text-shadow` property.
+    ///
+    /// This value cascades to its child elements.
+    fn text_shadow(mut self, shadows: Vec<crate::TextShadow>) -> Self {
+        self.text_style().text_shadow = Some(shadows);
+        self
+    }
+
     /// Sets the text color of this element.
     ///
     /// This value cascades to its child elements.

@@ -1958,6 +1958,12 @@ pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
 #[expect(missing_docs)]
 pub enum AtlasKey {
     Glyph(RenderGlyphParams),
+    /// A monochrome glyph's coverage blurred for a text shadow, by a Gaussian whose standard
+    /// deviation is `blur` quarter texels.
+    GlyphShadow {
+        glyph: RenderGlyphParams,
+        blur: u32,
+    },
     Svg(RenderSvgParams),
     Image(RenderImageParams),
 }
@@ -1975,7 +1981,7 @@ impl AtlasKey {
                     AtlasTextureKind::Monochrome
                 }
             }
-            AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
+            AtlasKey::GlyphShadow { .. } | AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
     }
