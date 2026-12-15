@@ -1,14 +1,21 @@
 mod assets;
 mod bridge;
+mod check;
+mod inspect;
 mod js;
 mod media;
 mod render;
-mod tree;
+mod scaffold;
+mod sheet;
+mod studio;
 mod style;
+mod tree;
 
 use std::{path::Path, time::Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
+use gpui::BgraImage;
+use serde_json::json;
 
 use crate::{
     js::Scene,
@@ -16,10 +23,20 @@ use crate::{
 };
 
 const USAGE: &str = "usage:
-  gve render <scene.js> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless]
+  gve new <dir> [--template blank|explainer|vertical-short|product-launch|data-story]
+  gve types [-o gve.d.ts]
+  gve check <scene.tsx>
+  gve frame <scene.tsx> --t SECONDS [-o frame.png] [--scale 0.5] [--transparent]
+  gve sheet <scene.tsx> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]
+  gve inspect <scene.tsx> --t SECONDS
+  gve render <scene.tsx> [-o out.mp4] [--range A..B | --range 2s..4s]
+             [--quality draft|standard|high|lossless]
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
-  gve frame <scene.js> --t SECONDS [-o out.png] [--transparent]
+  gve probe <media>
+  gve studio <scene.tsx>
 
+  Every command takes --json for machine-readable output on stdout.
+  --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
   mp4's --quality sets its x264 settings. mov-prores4444, webm-vp9-alpha, png-seq and gif have
   alpha: what the scene doesn't paint is transparent. Each writes its own extension (.mov, .webm,
   .gif); png-seq's -o is a pattern (out-%05d.png) numbered by frame.
@@ -42,67 +59,348 @@ fn main() -> Result<()> {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (command, scene, flags) = match args.as_slice() {
-        [command, scene, flags @ ..] => (command.as_str(), scene.as_str(), flags),
-        _ => bail!("{USAGE}"),
+    let Some((command, rest)) = args.split_first() else {
+        bail!("{USAGE}");
     };
-    let flag = |name: &str| {
-        flags
-            .iter()
-            .position(|a| a == name)
-            .and_then(|i| flags.get(i + 1))
-    };
-    match command {
+    let parse = |options, switches| Args::parse(rest, options, switches);
+    match command.as_str() {
+        "new" => {
+            let args = parse(&["--template"], &[])?;
+            let dir = args.positional("a folder")?;
+            let template = args.option("--template").unwrap_or("blank");
+            let files = scaffold::new(Path::new(dir), template)?;
+            match args.json {
+                true => print_json(&json!({ "dir": dir, "template": template, "files": files })),
+                false => println!(
+                    "created {dir} from the {template} template ({} files). Next: gve check {}",
+                    files.len(),
+                    Path::new(dir).join("scene.tsx").display()
+                ),
+            }
+        }
+        "types" => {
+            let args = parse(&["-o"], &[])?;
+            ensure!(
+                args.positional.is_empty(),
+                "types takes no arguments\n\n{USAGE}"
+            );
+            let out = args.option("-o").unwrap_or("gve.d.ts");
+            std::fs::write(out, js::declarations()).with_context(|| format!("writing {out}"))?;
+            match args.json {
+                true => print_json(&json!({ "out": out })),
+                false => println!("wrote {out}"),
+            }
+        }
         "render" => {
-            let format = flag("--format")
-                .map(|s| OutputFormat::parse(s))
+            let args = parse(&["-o", "--range", "--quality", "--format"], &[])?;
+            let scene = args.positional("a scene")?;
+            let format = args
+                .option("--format")
+                .map(OutputFormat::parse)
                 .transpose()?
                 .unwrap_or(OutputFormat::Encoded(media::Format::Mp4));
-            let quality = flag("--quality")
-                .map(|s| Quality::parse(s))
+            let quality = args
+                .option("--quality")
+                .map(Quality::parse)
                 .transpose()?
                 .unwrap_or(Quality::Standard);
-            let out = flag("-o").map_or(format.default_output(), |s| s.as_str());
-            let range = flag("--range").map(|s| parse_range(s)).transpose()?;
-
-            let config = RenderConfig { quality, format };
-            render_cmd(scene, out, range, config)
+            let out = args.option("-o").unwrap_or(format.default_output());
+            let range = args
+                .option("--range")
+                .map(|s| parse_range(s, || Ok(Scene::load(scene)?.meta.fps)))
+                .transpose()?;
+            let start = Instant::now();
+            let timings =
+                render::render_video(scene, range, out, RenderConfig { quality, format })?;
+            let total = start.elapsed();
+            match args.json {
+                true => {
+                    let n = f64::from(timings.frames.max(1));
+                    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3 / n;
+                    print_json(&json!({
+                        "out": out,
+                        "frames": timings.frames,
+                        "seconds": total.as_secs_f64(),
+                        "ms_per_frame": {
+                            "js": ms(timings.js),
+                            "layout_paint": ms(timings.layout_paint),
+                            "gpu_readback": ms(timings.gpu_readback),
+                            "convert": ms(timings.color_convert),
+                            "pipe_write": ms(timings.pipe_write),
+                        },
+                    }))
+                }
+                false => timings.report(total),
+            }
         }
         "frame" => {
-            let t: f64 = flag("--t").context("frame needs --t SECONDS")?.parse()?;
-            let out = flag("-o").map_or("frame.png", |s| s.as_str());
-            let transparent = flags.iter().any(|a| a == "--transparent");
-            frame(scene, t, out, transparent)
+            let args = parse(&["--t", "-o", "--scale"], &["--transparent"])?;
+            let scene_path = args.positional("a scene")?;
+            let t = args.seconds("--t")?;
+            let out = args.option("-o").unwrap_or("frame.png");
+            let scale = args.option("--scale").map(str::parse::<f32>).transpose()?;
+            ensure!(
+                scale.is_none_or(|s| s > 0. && s <= 4.),
+                "--scale must be in (0, 4]"
+            );
+            let scene = Scene::load(scene_path)?;
+            let project = render::project_dir(scene_path);
+            let mut renderer = Renderer::new(scene.meta, project, args.switch("--transparent"))?;
+            if let Some(scale) = scale {
+                renderer.set_scale(scale);
+            }
+            let image = renderer.render_frame(scene.frame(t)?)?;
+            let size = image.size();
+            save_png(image, Path::new(out))?;
+            if args.json {
+                print_json(&json!({
+                    "out": out,
+                    "t": t,
+                    "width": i32::from(size.width),
+                    "height": i32::from(size.height),
+                }));
+            }
+        }
+        "sheet" => {
+            let args = parse(&["--every", "--at", "--cols", "--width", "-o"], &[])?;
+            let scene = args.positional("a scene")?;
+            let times = match (args.option("--every"), args.option("--at")) {
+                (Some(_), Some(_)) => bail!("give --every or --at, not both"),
+                (Some(every), None) => {
+                    let step = seconds(every)?;
+                    ensure!(step > 0., "--every must be positive");
+                    sheet::Times::Every(step)
+                }
+                (None, Some(at)) => sheet::Times::At(
+                    at.split(',')
+                        .map(|t| seconds(t.trim()))
+                        .collect::<Result<_>>()?,
+                ),
+                (None, None) => sheet::Times::Spread,
+            };
+            let options = sheet::Options {
+                times,
+                cols: args.option("--cols").map(str::parse).transpose()?,
+                width: args.option("--width").map(str::parse).transpose()?,
+            };
+            let out = args.option("-o").unwrap_or("sheet.png");
+            let tiles = sheet::sheet(scene, &options, out)?;
+            match args.json {
+                true => print_json(&json!({ "out": out, "tiles": tiles })),
+                false => println!("wrote {out}: {} frames", tiles.len()),
+            }
+        }
+        "inspect" => {
+            let args = parse(&["--t"], &[])?;
+            let scene_path = args.positional("a scene")?;
+            let t = args.seconds("--t")?;
+            let scene = Scene::load(scene_path)?;
+            let meta = scene.meta;
+            let mut renderer = Renderer::new(meta, render::project_dir(scene_path), false)?;
+            let boxes = renderer.inspect(scene.frame(t)?)?;
+            let canvas = gpui::size(meta.width as f32, meta.height as f32);
+            let laid = inspect::tree(&boxes, canvas);
+            match args.json {
+                true => print_json(&json!({
+                    "t": t,
+                    "width": meta.width,
+                    "height": meta.height,
+                    "boxes": laid,
+                })),
+                false => {
+                    let mut out = format!(
+                        "t={t:.2}s on {}×{}: x,y w×h in video px, after transforms\n",
+                        meta.width, meta.height
+                    );
+                    inspect::print(&laid, 0, &mut out);
+                    print!("{out}");
+                }
+            }
+        }
+        "check" => {
+            let args = parse(&[], &[])?;
+            let scene = args.positional("a scene")?;
+            let report = check::check(scene);
+            match args.json {
+                true => print_json(&report),
+                false => print!("{}", report.human(scene)),
+            }
+            if report.errors > 0 {
+                std::process::exit(1);
+            }
+        }
+        "probe" => {
+            let args = parse(&[], &[])?;
+            let path = args.positional("a media file")?;
+            let info = media::probe(Path::new(path))?;
+            let value = json!({
+                "duration": info.duration,
+                "video": info.video.as_ref().map(|v| json!({
+                    "width": v.width, "height": v.height, "fps": v.fps, "rotation": v.rotation,
+                })),
+                "audio": info.audio.as_ref().map(|a| json!({
+                    "sample_rate": a.sample_rate, "channels": a.channels,
+                })),
+            });
+            match args.json {
+                true => print_json(&value),
+                false => {
+                    let mut parts = vec![match info.duration {
+                        Some(d) => format!("{d:.3}s"),
+                        None => "no duration".into(),
+                    }];
+                    if let Some(v) = &info.video {
+                        parts.push(format!(
+                            "video {}×{} at {:.3} fps",
+                            v.width, v.height, v.fps
+                        ));
+                    }
+                    if let Some(a) = &info.audio {
+                        parts.push(format!("audio {} Hz, {} ch", a.sample_rate, a.channels));
+                    }
+                    println!("{path}: {}", parts.join(", "));
+                }
+            }
+        }
+        "studio" => {
+            let args = parse(&[], &[])?;
+            studio::run(Path::new(args.positional("a scene")?))?;
         }
         _ => bail!("{USAGE}"),
     }
-}
-
-fn parse_range(s: &str) -> Result<(u32, u32)> {
-    let (a, b) = s.split_once("..").context("range must be A..B")?;
-    Ok((a.parse()?, b.parse()?))
-}
-
-fn render_cmd(
-    scene_path: &str,
-    out: &str,
-    range: Option<(u32, u32)>,
-    config: RenderConfig,
-) -> Result<()> {
-    let start = Instant::now();
-    let timings = render::render_video(scene_path, range, out, config)?;
-    timings.report(start.elapsed());
     Ok(())
 }
 
-fn frame(scene_path: &str, t: f64, out: &str, transparent: bool) -> Result<()> {
-    let scene = Scene::load(scene_path)?;
-    let mut renderer = Renderer::new(scene.meta, render::project_dir(scene_path), transparent)?;
-    let image = renderer.render_frame(scene.frame(t)?)?;
+/// A command's arguments: positionals, `--name value` options, switches and `--json`.
+struct Args {
+    positional: Vec<String>,
+    options: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
+    json: bool,
+}
+
+impl Args {
+    fn parse(args: &[String], options: &[&'static str], switches: &[&'static str]) -> Result<Self> {
+        let mut parsed = Args {
+            positional: Vec::new(),
+            options: Vec::new(),
+            switches: Vec::new(),
+            json: false,
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if let Some(&name) = options.iter().find(|o| **o == arg) {
+                let value = args
+                    .next()
+                    .with_context(|| format!("{name} needs a value"))?;
+                parsed.options.push((name, value.clone()));
+            } else if let Some(&name) = switches.iter().find(|s| **s == arg) {
+                parsed.switches.push(name);
+            } else if arg == "--json" {
+                parsed.json = true;
+            } else if arg.starts_with('-') && arg.parse::<f64>().is_err() {
+                bail!("unknown option {arg}\n\n{USAGE}");
+            } else {
+                parsed.positional.push(arg.clone());
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn option(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn switch(&self, name: &str) -> bool {
+        self.switches.contains(&name)
+    }
+
+    /// The one positional argument.
+    fn positional(&self, what: &str) -> Result<&str> {
+        match self.positional.as_slice() {
+            [one] => Ok(one),
+            [] => bail!("missing {what}\n\n{USAGE}"),
+            [_, extra, ..] => bail!("unexpected argument {extra}\n\n{USAGE}"),
+        }
+    }
+
+    /// A required time option, in seconds.
+    fn seconds(&self, name: &str) -> Result<f64> {
+        seconds(
+            self.option(name)
+                .with_context(|| format!("{name} SECONDS is required"))?,
+        )
+    }
+}
+
+/// Seconds, with or without an `s`: `2.5`, `2.5s`.
+fn seconds(s: &str) -> Result<f64> {
+    let t: f64 = s
+        .strip_suffix('s')
+        .unwrap_or(s)
+        .parse()
+        .with_context(|| format!("'{s}' isn't a number of seconds"))?;
+    ensure!(
+        t.is_finite() && t >= 0.,
+        "'{s}' isn't a time: it must be ≥ 0"
+    );
+    Ok(t)
+}
+
+/// `A..B` in frames, or with a unit in seconds (`2s..4s`: the frames from 2 s up to 4 s).
+fn parse_range(s: &str, fps: impl FnOnce() -> Result<f64>) -> Result<(u32, u32)> {
+    let (a, b) = s
+        .split_once("..")
+        .context("--range must be A..B (frames) or As..Bs (seconds)")?;
+    let fps = match s.contains('s') {
+        true => fps()?,
+        false => 0.,
+    };
+    let frame = |side: &str| -> Result<u32> {
+        match side.strip_suffix('s') {
+            Some(_) => Ok((seconds(side)? * fps - 1e-6).ceil().max(0.) as u32),
+            None => side
+                .parse()
+                .with_context(|| format!("--range: '{side}' isn't a frame number")),
+        }
+    };
+    Ok((frame(a)?, frame(b)?))
+}
+
+fn print_json(value: &impl serde::Serialize) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).expect("JSON values serialize")
+    );
+}
+
+/// Saves a straight-alpha BGRA frame as a PNG.
+fn save_png(image: BgraImage, path: &Path) -> Result<()> {
+    to_rgba(image)?
+        .save(path)
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+fn to_rgba(image: BgraImage) -> Result<image::RgbaImage> {
     let size = image.size();
-    let rgba =
-        image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())
-            .context("converting frame to RGBA")?;
-    rgba.save(Path::new(out))?;
-    Ok(())
+    image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())
+        .context("converting frame to RGBA")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+
+    #[test]
+    fn range_takes_frames_or_seconds() {
+        let fps = || Ok(30.);
+        assert_eq!(parse_range("10..20", fps).unwrap(), (10, 20));
+        assert_eq!(parse_range("2s..4s", fps).unwrap(), (60, 120));
+        assert_eq!(parse_range("0.5s..45", fps).unwrap(), (15, 45));
+        assert!(parse_range("2..x", fps).is_err());
+    }
 }

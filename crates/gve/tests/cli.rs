@@ -1,0 +1,417 @@
+//! The agent loop through the `gve` binary: `check` catches each kind of mistake with a message
+//! an agent can act on, `inspect` reports boxes after transforms, and `new` scaffolds a project
+//! that checks clean.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use serde_json::Value;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("gve-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn scene(&self, source: &str) -> String {
+        let path = self.0.join("scene.tsx");
+        fs::write(&path, source).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn gve(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gve"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// `gve check --json`: the report and whether it exited 0.
+fn check(scene: &str) -> (Value, bool) {
+    let output = gve(&["check", scene, "--json"]);
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("{e}: {}", String::from_utf8_lossy(&output.stderr));
+    });
+    (report, output.status.success())
+}
+
+/// The one problem `check` must report: kind, severity, and what its `at` and message contain.
+type Expect = Option<(&'static str, &'static str, &'static str, &'static str)>;
+
+#[test]
+fn check_reports_each_mistake_once_and_nothing_else() {
+    let card = |root_style: &str| {
+        format!(
+            r#"export const meta = {{ width: 1280, height: 720, fps: 30, duration: 3 }}
+               export default ({{ t }}: {{ t: number }}) => (
+                 <div class="size-full flex items-center justify-center" style={{{{ {root_style} }}}}>
+                   <div class="w-[500px] h-[200px] p-8">
+                     <h2 class="text-6xl">A headline that is far too long for this card</h2>
+                   </div>
+                 </div>
+               )"#
+        )
+    };
+    let cases: Vec<(&str, String, Expect)> = vec![
+        (
+            "text overflowing a card",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full flex items-center justify-center bg-slate-900 text-white">
+                   <div id="card" class="w-[240px] h-[80px] p-4 bg-slate-700 text-2xl">
+                     Revenue grew forty percent across every region this year
+                   </div>
+                 </div>
+               )"#
+            .into(),
+            Some(("overflow", "warning", "#card > text[0]", "past the bottom of #card")),
+        ),
+        (
+            "a heading overflowing a card",
+            card(""),
+            Some(("overflow", "warning", "div[0] > div[0] > div[0]", "past the bottom of div[0] > div[0]")),
+        ),
+        (
+            "a heading overflowing a card under a slow camera move",
+            card("scale: 1 + t * 0.02"),
+            Some(("overflow", "warning", "div[0] > div[0] > div[0]", "past the bottom of div[0] > div[0]")),
+        ),
+        (
+            "a centered title wider than the canvas",
+            r#"export const meta = { width: 1080, height: 1920, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full flex flex-col items-center justify-center">
+                   <h1 class="text-[160px] whitespace-nowrap">Ship it faster today</h1>
+                 </div>
+               )"#
+            .into(),
+            Some(("overflow", "warning", "div[0]", "can't hold div[0] > div[0]: it's")),
+        ),
+        (
+            "a list taller than the canvas",
+            r#"export const meta = { width: 1080, height: 1920, fps: 30, duration: 2 }
+               const items = Array.from({ length: 20 }, (_, i) => `Reason ${i + 1}`)
+               export default () => (
+                 <div class="size-full flex flex-col justify-center gap-8 p-20">
+                   <h1 class="text-8xl">Top reasons</h1>
+                   {items.map((item) => <div class="text-6xl py-4">{item}</div>)}
+                 </div>
+               )"#
+            .into(),
+            Some(("overflow", "warning", "div[0]", "can't hold its content")),
+        ),
+        (
+            "an element off the canvas",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full bg-slate-900 text-white">
+                   <div class="absolute left-[520px] top-[40px] text-4xl whitespace-nowrap">Breaking news</div>
+                 </div>
+               )"#
+            .into(),
+            Some(("partly-offscreen", "warning", "div[0] > div[0]", "past the right edge of the canvas")),
+        ),
+        (
+            "line-clamped text",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full p-10">
+                   <p class="w-[300px] text-2xl line-clamp-2">This paragraph is much too long to fit in only two lines of this box</p>
+                 </div>
+               )"#
+            .into(),
+            Some(("truncated", "warning", "div[0] > div[0] > text[0]", "cut short")),
+        ),
+        (
+            "text over text",
+            r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full">
+                   <h1 class="absolute left-20 top-20 text-7xl">Quarterly results</h1>
+                   <h2 class="absolute left-40 top-28 text-5xl">Revenue up 40%</h2>
+                 </div>
+               )"#
+            .into(),
+            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "overlaps div[0] > div[1] > text[0]")),
+        ),
+        (
+            "low contrast text",
+            r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full flex items-center justify-center bg-slate-900">
+                   <div class="p-10 bg-slate-800/80 text-slate-600 text-5xl">Hard to read</div>
+                 </div>
+               )"#
+            .into(),
+            Some(("contrast", "warning", "div[0] > div[0] > text[0]", "hard to read: contrast 2.0:1")),
+        ),
+        (
+            "a sequence start written in frames",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 10 }
+               export default () => (
+                 <div class="size-full">
+                   <Sequence name="Outro" from={90}><h1>Bye</h1></Sequence>
+                 </div>
+               )"#
+            .into(),
+            Some(("sequence", "error", "Outro", "that's 3.00s at 30 fps")),
+        ),
+        (
+            "module-level state",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               let calls = 0
+               export default () => {
+                 calls += 1
+                 return <div class="size-full">{`Frame ${calls}`}</div>
+               }"#
+            .into(),
+            Some(("nondeterminism", "error", "div[0] > text[0]", "\"Frame 1\"")),
+        ),
+        (
+            "an unknown class",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => <div class="size-full text-huge">Hello</div>"#
+                .into(),
+            Some(("style", "warning", "div[0]", "text-huge")),
+        ),
+        (
+            "a runtime error",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+const items: { name: string }[] = []
+export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</div>"#
+                .into(),
+            Some(("runtime", "error", "scene.tsx:3:", "TypeError")),
+        ),
+        (
+            "a missing video",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => <div class="size-full"><video src="missing.mp4" class="size-full" /></div>"#
+                .into(),
+            Some(("frame", "error", "div[0] > video[0]", "missing.mp4")),
+        ),
+        // What isn't a mistake.
+        (
+            "text sliding in through the canvas edge",
+            r#"import { interpolate, useTime } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               export default () => {
+                 const x = interpolate(useTime(), [0, 1.2], [600, 0], { extrapolateRight: "clamp" })
+                 return <div class="size-full p-10 text-5xl" style={{ x }}>Sliding title</div>
+               }"#
+            .into(),
+            None,
+        ),
+        (
+            "a delayed wipe",
+            r#"import { interpolate } from "gve"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const width = interpolate(t, [1.5, 2.5], [0, 1100], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+                 return (
+                   <div class="size-full p-20">
+                     <div class="overflow-hidden" style={{ width }}>
+                       <div class="text-7xl whitespace-nowrap">Revealed with a wipe</div>
+                     </div>
+                   </div>
+                 )
+               }"#
+            .into(),
+            None,
+        ),
+        (
+            "a box rotating near the edge",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full">
+                   <div class="absolute left-[480px] top-[200px] size-[150px] bg-sky-400" style={{ rotate: t * 36 }} />
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "a progress bar inset from both sides",
+            r#"import { ProgressBar } from "gve/kit"
+               export const meta = { width: 1080, height: 1920, fps: 30, duration: 2 }
+               export default () => <div class="size-full"><ProgressBar class="absolute top-[4%] inset-x-[8%] h-2" /></div>"#
+                .into(),
+            None,
+        ),
+        (
+            "a clip without sound",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               export default () => <div class="size-full"><video src="silent.mp4" class="size-full" /></div>"#
+                .into(),
+            None,
+        ),
+    ];
+    for (name, source, expect) in cases {
+        let dir = TempDir::new(&name.replace(' ', "-"));
+        if source.contains("silent.mp4") {
+            let clip = dir.0.join("silent.mp4");
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:s=64x64:r=30:d=3",
+                ])
+                .args(["-c:v", "libx264", clip.to_str().unwrap()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let (report, ok) = check(&dir.scene(&source));
+        let items = report["items"].as_array().unwrap();
+        for item in items {
+            for key in ["severity", "kind", "t", "at", "text", "message", "fix"] {
+                assert!(item.get(key).is_some(), "{name}: no {key} in {item:#}");
+            }
+        }
+        let Some((kind, severity, at, message)) = expect else {
+            assert!(ok && items.is_empty(), "{name}: {report:#}");
+            continue;
+        };
+        assert_eq!(
+            items.len(),
+            1,
+            "{name}: one problem, reported once: {report:#}"
+        );
+        let item = &items[0];
+        assert_eq!(
+            (item["kind"].as_str(), item["severity"].as_str()),
+            (Some(kind), Some(severity)),
+            "{name}: {item:#}"
+        );
+        assert!(
+            item["at"].as_str().unwrap().contains(at),
+            "{name}: {item:#}"
+        );
+        assert!(
+            item["message"].as_str().unwrap().contains(message),
+            "{name}: {item:#}"
+        );
+        assert_eq!(ok, severity == "warning", "{name}: exit status");
+    }
+}
+
+#[test]
+fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
+    let dir = TempDir::new("sheet");
+    let scene = dir.scene(
+        r#"import { Sequence } from "gve"
+           export const meta = { width: 320, height: 180, fps: 30, duration: 4 }
+           export default () => (
+             <div class="size-full">
+               Intro
+               <Sequence name="First" duration={2}><div>One</div></Sequence>
+               <Sequence name="Second" from={2}><div>Two</div></Sequence>
+             </div>
+           )"#,
+    );
+    let out = dir.0.join("sheet.png");
+    let out = out.to_str().unwrap();
+    let output = gve(&["sheet", &scene, "--at", "0,3", "-o", out, "--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sheet: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let labels: Vec<_> = sheet["tiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| tile["sequences"].clone())
+        .collect();
+    assert_eq!(
+        labels,
+        [serde_json::json!(["First"]), serde_json::json!(["Second"])]
+    );
+    assert!(Path::new(out).is_file());
+    assert!(
+        !gve(&["sheet", &scene, "--at", "4", "-o", out])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn inspect_reports_boxes_after_transforms() {
+    // A 100×100 box at (100, 100), moved 50 px right and turned 45°: its painted bounds are a
+    // 141×141 square around the moved center (200, 150).
+    let dir = TempDir::new("inspect");
+    let scene = dir.scene(
+        r#"export const meta = { width: 400, height: 300, fps: 30, duration: 1 }
+           export default () => (
+             <div class="size-full">
+               <div id="box" class="absolute left-[100px] top-[100px] size-[100px]" style={{ x: 50, rotate: 45 }} />
+             </div>
+           )"#,
+    );
+    let output = gve(&["inspect", &scene, "--t", "0", "--json"]);
+    assert!(output.status.success());
+    let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let b = &laid["boxes"][0]["children"][0];
+    assert_eq!(b["path"], "#box");
+    let [x, y, w, h] = ["x", "y", "w", "h"].map(|k| b[k].as_f64().unwrap());
+    let diagonal = 100. * 2f64.sqrt();
+    for (got, want) in [
+        (x, 200. - diagonal / 2.),
+        (y, 150. - diagonal / 2.),
+        (w, diagonal),
+        (h, diagonal),
+    ] {
+        assert!((got - want).abs() < 0.2, "{b:#}");
+    }
+}
+
+#[test]
+fn new_projects_check_clean() {
+    let dir = TempDir::new("new");
+    for template in ["blank", "explainer", "data-story"] {
+        let project = dir.0.join(template);
+        let project = project.to_str().unwrap();
+        let output = gve(&["new", project, "--template", template]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for file in ["scene.tsx", "AGENTS.md", "gve.d.ts", "tsconfig.json"] {
+            assert!(
+                Path::new(project).join(file).is_file(),
+                "{template}: {file}"
+            );
+        }
+        let (report, ok) = check(&format!("{project}/scene.tsx"));
+        assert!(
+            ok && report["items"] == Value::Array(Vec::new()),
+            "{template}: {report:#}"
+        );
+    }
+    // A folder with files in it is left alone.
+    assert!(
+        !gve(&["new", dir.0.join("blank").to_str().unwrap()])
+            .status
+            .success()
+    );
+}

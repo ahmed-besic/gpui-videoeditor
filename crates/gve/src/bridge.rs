@@ -12,20 +12,23 @@
 //!   scaled down to fit the canvas); the GPU scales it to the element.
 //! - `translate`, `rotate`, `scale` and `transform-origin` become GPUI style properties, so
 //!   GPUI transforms the element and its children when painting; layout ignores them, as in CSS.
+//! - While probing (`gve inspect`, `gve check`), every element and text block also records its
+//!   laid-out box at prepaint. Plain renders build no probes.
 
-use std::{fmt, ops::Range};
+use std::{cell::RefCell, fmt, ops::Range, rc::Rc};
 
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, Bounds, Corners, DefiniteLength,
     DevicePixels, Display, Div, Edges, ElementId, FlexDirection, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length, ParentElement as _,
-    Pixels, Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement,
-    Styled as _, StyledText, SvgRenderer, TextStyleRefinement, Window, black, div, fill,
-    linear_color_stop, linear_gradient, point, px, relative, size,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length, Overflow,
+    ParentElement as _, Pixels, Point, Position, Radians, Refineable as _, SharedString, Size,
+    Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign, TextStyleRefinement,
+    TransformationMatrix, Window, black, div, fill, linear_color_stop, linear_gradient, point, px,
+    relative, size,
 };
 
 use crate::{
-    assets::{self, Assets, Media},
+    assets::{self, About, Assets, Media},
     style::{
         self, Corner, Gradient, GradientDirection, LetterSpacing, ObjectFit, Offset, Parsed,
         TextTransform, Transform,
@@ -39,6 +42,237 @@ const REM: Pixels = px(16.);
 pub struct Bridge<'a> {
     assets: &'a mut Assets,
     svg: SvgRenderer,
+    probes: Option<Probes>,
+}
+
+/// Where probed elements record their boxes during one draw.
+pub type Probes = Rc<RefCell<ProbeLog>>;
+
+#[derive(Default)]
+pub struct ProbeLog {
+    /// In prepaint order: every parent comes before its children.
+    pub boxes: Vec<Measured>,
+    /// The probed elements being prepainted, innermost last.
+    stack: Vec<usize>,
+}
+
+/// An element or text block as laid out and painted, in video px.
+pub struct Measured {
+    /// `div[0] > text[1]`, or `#id`: the path warnings use.
+    pub path: String,
+    /// This element's own step of the path: `div[2]` or `#id`.
+    pub segment: String,
+    pub tag: &'static str,
+    /// A sequence's name, or a media element's `src`.
+    pub name: Option<String>,
+    pub text: Option<String>,
+    pub parent: Option<usize>,
+    /// The layout box, before transforms.
+    pub layout: Bounds<Pixels>,
+    /// The axis-aligned box it paints in, after its own and its ancestors' transforms.
+    pub bounds: Bounds<Pixels>,
+    /// Text: the box its lines paint in (after transforms), which may stick out of `bounds`.
+    pub ink: Option<Bounds<Pixels>>,
+    /// `ink` before transforms, like `layout`.
+    pub ink_layout: Option<Bounds<Pixels>>,
+    /// The ancestors' overflow clip, intersected with the canvas.
+    pub mask: Bounds<Pixels>,
+    /// The nearest ancestor that clips its content.
+    pub clipper: Option<usize>,
+    /// Its own opacity times its ancestors'.
+    pub opacity: f32,
+    /// Text drawn shorter than written (`truncate`, `line-clamp-*`).
+    pub truncated: bool,
+    /// It clips its content (`overflow-hidden`).
+    pub clips: bool,
+    /// It clips while rotated, which clips to the rotated box's bounds (a renderer limit).
+    pub rotated_clip: bool,
+    /// Painted rotated or scaled (its own transform or an ancestor's).
+    pub warped: bool,
+    /// Laid out in flow: not absolutely positioned.
+    pub in_flow: bool,
+    /// Its width and height are set (`w-*`, `h-*`, `size-*`), not sized by content.
+    pub sized: [bool; 2],
+    /// The content box (inside padding and border), before transforms, like `layout`.
+    pub content: Bounds<Pixels>,
+    /// What it paints behind its children.
+    pub paint: Option<Paint>,
+    /// Text: its color.
+    pub color: Option<Hsla>,
+    /// Text: spans give parts of it their own background.
+    pub spans_paint: bool,
+}
+
+/// What an element paints behind its children.
+#[derive(Clone, Copy)]
+pub enum Paint {
+    Solid(Hsla),
+    /// A gradient, image, SVG or video frame.
+    Other,
+}
+
+/// A text block's lines as laid out.
+struct Lines {
+    ink: Bounds<Pixels>,
+    truncated: bool,
+    color: Hsla,
+    spans_paint: bool,
+}
+
+/// What a probed element knows before layout.
+struct Probe {
+    probes: Probes,
+    path: String,
+    segment: String,
+    tag: &'static str,
+    name: Option<String>,
+    text: Option<String>,
+    /// An element's style (transform, opacity, overflow); `None` for text.
+    style: Option<Box<Style>>,
+    paint: Option<Paint>,
+}
+
+impl Probe {
+    /// Records the box laid out at `layout`, in the transformation and clip in effect.
+    fn record(&self, layout: Bounds<Pixels>, lines: Option<Lines>, window: &Window) -> usize {
+        let scale = window.scale_factor();
+        let own = self
+            .style
+            .as_ref()
+            .map_or(TransformationMatrix::unit(), |style| {
+                style.transformation(layout, REM, scale)
+            });
+        let transform = window.element_transformation().compose(own);
+        let to_window = |bounds: Bounds<Pixels>| {
+            let corners = [
+                bounds.origin,
+                bounds.top_right(),
+                bounds.bottom_left(),
+                bounds.bottom_right(),
+            ]
+            .map(|corner| transform.apply(corner.scale(scale).map(|v| px(v.0))));
+            let min = |f: fn(&Point<Pixels>) -> Pixels| {
+                corners.iter().map(f).fold(px(f32::MAX), Pixels::min) / scale
+            };
+            let max = |f: fn(&Point<Pixels>) -> Pixels| {
+                corners.iter().map(f).fold(px(f32::MIN), Pixels::max) / scale
+            };
+            Bounds::from_corners(
+                point(min(|p| p.x), min(|p| p.y)),
+                point(max(|p| p.x), max(|p| p.y)),
+            )
+        };
+        let style = self.style.as_deref();
+        let clips = style.is_some_and(|s| {
+            [s.overflow.x, s.overflow.y]
+                .iter()
+                .any(|o| *o != Overflow::Visible)
+        });
+        let [[xx, xy], [yx, yy]] = transform.rotation_scale;
+        let content = style.map_or(layout, |s| {
+            let base = layout.size.width.into();
+            let pad = |l: DefiniteLength| l.to_pixels(base, REM);
+            let border = |l: AbsoluteLength| l.to_pixels(REM);
+            let (p, b) = (&s.padding, &s.border_widths);
+            let top_left =
+                layout.origin + point(pad(p.left) + border(b.left), pad(p.top) + border(b.top));
+            let bottom_right = (layout.bottom_right()
+                - point(
+                    pad(p.right) + border(b.right),
+                    pad(p.bottom) + border(b.bottom),
+                ))
+            .max(&top_left);
+            Bounds::from_corners(top_left, bottom_right)
+        });
+        let sized = |l: Length| l != Length::Auto;
+        let mut log = self.probes.borrow_mut();
+        let parent = log.stack.last().copied();
+        let above = parent.map(|i| &log.boxes[i]);
+        let measured = Measured {
+            path: self.path.clone(),
+            segment: self.segment.clone(),
+            tag: self.tag,
+            name: self.name.clone(),
+            text: self.text.clone(),
+            parent,
+            layout,
+            bounds: to_window(layout),
+            ink: lines.as_ref().map(|l| to_window(l.ink)),
+            ink_layout: lines.as_ref().map(|l| l.ink),
+            mask: window.content_mask().bounds,
+            clipper: above.and_then(|a| if a.clips { parent } else { a.clipper }),
+            opacity: above.map_or(1., |a| a.opacity) * style.and_then(|s| s.opacity).unwrap_or(1.),
+            truncated: lines.as_ref().is_some_and(|l| l.truncated),
+            clips,
+            rotated_clip: clips && (xy.abs() > 1e-4 || yx.abs() > 1e-4),
+            warped: [xx - 1., xy, yx, yy - 1.].iter().any(|v| v.abs() > 1e-4),
+            in_flow: style.is_none_or(|s| s.position != Position::Absolute),
+            sized: style.map_or([false; 2], |s| [sized(s.size.width), sized(s.size.height)]),
+            content,
+            paint: self.paint,
+            color: lines.as_ref().map(|l| l.color),
+            spans_paint: lines.is_some_and(|l| l.spans_paint),
+        };
+        log.boxes.push(measured);
+        log.boxes.len() - 1
+    }
+}
+
+/// An element whose box is recorded at prepaint, before its children's.
+struct Probed {
+    inner: AnyElement,
+    probe: Probe,
+}
+
+impl gpui::Element for Probed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let index = self.probe.record(bounds, None, window);
+        self.probe.probes.borrow_mut().stack.push(index);
+        self.inner.prepaint(window, cx);
+        self.probe.probes.borrow_mut().stack.pop();
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
 }
 
 /// What descendants inherit, as in CSS.
@@ -68,6 +302,16 @@ struct Trail<'a> {
     tag: &'static str,
     index: usize,
     id: Option<&'a str>,
+}
+
+impl Trail<'_> {
+    /// This element's own step of the path.
+    fn segment(&self) -> String {
+        match self.id {
+            Some(id) => format!("#{id}"),
+            None => format!("{}[{}]", self.tag, self.index),
+        }
+    }
 }
 
 impl fmt::Display for Trail<'_> {
@@ -111,6 +355,17 @@ struct Boxed {
     div: Div,
     /// Inline-level: sits in a line, so its margins don't collapse.
     inline: bool,
+    probe: Option<Probe>,
+}
+
+impl Boxed {
+    fn into_element(self) -> AnyElement {
+        let inner = self.div.into_any_element();
+        match self.probe {
+            Some(probe) => Probed { inner, probe }.into_any_element(),
+            None => inner,
+        }
+    }
 }
 
 impl<'a> Bridge<'a> {
@@ -118,7 +373,31 @@ impl<'a> Bridge<'a> {
         let svg = cx.svg_renderer();
         let assets = cx.global_mut::<Assets>();
         assets.begin_frame();
-        Self { assets, svg }
+        Self {
+            assets,
+            svg,
+            probes: None,
+        }
+    }
+
+    /// Records every element's and text block's laid-out box in `probes` when drawn.
+    pub fn probing(mut self, probes: Probes) -> Self {
+        self.probes = Some(probes);
+        self
+    }
+
+    /// A text block's probe, if probing.
+    fn text_probe(&self, trail: &Trail) -> Option<Probe> {
+        self.probes.as_ref().map(|probes| Probe {
+            probes: probes.clone(),
+            path: trail.to_string(),
+            segment: trail.segment(),
+            tag: "text",
+            name: None,
+            text: None,
+            style: None,
+            paint: None,
+        })
     }
 
     /// The scene's root node, placed in a block.
@@ -135,12 +414,18 @@ impl<'a> Bridge<'a> {
     }
 
     fn warn(&mut self, trail: &Trail, input: &str, message: &str) {
+        self.warn_about(About::Style, trail, input, message);
+    }
+
+    fn warn_about(&mut self, about: About, trail: &Trail, input: &str, message: &str) {
         // Style values can change every frame; report each key once.
         let key_input = input.split_once(": ").map_or(input, |(key, _)| key);
-        self.assets
-            .report(format!("{trail}\0{key_input}\0{message}"), || {
-                format!("warning: {trail}: {input}: {message}")
-            });
+        self.assets.report(
+            format!("{trail}\0{key_input}\0{message}"),
+            about,
+            trail,
+            || format!("{input}: {message}"),
+        );
     }
 
     /// Parses an element's styles, reporting its diagnostics.
@@ -160,15 +445,18 @@ impl<'a> Bridge<'a> {
             return;
         };
         let face = |weight, italic| format!("{weight}{}", if italic { " italic" } else { "" });
-        self.assets
-            .report(format!("{family}\0{weight}\0{italic}"), || {
+        self.assets.report(
+            format!("{family}\0{weight}\0{italic}"),
+            About::Asset,
+            trail,
+            || {
                 format!(
-                    "warning: {trail}: {family} has no {} face (bundled or in fonts/); \
-                 its text uses {}",
+                    "{family} has no {} face (bundled or in fonts/); its text uses {}",
                     face(weight, italic),
                     face(used, used_italic)
                 )
-            });
+            },
+        );
     }
 
     /// A `<video>` or `<audio>`'s media key must be its own, and an audible one's file must be
@@ -195,7 +483,7 @@ impl<'a> Bridge<'a> {
     /// Maps a CSS family to a registered one; unknown families warn and use the bundled sans.
     fn family(&mut self, name: &str, trail: &Trail) -> SharedString {
         self.assets.family(name).unwrap_or_else(|message| {
-            self.warn(trail, "font-family", &message);
+            self.warn_about(About::Asset, trail, "font-family", &message);
             assets::SANS.into()
         })
     }
@@ -228,7 +516,7 @@ impl<'a> Bridge<'a> {
                 let mut text = TextBlock::default();
                 let base = TextStyleRefinement::default();
                 self.inline(&nodes[i..end], &base, inherited, &mut text, &trail);
-                if let Some(text) = text.finish() {
+                if let Some(text) = text.finish(self.text_probe(&trail)) {
                     items.push(Item::Done(text));
                     previous_box = None;
                 }
@@ -239,7 +527,7 @@ impl<'a> Bridge<'a> {
                 Node::Text(s) => {
                     let mut text = TextBlock::default();
                     text.push(s, inherited.text_transform);
-                    items.extend(text.finish().map(Item::Done));
+                    items.extend(text.finish(self.text_probe(&trail)).map(Item::Done));
                 }
                 Node::Element(e) => {
                     let trail = Trail {
@@ -270,7 +558,7 @@ impl<'a> Bridge<'a> {
             .into_iter()
             .map(|item| match item {
                 Item::Done(element) => element,
-                Item::Box(boxed) => boxed.div.into_any_element(),
+                Item::Box(boxed) => boxed.into_element(),
             })
             .collect()
     }
@@ -470,6 +758,7 @@ impl<'a> Bridge<'a> {
         }
 
         let mut children = Vec::new();
+        let gradient_layer = gradient.is_some();
         if let Some(gradient) = gradient {
             // `refinement.background` holds an approximation; the layer paints it exactly.
             style.background = None;
@@ -492,7 +781,9 @@ impl<'a> Bridge<'a> {
                     object_fit.unwrap_or(ObjectFit::Fill),
                     parent_flow,
                 )),
-                Err(message) => self.warn(trail, &format!("src '{src}'"), &message),
+                Err(message) => {
+                    self.warn_about(About::Asset, trail, &format!("src '{src}'"), &message)
+                }
             },
             Kind::Svg { markup } => {
                 match self
@@ -512,7 +803,7 @@ impl<'a> Bridge<'a> {
                             parent_flow,
                         ));
                     }
-                    Err(message) => self.warn(trail, "markup", &message),
+                    Err(message) => self.warn_about(About::Asset, trail, "markup", &message),
                 }
             }
             Kind::Video { src, time, key, .. } => match self.assets.video(src, *time, key) {
@@ -523,16 +814,50 @@ impl<'a> Bridge<'a> {
                     object_fit.unwrap_or(ObjectFit::Contain),
                     parent_flow,
                 )),
-                Err(message) => self.warn(trail, &format!("src '{src}'"), &message),
+                Err(message) => {
+                    self.warn_about(About::Asset, trail, &format!("src '{src}'"), &message)
+                }
             },
             Kind::Audio { .. } => {}
         }
 
+        let probe = self.probes.as_ref().and_then(|probes| {
+            let name = match &element.kind {
+                // An inactive sequence is only a timeline marker.
+                Kind::Sequence { .. } if element.children.is_empty() => return None,
+                Kind::Sequence { name, .. } => Some(name.clone()),
+                Kind::Img { src } | Kind::Video { src, .. } => Some(src.clone()),
+                _ => None,
+            };
+            let mut full = Style::default();
+            full.refine(&style);
+            let paint = match (&element.kind, &full.background) {
+                (Kind::Img { .. } | Kind::Svg { .. } | Kind::Video { .. }, _) => Some(Paint::Other),
+                _ if gradient_layer => Some(Paint::Other),
+                (_, Some(fill)) => Some(
+                    fill.color()
+                        .and_then(|c| c.as_solid())
+                        .map_or(Paint::Other, Paint::Solid),
+                ),
+                (_, None) => None,
+            };
+            Some(Probe {
+                probes: probes.clone(),
+                path: trail.to_string(),
+                segment: trail.segment(),
+                tag: tag(&element.kind),
+                name,
+                text: None,
+                style: Some(Box::new(full)),
+                paint,
+            })
+        });
         let mut div = div();
         *div.style() = style;
         Some(Boxed {
             div: div.children(children),
             inline,
+            probe,
         })
     }
 
@@ -919,7 +1244,7 @@ impl TextBlock {
         }
     }
 
-    fn finish(mut self) -> Option<AnyElement> {
+    fn finish(mut self, probe: Option<Probe>) -> Option<AnyElement> {
         if self.text.ends_with(' ') {
             self.text.pop();
         }
@@ -933,6 +1258,10 @@ impl TextBlock {
         });
         Some(
             RichText {
+                probe: probe.map(|probe| Probe {
+                    text: Some(self.text.clone()),
+                    ..probe
+                }),
                 text: self.text.into(),
                 runs: self.runs,
                 styled: None,
@@ -947,6 +1276,7 @@ struct RichText {
     text: SharedString,
     runs: Vec<(Range<usize>, TextStyleRefinement)>,
     styled: Option<StyledText>,
+    probe: Option<Probe>,
 }
 
 impl gpui::Element for RichText {
@@ -1001,6 +1331,57 @@ impl gpui::Element for RichText {
     ) {
         if let Some(styled) = &mut self.styled {
             styled.prepaint(None, None, bounds, &mut (), window, cx);
+        }
+        if let (Some(probe), Some(styled)) = (&self.probe, &self.styled) {
+            let layout = styled.layout();
+            let line_height = layout.line_height();
+            let align = window.text_style().text_align;
+            let mut ink: Option<Bounds<Pixels>> = None;
+            let mut y = bounds.origin.y;
+            for line in layout.line_layouts() {
+                for row in line.rows() {
+                    let width = row.width();
+                    let x = match align {
+                        TextAlign::Left => bounds.origin.x,
+                        TextAlign::Center => bounds.center().x - width / 2.,
+                        TextAlign::Right => bounds.right() - width,
+                    };
+                    let row = Bounds::new(point(x, y), size(width, line_height));
+                    ink = Some(ink.map_or(row, |ink| ink.union(&row)));
+                    y += line_height;
+                }
+            }
+            let text_style = window.text_style();
+            let mut truncated = layout.text() != self.text.as_ref();
+            // A clamped block's last row runs on, cut by the block (a renderer gap): the text
+            // is truncated, its lines stay in the box.
+            if text_style.line_clamp.is_some()
+                && ink.is_some_and(|ink| ink.size.width > bounds.size.width + px(1.))
+            {
+                truncated = true;
+                ink = Some(bounds);
+            }
+            let spans_paint = self
+                .runs
+                .iter()
+                .any(|(_, run)| run.background_color.is_some());
+            // Text kept only for its width (`text-transparent` spans) isn't drawn.
+            let clear = |run: &TextStyleRefinement| run.color.is_some_and(|c| c.a < 0.05);
+            let clear_len: usize = (self.runs.iter())
+                .filter(|(_, run)| clear(run))
+                .map(|(range, _)| range.len())
+                .sum();
+            let color = match clear_len == self.text.len() {
+                true => text_style.color.opacity(0.),
+                false => text_style.color,
+            };
+            let lines = ink.map(|ink| Lines {
+                ink,
+                truncated,
+                color,
+                spans_paint,
+            });
+            probe.record(bounds, lines, window);
         }
     }
 

@@ -236,7 +236,6 @@ fn relative_source(line: &str) -> Option<&'static str> {
 
 /// `gve.d.ts`: the library's public types for agents' editors and type checks, generated
 /// from the library sources with isolated declarations, one ambient module per public module.
-#[allow(dead_code, reason = "the CLI wires up gve.d.ts in a later milestone")]
 pub fn declarations() -> String {
     let public = |file: &str| PUBLIC.iter().find(|(f, _)| *f == file).map(|(_, m)| *m);
     let dts: HashMap<&str, String> = LIBRARY_SOURCES

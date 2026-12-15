@@ -32,5 +32,18 @@ Covered by B1 (JS runtime):
 ## From the media review
 - [ ] `playbackRate` is constant per clip (decision: changing it mid-clip would need integrating rate over time, which breaks "pure function of t"). Document it in the jsx-runtime doc comment for <video>/<audio>, and have `gve check` warn when a media key's rate changes between frames.
 
+## Renderer gaps found by `gve check`
+- [ ] `line-clamp-*` cuts the last line mid-word with no ellipsis: GPUI keeps the rest of the text on the clamped row and the box clips it. CSS ends the last row with "…". `check` reports it as `truncated`.
+
 ## For the integration fix round (assets.rs)
 - [ ] Bundle IBM Plex Sans Light (300) and Medium (500) (+ italics if small); `font-medium` is common in Tailwind and currently renders as Regular silently. Warn once when a requested weight/style isn't available for the family and say which one is used.
+
+## Queued: perspective transforms (decided; after the blur patch lands)
+- [ ] GPUI: projective (3×3) element transforms with perspective-correct sampling and local-space SDFs; nested 3D (`transform-3d`), `backface-hidden`.
+- [ ] Style: Tailwind v4 `rotate-x-*`, `rotate-y-*`, `perspective-*`, `perspective-origin-*`, `transform-3d`, `backface-hidden`; style keys `rotateX`, `rotateY`, `perspective`.
+- [ ] Kit: `flip()` becomes a real perspective card flip.
+- [ ] Golden vs Chrome. Real 3D scenes (`<Scene3D>`, glTF) stay parked as M7 until Ahmed asks.
+
+## Queued: Neon optimization run #2 (after CLI, Studio, blur and perspective are merged)
+- [ ] Whole-system pass: export path incl. blur/perspective (bench scene + all templates), per-frame JS+bridge+style cost, `check`/`sheet`/`frame` latency, Studio playback fps and reload latency.
+- [ ] Rules: byte-identical frames (or measured, explained changes), no complexity without a measured win, Opus review after, then `scripts/bench-check --update`.
