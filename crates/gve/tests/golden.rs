@@ -99,6 +99,11 @@ fn transforms_and_letter_spacing() {
 }
 
 #[test]
+fn backdrop_blur_element_blur_and_text_shadows() {
+    check("blur");
+}
+
+#[test]
 fn same_frame_renders_byte_identical() {
     let out = std::env::temp_dir().join(format!("gve-determinism-{}.png", std::process::id()));
     let first = render("media", &out);

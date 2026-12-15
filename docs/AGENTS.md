@@ -61,11 +61,11 @@ Media and image `src` paths are relative to the project folder; imports are rela
 
 Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) are errors.
 
-`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`. Animate with `style`; lay out with `class`.
+`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (px, the CSS `blur()` length). Animate with `style`; lay out with `class`.
 
 ## Styling: Tailwind v4, the useful subset
 
-Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*`, `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`. Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
+Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*`, `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`, `blur-*`, `backdrop-blur-*`, `text-shadow-*` (v4.1 sizes, `text-shadow-<color>`, `/opacity`). Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
 
 Gotchas:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children top to bottom and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` (or `grid`) on the same element.
@@ -78,7 +78,9 @@ Gotchas:
 - `img`, `svg` and `video` keep their aspect ratio like in a browser: insets alone don't stretch them. Set `w-*` and `h-*` (with `object-cover`) to fill a box.
 - In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
 - A span inside a line of text only takes text styles; to move words independently, make each word a flex item (see `splitWords`, `KineticText`).
-- No filters, blur, blend modes, text shadows or non-rectangular masks in v1.
+- **Blur costs a pass.** `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` draws the element and its children offscreen first (about 15 ms a frame for a full-screen `blur-xl`). Prefer `backdrop-blur` on small regions, blur the smallest element that works, and drop the class (or set `blur: 0`) when it isn't visible. Text shadows are cheap (one more sprite per glyph per shadow).
+- A blurred element is clipped after it's blurred, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box, so colors just outside a rotated card's corners can tint them.
+- No other filters, blend modes or non-rectangular masks in v1.
 
 Unsupported classes and style keys never crash: each prints a warning that says what to use instead.
 
@@ -277,6 +279,7 @@ Copy a folder from `templates/`, then edit. Each renders as is.
 - Thousands of nodes per frame are slow (each one is laid out and painted). Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>`, and move it with `style={{ x, y }}`.
 - An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes every frame is rasterized every frame. Animate an SVG's position, opacity or clip box (a wrapping `div` with `overflow-hidden`) rather than its attributes when you can.
 - Images and video frames are cheap; very large text blocks are not.
+- Every `blur-*` and `backdrop-blur-*` element adds offscreen passes each frame (see the gotchas); frames without them pay nothing.
 
 ## Coming from Remotion
 
