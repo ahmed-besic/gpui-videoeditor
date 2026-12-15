@@ -1,8 +1,7 @@
 use crate::{
     App, Bounds, DevicePixels, FontId, Half, Hsla, LineLayout, Pixels, PlacedLine, Point,
-    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign,
-    TransformationMatrix, UnderlineStyle, Window, WindowTextSystem, WrappedLineLayout, black, fill,
-    point, px, size, underline_y_offset,
+    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign, UnderlineStyle,
+    Window, WindowTextSystem, WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -543,16 +542,11 @@ fn paint_line(
     ),
 ) -> Result<()> {
     window.invalidator.debug_assert_paint();
-    let content_mask = window.content_mask();
-    // The mask is in window coordinates, which a transformed line isn't laid out in. The
-    // scene still culls its glyphs by their transformed bounds.
-    if window.element_transformation() == TransformationMatrix::unit()
-        && is_outside_content_mask(
-            line,
-            decoration_runs,
-            &content_mask.bounds,
-            window.text_system(),
-        )
+    // The mask in the line's own coordinates, to skip what it hides. A rotated or scaled line
+    // isn't culled here; the scene culls its glyphs by their transformed bounds.
+    let content_mask = window.local_content_mask();
+    if let Some(mask) = &content_mask
+        && is_outside_content_mask(line, decoration_runs, mask, window.text_system())
     {
         return Ok(());
     }
@@ -682,7 +676,10 @@ fn paint_line(
                             size: max_glyph_size,
                         };
 
-                        if max_glyph_bounds.intersects(&content_mask.bounds) {
+                        if content_mask
+                            .as_ref()
+                            .is_none_or(|mask| max_glyph_bounds.intersects(mask))
+                        {
                             let vertical_offset = point(px(0.0), glyph.position.y);
                             if glyph.is_emoji {
                                 window.paint_emoji_with_state(

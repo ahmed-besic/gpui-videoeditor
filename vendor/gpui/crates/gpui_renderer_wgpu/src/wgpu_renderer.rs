@@ -2358,6 +2358,8 @@ pub struct WgpuHeadlessRenderer {
     core: WgpuRendererCore,
     render_target: Option<HeadlessRenderTarget>,
     readback_buffer: Option<HeadlessReadbackBuffer>,
+    /// What each frame starts from: opaque black, or transparent with `with_transparent_background`.
+    background: wgpu::Color,
     observed_error_generation: u64,
     /// `None` when the device supports neither timestamp nor pipeline statistics queries.
     #[cfg(feature = "bench-support")]
@@ -2598,10 +2600,18 @@ impl WgpuHeadlessRenderer {
             core,
             render_target: None,
             readback_buffer: None,
+            background: wgpu::Color::BLACK,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
             gpu_frame_profiler,
         })
+    }
+
+    /// Starts each frame from transparent instead of opaque black, so what isn't painted reads
+    /// back with zero alpha. Pixels read back are then premultiplied.
+    pub fn with_transparent_background(mut self) -> Self {
+        self.background = wgpu::Color::TRANSPARENT;
+        self
     }
 
     fn ensure_readback_buffer(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
@@ -2735,7 +2745,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
+            .render_frame(scene, &view, size, self.background, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {
@@ -2771,7 +2781,7 @@ impl WgpuHeadlessRenderer {
 
         let mut encoder =
             self.core
-                .render_frame_encoder(scene, &view, size, wgpu::Color::BLACK, None)?;
+                .render_frame_encoder(scene, &view, size, self.background, None)?;
 
         let target = self
             .render_target

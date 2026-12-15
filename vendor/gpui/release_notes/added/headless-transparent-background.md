@@ -1,0 +1,1 @@
+gpui_renderer_wgpu: Add `WgpuHeadlessRenderer::with_transparent_background`, which starts each frame from transparent instead of opaque black so unpainted pixels read back with zero alpha. Its pixels read back premultiplied.

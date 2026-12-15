@@ -4993,6 +4993,13 @@ impl Window {
         point(px(x / self.scale_factor), px(y / self.scale_factor))
     }
 
+    /// The content mask in the coordinates elements are laid out in, which a transformation
+    /// that only translates offsets from the window's; `None` if it rotates or scales.
+    pub(crate) fn local_content_mask(&self) -> Option<Bounds<Pixels>> {
+        self.is_translation_only()
+            .then(|| self.content_mask().bounds - self.paint_offset())
+    }
+
     /// The transformation primitives carry. See [`Self::is_translation_only`].
     #[inline]
     fn primitive_transformation(&self) -> TransformationMatrix {
