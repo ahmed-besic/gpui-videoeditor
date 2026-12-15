@@ -21,6 +21,11 @@ use image::RgbaImage;
 /// precision of the path's coordinates, so both change slightly when a scene moves.
 const TRANSLATION_TOLERANCE: u8 = 2;
 
+/// Scenes with transformed content, which is snapped and rasterized in its own space: moving
+/// it by whole device pixels can move it by fractions of the pixels glyphs are rasterized on,
+/// and edges that fall on pixel centers can round either way.
+const TRANSFORMED_SCENES: [&str; 2] = ["transforms", "transform_axes"];
+
 const VARIANT: Variant = Variant {
     scale: ScaleFactor(1.5),
     backdrop: Backdrop::Light,
@@ -65,6 +70,9 @@ fn translating_a_scene_translates_its_pixels() -> Result<()> {
         };
         let device_offset = (4. * scale.0) as u32;
         for scene in catalog() {
+            if TRANSFORMED_SCENES.contains(&scene.name.0) {
+                continue;
+            }
             let placed = renderer.render(&scene, variant)?;
             let translated = renderer.render_with(
                 &scene,
