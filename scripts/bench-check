@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Performance budget. Renders bench/scene.tsx 3 times and compares the median
+# wall time with bench/baseline.txt; fails if it's more than TOL% (default 10)
+# slower. Also reports whether frame t=5 changed pixels.
+#   scripts/bench-check            check against the baseline
+#   scripts/bench-check --update   record a new baseline (say why in the commit)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=target/release/gve scene=bench/scene.tsx base=bench/baseline.txt tol=${TOL:-10}
+
+while pgrep -x rustc >/dev/null; do echo "waiting for builds to finish…" >&2; sleep 10; done
+
+runs=()
+for _ in 1 2 3; do
+  start=$(date +%s.%N)
+  "$bin" render "$scene" -o /tmp/gve-bench.mp4 2>/dev/null
+  runs+=("$(awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.2f", e - s }')")
+done
+median=$(printf '%s\n' "${runs[@]}" | sort -n | sed -n 2p)
+"$bin" frame "$scene" --t 5 -o /tmp/gve-bench.png 2>/dev/null
+hash=$(sha256sum /tmp/gve-bench.png | cut -c1-16)
+
+if [[ "${1:-}" == "--update" ]]; then
+  echo "$median $hash" > "$base"
+  echo "baseline: ${median}s, frame $hash (runs: ${runs[*]})"
+  exit 0
+fi
+
+read -r base_time base_hash < "$base"
+echo "median ${median}s vs baseline ${base_time}s (runs: ${runs[*]})"
+[[ "$hash" == "$base_hash" ]] || echo "note: frame t=5 pixels changed ($base_hash → $hash)"
+awk -v m="$median" -v b="$base_time" -v t="$tol" 'BEGIN {
+  pct = (m / b - 1) * 100
+  printf "change: %+.1f%% (budget +%d%%)\n", pct, t
+  exit (pct > t) ? 1 : 0
+}' || { echo "FAIL: over the performance budget" >&2; exit 1; }
