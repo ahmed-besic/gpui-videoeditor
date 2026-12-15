@@ -106,11 +106,12 @@ fn classes_map_to_the_whole_refinement() {
                 s.opacity = Some(0.5);
             },
         ),
+        // GPUI's blur_radius is the Gaussian sigma: half the CSS blur (50px here).
         ("shadow-black/50 shadow-2xl", |s, _, _| {
             s.box_shadow = Some(vec![BoxShadow {
                 color: gpui::black().opacity(0.5),
                 offset: point(px(0.), px(25.)),
-                blur_radius: px(50.),
+                blur_radius: px(25.),
                 spread_radius: px(-12.),
                 inset: false,
             }]);
@@ -126,10 +127,25 @@ fn classes_map_to_the_whole_refinement() {
                 s.background = Some(g.color_space(ColorSpace::Oklab).into());
             },
         ),
-        // A missing stop fades the other stop's color instead of going through grey.
+        // A missing stop fades the other stop's color instead of going through grey. Palette
+        // colors interpolate in oklab even at arbitrary angles.
         ("bg-linear-[135deg] from-red-500", |s, red, _| {
             let to = linear_color_stop(Hsla { a: 0., ..red }, 1.);
             let g = linear_gradient(135., linear_color_stop(red, 0.), to);
+            s.background = Some(g.color_space(ColorSpace::Oklab).into());
+        }),
+        // Only legacy colors (hex/rgb/hsl) at an arbitrary angle, or /srgb, use sRGB.
+        (
+            "bg-linear-[30deg] from-[#ff0000] to-[rgb(0,0,255)]",
+            |s, _, _| {
+                let from = linear_color_stop(gpui::rgb(0xff0000), 0.);
+                let g = linear_gradient(30., from, linear_color_stop(gpui::rgb(0x0000ff), 1.));
+                s.background = Some(g.color_space(ColorSpace::Srgb).into());
+            },
+        ),
+        ("bg-linear-45/srgb from-red-500", |s, red, _| {
+            let to = linear_color_stop(Hsla { a: 0., ..red }, 1.);
+            let g = linear_gradient(45., linear_color_stop(red, 0.), to);
             s.background = Some(g.color_space(ColorSpace::Srgb).into());
         }),
         ("bg-linear-to-r from-red-500 from-[20%]", |s, red, _| {
@@ -175,7 +191,7 @@ fn classes_map_to_the_whole_refinement() {
                 spread_radius: px(spread),
                 inset: false,
             };
-            s.box_shadow = Some(vec![layer(20., 25., -5.), layer(8., 10., -6.)]);
+            s.box_shadow = Some(vec![layer(20., 12.5, -5.), layer(8., 5., -6.)]);
         }),
     ];
     for (class, build) in cases {
@@ -295,6 +311,36 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
         assert_eq!(p.transform, expected, "{class}");
     }
 
+    let red = class_color("red-500").unwrap();
+    let blue = class_color("blue-500").unwrap();
+    let stop = |color, position| GradientStop { color, position };
+    let gradients = [
+        (
+            "bg-linear-to-tr from-red-500 from-10% to-blue-500",
+            Gradient {
+                direction: GradientDirection::Corner(Corner::TopRight),
+                stops: [stop(red, Some(0.1)), stop(blue, None)],
+                color_space: ColorSpace::Oklab,
+            },
+        ),
+        (
+            "-bg-linear-45 from-[#000] to-[#fff]",
+            Gradient {
+                direction: GradientDirection::Angle(315.),
+                stops: [
+                    stop(gpui::rgb(0).into(), None),
+                    stop(gpui::rgb(0xffffff).into(), None),
+                ],
+                color_space: ColorSpace::Oklab,
+            },
+        ),
+    ];
+    for (class, expected) in gradients {
+        let p = classes(class);
+        assert_eq!(p.diagnostics, [], "{class}");
+        assert_eq!(p.gradient, Some(expected), "{class}");
+    }
+
     let p = classes("tracking-wide uppercase object-cover");
     assert_eq!(p.diagnostics, []);
     assert_eq!(p.letter_spacing, Some(LetterSpacing::Em(0.025)));
@@ -359,7 +405,8 @@ fn style_object_overrides_classes() {
     assert_eq!(p.letter_spacing, Some(LetterSpacing::Em(0.05)));
     let shadows = s.box_shadow.as_ref().unwrap();
     assert_eq!(shadows.len(), 2);
-    assert_eq!((shadows[0].blur_radius, shadows[1].inset), (px(30.), true));
+    // A 30px CSS blur is a 15px GPUI sigma.
+    assert_eq!((shadows[0].blur_radius, shadows[1].inset), (px(15.), true));
 }
 
 #[test]
@@ -441,4 +488,22 @@ fn garbage_never_panics_and_is_reported() {
         assert!(!p.diagnostics.is_empty(), "{class}");
     }
     assert_eq!(classes("  \n ").diagnostics, []);
+}
+
+#[test]
+fn inline_level_display_classes_are_flagged() {
+    for (class, display, inline) in [
+        ("inline-flex", Display::Flex, true),
+        ("inline-grid", Display::Grid, true),
+        ("inline-block", Display::Block, true),
+        ("flex", Display::Flex, false),
+        ("inline-flex flex", Display::Flex, false),
+    ] {
+        let parsed = classes(class);
+        assert_eq!(
+            (parsed.refinement.display, parsed.inline),
+            (Some(display), inline),
+            "{class}"
+        );
+    }
 }

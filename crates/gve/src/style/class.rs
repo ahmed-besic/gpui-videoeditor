@@ -9,11 +9,12 @@ use gpui::{
     linear_color_stop, linear_gradient, px,
 };
 
-use super::color::{class_color, css_color, modifier_alpha, over, split_modifier};
+use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
+use super::object::gpui_shadow;
 use super::{
     Axis::{self, Both, X, Y},
-    ColorProp, Corner, Diagnostic, Len, LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform,
-    angle, css_len, num, ratio, suggest,
+    ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientStop, Len,
+    LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform, angle, css_len, num, ratio, suggest,
 };
 
 pub(super) fn parse(class: &str) -> Parsed {
@@ -158,15 +159,15 @@ const RULES: &[(&str, Rule)] = {
         ("translate", Rule::Len(Translate(Both))),
         ("translate-x", Rule::Len(Translate(X))),
         ("translate-y", Rule::Len(Translate(Y))),
-        ("rounded", Rule::Len(Radius(Corner::All))),
-        ("rounded-t", Rule::Len(Radius(Corner::Top))),
-        ("rounded-r", Rule::Len(Radius(Corner::Right))),
-        ("rounded-b", Rule::Len(Radius(Corner::Bottom))),
-        ("rounded-l", Rule::Len(Radius(Corner::Left))),
-        ("rounded-tl", Rule::Len(Radius(Corner::TopLeft))),
-        ("rounded-tr", Rule::Len(Radius(Corner::TopRight))),
-        ("rounded-br", Rule::Len(Radius(Corner::BottomRight))),
-        ("rounded-bl", Rule::Len(Radius(Corner::BottomLeft))),
+        ("rounded", Rule::Len(Radius(Corners::All))),
+        ("rounded-t", Rule::Len(Radius(Corners::Top))),
+        ("rounded-r", Rule::Len(Radius(Corners::Right))),
+        ("rounded-b", Rule::Len(Radius(Corners::Bottom))),
+        ("rounded-l", Rule::Len(Radius(Corners::Left))),
+        ("rounded-tl", Rule::Len(Radius(Corners::TopLeft))),
+        ("rounded-tr", Rule::Len(Radius(Corners::TopRight))),
+        ("rounded-br", Rule::Len(Radius(Corners::BottomRight))),
+        ("rounded-bl", Rule::Len(Radius(Corners::BottomLeft))),
         ("border", Rule::Border(All)),
         ("border-x", Rule::Border(Side::X)),
         ("border-y", Rule::Border(Side::Y)),
@@ -206,12 +207,13 @@ const RULES: &[(&str, Rule)] = {
 /// Whole classes with no value.
 #[rustfmt::skip]
 const STATICS: &[(&str, fn(&mut Parsed))] = &[
-    ("flex", |p| p.refinement.display = Some(Display::Flex)),
-    ("inline-flex", |p| p.refinement.display = Some(Display::Flex)),
-    ("grid", |p| p.refinement.display = Some(Display::Grid)),
-    ("inline-grid", |p| p.refinement.display = Some(Display::Grid)),
-    ("block", |p| p.refinement.display = Some(Display::Block)),
-    ("hidden", |p| p.refinement.display = Some(Display::None)),
+    ("flex", |p| display(p, Display::Flex, false)),
+    ("inline-flex", |p| display(p, Display::Flex, true)),
+    ("grid", |p| display(p, Display::Grid, false)),
+    ("inline-grid", |p| display(p, Display::Grid, true)),
+    ("block", |p| display(p, Display::Block, false)),
+    ("inline-block", |p| display(p, Display::Block, true)),
+    ("hidden", |p| display(p, Display::None, false)),
     ("visible", |p| p.refinement.visibility = Some(Visibility::Visible)),
     ("invisible", |p| p.refinement.visibility = Some(Visibility::Hidden)),
     ("flex-row", |p| p.refinement.flex_direction = Some(FlexDirection::Row)),
@@ -291,6 +293,11 @@ fn flex(p: &mut Parsed, grow: f32, shrink: f32, basis: gpui::Length) {
     p.refinement.flex_grow = Some(grow);
     p.refinement.flex_shrink = Some(shrink);
     p.refinement.flex_basis = Some(basis);
+}
+
+fn display(p: &mut Parsed, display: Display, inline: bool) {
+    p.refinement.display = Some(display);
+    p.inline = inline;
 }
 
 fn overflow(p: &mut Parsed, axis: Axis, value: Overflow) {
@@ -586,16 +593,16 @@ const SHADOWS: &[(&str, &[Layer])] = &[
     ("2xl", &[[0., 25., 50., -12., 0.25]]),
 ];
 
-/// Gradient angles in CSS degrees (0 = to top, clockwise).
-const DIRECTIONS: &[(&str, f32)] = &[
-    ("t", 0.),
-    ("tr", 45.),
-    ("r", 90.),
-    ("br", 135.),
-    ("b", 180.),
-    ("bl", 225.),
-    ("l", 270.),
-    ("tl", 315.),
+/// `bg-linear-to-*` directions.
+const DIRECTIONS: &[(&str, GradientDirection)] = &[
+    ("t", GradientDirection::Angle(0.)),
+    ("tr", GradientDirection::Corner(Corner::TopRight)),
+    ("r", GradientDirection::Angle(90.)),
+    ("br", GradientDirection::Corner(Corner::BottomRight)),
+    ("b", GradientDirection::Angle(180.)),
+    ("bl", GradientDirection::Corner(Corner::BottomLeft)),
+    ("l", GradientDirection::Angle(270.)),
+    ("tl", GradientDirection::Corner(Corner::TopLeft)),
 ];
 
 /// (x, y) as fractions of the box.
@@ -663,7 +670,8 @@ struct State {
     /// From `leading-*` or `text-*/N`; beats a text size's default line height.
     leading: Option<Len>,
     size_leading: Option<f32>,
-    gradient: Option<(f32, ColorSpace)>,
+    /// The color space is `None` when it depends on the stops (an arbitrary angle).
+    gradient: Option<(GradientDirection, Option<ColorSpace>)>,
     stops: [Stop; 2],
     stop_token: Option<String>,
     shadow: Option<Vec<BoxShadow>>,
@@ -674,6 +682,8 @@ struct State {
 #[derive(Default, Clone, Copy)]
 struct Stop {
     color: Option<Hsla>,
+    /// Hex, rgb() or hsl(): see `is_legacy`.
+    legacy: bool,
     position: Option<f32>,
 }
 
@@ -790,27 +800,37 @@ impl State {
             }
             Rule::Linear { legacy } => {
                 let (base, modifier) = split_modifier(v);
-                let mut space = match modifier {
-                    None | Some("oklab") => ColorSpace::Oklab,
-                    Some("srgb") => ColorSpace::Srgb,
+                let explicit = match modifier {
+                    None => None,
+                    Some("oklab") => Some(ColorSpace::Oklab),
+                    Some("srgb") => Some(ColorSpace::Srgb),
                     Some(m) => {
                         return Err(format!(
                             "unsupported interpolation '/{m}'; use /srgb or /oklab"
                         ));
                     }
                 };
-                let angle = match (base.strip_prefix("to-"), arbitrary(base)) {
-                    (Some(dir), _) => lookup(DIRECTIONS, dir),
-                    _ if legacy => None,
-                    (None, Some(a)) => {
-                        // Tailwind interpolates arbitrary angles in sRGB.
-                        space = modifier.map_or(ColorSpace::Srgb, |_| space);
-                        angle(&a)
+                // Tailwind writes `in oklab` for named and numeric directions; an arbitrary
+                // angle leaves it to CSS, which picks from the stop colors.
+                let (direction, space) = match (base.strip_prefix("to-"), arbitrary(base)) {
+                    (Some(_), _) if negative => return Err("to-* can't be negative".into()),
+                    (Some(dir), _) => (lookup(DIRECTIONS, dir), Some(ColorSpace::Oklab)),
+                    _ if legacy => (None, None),
+                    (None, Some(a)) => (angle(&a).map(GradientDirection::Angle), None),
+                    (None, None) => (
+                        num(base).map(GradientDirection::Angle),
+                        Some(ColorSpace::Oklab),
+                    ),
+                };
+                let direction = match direction
+                    .ok_or("expected to-t/tr/r/br/b/bl/l/tl, an angle (45) or [135deg]")?
+                {
+                    GradientDirection::Angle(a) => {
+                        GradientDirection::Angle((a * sign).rem_euclid(360.))
                     }
-                    (None, None) => num(base),
-                }
-                .ok_or("expected to-t/tr/r/br/b/bl/l/tl, an angle (45) or [135deg]")?;
-                self.gradient = Some((angle * sign, space));
+                    corner => corner,
+                };
+                self.gradient = Some((direction, explicit.or(space)));
                 Ok(())
             }
             Rule::Stop(i) => {
@@ -818,7 +838,10 @@ impl State {
                 let pct = arbitrary(v).unwrap_or_else(|| v.into());
                 match pct.trim().strip_suffix('%').and_then(num) {
                     Some(pct) => stop.position = Some(pct / 100.),
-                    None => stop.color = Some(class_color(v)?),
+                    None => {
+                        stop.color = Some(class_color(v)?);
+                        stop.legacy = is_legacy(v);
+                    }
                 }
                 let prefix = if i == 0 { "from" } else { "to" };
                 self.stop_token
@@ -955,7 +978,13 @@ impl State {
             self.diagnose("leading", message);
         }
         match (self.gradient, self.stop_token.take()) {
-            (Some((angle, space)), _) => {
+            (Some((direction, space)), _) => {
+                // A missing stop is `#0000`, a legacy color.
+                let legacy = self.stops.iter().all(|s| s.color.is_none() || s.legacy);
+                let color_space = space.unwrap_or(match legacy {
+                    true => ColorSpace::Srgb,
+                    false => ColorSpace::Oklab,
+                });
                 let [from, to] = gradient_stops(
                     self.stops.map(|s| s.color),
                     self.out
@@ -968,13 +997,28 @@ impl State {
                     self.stops[0].position.unwrap_or(0.),
                     self.stops[1].position.unwrap_or(1.),
                 ];
-                let gradient = linear_gradient(
-                    angle.rem_euclid(360.),
+                let degrees = match direction {
+                    GradientDirection::Angle(a) => a,
+                    GradientDirection::Corner(Corner::TopRight) => 45.,
+                    GradientDirection::Corner(Corner::BottomRight) => 135.,
+                    GradientDirection::Corner(Corner::BottomLeft) => 225.,
+                    GradientDirection::Corner(Corner::TopLeft) => 315.,
+                };
+                let background = linear_gradient(
+                    degrees,
                     linear_color_stop(from, p0),
                     linear_color_stop(to, p1),
                 )
-                .color_space(space);
-                self.out.refinement.background = Some(gradient.into());
+                .color_space(color_space);
+                self.out.refinement.background = Some(background.into());
+                self.out.gradient = Some(Gradient {
+                    direction,
+                    stops: [(from, 0), (to, 1)].map(|(color, i)| GradientStop {
+                        color,
+                        position: self.stops[i].position,
+                    }),
+                    color_space,
+                });
             }
             (None, Some(token)) => self.diagnose(
                 &token,
@@ -1004,13 +1048,7 @@ impl State {
 }
 
 fn preset_shadow([x, y, blur, spread, alpha]: Layer) -> BoxShadow {
-    BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: gpui::point(px(x), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: false,
-    }
+    gpui_shadow([x, y, blur, spread], gpui::black().opacity(alpha), false)
 }
 
 fn count(v: &str) -> Result<u16, String> {

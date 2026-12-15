@@ -5,12 +5,12 @@
 
 use std::cmp::Reverse;
 
-use gpui::{BoxShadow, point, px};
+use gpui::{BoxShadow, Hsla, point, px};
 use serde_json::{Map, Value};
 
 use super::color::css_color;
 use super::{
-    Axis, ColorProp, Corner, Diagnostic, Len, LenProp, NumProp, Parsed, Side, angle, css_len, num,
+    Axis, ColorProp, Corners, Diagnostic, Len, LenProp, NumProp, Parsed, Side, angle, css_len, num,
     ratio, suggest,
 };
 
@@ -49,7 +49,7 @@ const KEYS: &[(&str, Key)] = {
         ("fontWeight", Key::Num(NumProp::FontWeight)),
         ("letterSpacing", Key::Len(LetterSpacing)),
         ("lineHeight", Key::Len(LineHeight)),
-        ("borderRadius", Key::Len(Radius(Corner::All))),
+        ("borderRadius", Key::Len(Radius(Corners::All))),
         ("borderWidth", Key::Len(BorderWidth(All))),
         ("padding", Key::Len(Padding(All))),
         ("paddingX", Key::Len(Padding(Side::X))),
@@ -247,13 +247,23 @@ fn shadow_layer(layer: &str) -> Result<BoxShadow, String> {
             ));
         }
     };
-    Ok(BoxShadow {
-        color: color.unwrap_or_else(gpui::black),
+    Ok(gpui_shadow(
+        [x, y, blur, spread],
+        color.unwrap_or_else(gpui::black),
+        inset,
+    ))
+}
+
+/// A CSS shadow as GPUI draws it: GPUI's `blur_radius` is the Gaussian sigma, while a CSS blur
+/// radius is twice the sigma.
+pub(super) fn gpui_shadow([x, y, blur, spread]: [f32; 4], color: Hsla, inset: bool) -> BoxShadow {
+    BoxShadow {
+        color,
         offset: point(px(x), px(y)),
-        blur_radius: px(blur),
+        blur_radius: px(blur / 2.),
         spread_radius: px(spread),
         inset,
-    })
+    }
 }
 
 /// Splits on `sep` (or any whitespace when `sep` is a space) outside parentheses.

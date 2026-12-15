@@ -16,8 +16,8 @@ mod palette;
 mod tests;
 
 use gpui::{
-    AbsoluteLength, CornersRefinement, DefiniteLength, EdgesRefinement, FontWeight, Hsla, Length,
-    SizeRefinement, StyleRefinement, px, relative,
+    AbsoluteLength, ColorSpace, CornersRefinement, DefiniteLength, EdgesRefinement, FontWeight,
+    Hsla, Length, SizeRefinement, StyleRefinement, px, relative,
 };
 use serde_json::{Map, Value};
 
@@ -31,7 +31,45 @@ pub struct Parsed {
     pub letter_spacing: Option<LetterSpacing>,
     /// GPUI has no text-transform; the bridge applies it to text content. Cascades like CSS.
     pub text_transform: Option<TextTransform>,
+    /// The `bg-linear-*` gradient, exactly. `refinement.background` also holds it as a GPUI
+    /// gradient (corner directions approximated as 45° multiples) for consumers that ignore this.
+    pub gradient: Option<Gradient>,
+    /// The display class is inline-level (`inline-flex`, `inline-grid`, `inline-block`): the box
+    /// shrinks to its content instead of filling a block parent's width.
+    pub inline: bool,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// A two-stop linear gradient, with colors as rendered: a transparent stop already carries the
+/// other stop's color, and any background color is already composited under the stops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gradient {
+    pub direction: GradientDirection,
+    /// `from`, `to`; positions are fractions of the gradient line (CSS default: 0 and 1).
+    pub stops: [GradientStop; 2],
+    pub color_space: ColorSpace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientDirection {
+    /// CSS degrees: 0 = to top, clockwise, in 0..360.
+    Angle(f32),
+    /// `to top right` etc., whose angle depends on the box's aspect ratio.
+    Corner(Corner),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Corner {
+    TopRight,
+    BottomRight,
+    BottomLeft,
+    TopLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    pub color: Hsla,
+    pub position: Option<f32>,
 }
 
 /// CSS individual transforms: translate, then rotate, then scale, all about `origin`.
@@ -170,7 +208,7 @@ enum Side {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Corner {
+enum Corners {
     All,
     Top,
     Right,
@@ -195,7 +233,7 @@ enum LenProp {
     Margin(Side),
     Inset(Side),
     BorderWidth(Side),
-    Radius(Corner),
+    Radius(Corners),
     Gap(Axis),
     Size(Axis),
     MinSize(Axis),
@@ -239,19 +277,19 @@ impl Side {
     }
 }
 
-impl Corner {
+impl Corners {
     /// [top-left, top-right, bottom-right, bottom-left]
     fn corners(self) -> [bool; 4] {
         match self {
-            Corner::All => [true; 4],
-            Corner::Top => [true, true, false, false],
-            Corner::Right => [false, true, true, false],
-            Corner::Bottom => [false, false, true, true],
-            Corner::Left => [true, false, false, true],
-            Corner::TopLeft => [true, false, false, false],
-            Corner::TopRight => [false, true, false, false],
-            Corner::BottomRight => [false, false, true, false],
-            Corner::BottomLeft => [false, false, false, true],
+            Corners::All => [true; 4],
+            Corners::Top => [true, true, false, false],
+            Corners::Right => [false, true, true, false],
+            Corners::Bottom => [false, false, true, true],
+            Corners::Left => [true, false, false, true],
+            Corners::TopLeft => [true, false, false, false],
+            Corners::TopRight => [false, true, false, false],
+            Corners::BottomRight => [false, false, true, false],
+            Corners::BottomLeft => [false, false, false, true],
         }
     }
 }
@@ -316,7 +354,7 @@ fn set_edges<T: Clone + Default + std::fmt::Debug + PartialEq>(
 
 fn set_corners<T: Clone + Default + std::fmt::Debug + PartialEq>(
     c: &mut CornersRefinement<T>,
-    corner: Corner,
+    corner: Corners,
     v: T,
 ) {
     let [tl, tr, br, bl] = corner.corners();
@@ -445,7 +483,10 @@ impl Parsed {
     fn set_color(&mut self, prop: ColorProp, color: Hsla) {
         let s = &mut self.refinement;
         match prop {
-            ColorProp::Background => s.background = Some(color.into()),
+            ColorProp::Background => {
+                s.background = Some(color.into());
+                self.gradient = None;
+            }
             ColorProp::Text => s.text.color = Some(color),
             ColorProp::Border => s.border_color = Some(color),
         }

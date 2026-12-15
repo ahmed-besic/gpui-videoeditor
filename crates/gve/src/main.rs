@@ -1,3 +1,4 @@
+mod assets;
 mod bridge;
 mod js;
 mod render;
@@ -92,8 +93,8 @@ fn render_cmd(
 
 fn frame(scene_path: &str, t: f64, out: &str) -> Result<()> {
     let scene = Scene::load(scene_path)?;
-    let mut renderer = Renderer::new(scene)?;
-    let image = renderer.render_frame(t)?;
+    let mut renderer = Renderer::new(scene.meta, render::project_dir(scene_path))?;
+    let image = renderer.render_frame(scene.frame(t)?)?;
     let size = image.size();
     let rgba =
         image::RgbaImage::from_raw_bgra(size.width.into(), size.height.into(), image.into_bytes())

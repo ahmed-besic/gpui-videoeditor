@@ -1,15 +1,1015 @@
-//! Node tree → GPUI elements. Placeholder until the styled bridge lands: structure and text only
-//! (the M0 bridge is in git history at 1b96d32).
+//! Node tree → GPUI elements, laid out the way a browser lays out the same Tailwind:
+//! - An element without a display class (or with `block`) is a block: a flex column whose
+//!   children stretch across it and never grow or shrink. `flex` defaults to a row, as in CSS.
+//!   Inline-level boxes (`inline-flex`, `inline-grid`, `inline-block`) shrink to their content.
+//! - Vertical margins of adjacent block siblings collapse as in CSS. A parent's margin doesn't
+//!   collapse with its first or last child's (not implemented).
+//! - In a block, consecutive text and inline spans form one rich text block. In a flex or grid
+//!   container every child is its own item (CSS blockifies them), so a span there is a box, as
+//!   is a span with a block-level display or absolute position.
+//! - `img`, `svg` and `video` are blocks (Tailwind preflight); `img` also gets `max-w-full`.
 
-use gpui::{AnyElement, IntoElement, ParentElement as _, div};
+use std::{fmt, ops::Range};
 
-pub use crate::tree::Node;
+use gpui::{
+    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, Bounds, Corners, DefiniteLength,
+    DevicePixels, Display, Div, Edges, ElementId, FlexDirection, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Length, ParentElement as _, Pixels, Position,
+    Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _, StyledText,
+    SvgRenderer, TextStyleRefinement, Window, black, div, fill, linear_color_stop, linear_gradient,
+    point, px, relative, size,
+};
 
-pub fn element(node: Node) -> AnyElement {
+use crate::{
+    assets::{self, Assets, Media},
+    style::{
+        self, Corner, Gradient, GradientDirection, LetterSpacing, ObjectFit, Offset, Parsed,
+        TextTransform, Transform,
+    },
+    tree::{Element, Kind, Node},
+};
+
+/// 1rem. The parser emits px; this only converts stray rem lengths.
+const REM: Pixels = px(16.);
+
+pub struct Bridge<'a> {
+    assets: &'a mut Assets,
+    svg: SvgRenderer,
+}
+
+/// What descendants inherit, as in CSS.
+#[derive(Clone)]
+struct Inherited {
+    family: SharedString,
+    /// The text color: inline SVG's `currentColor`.
+    color: Hsla,
+    text_transform: TextTransform,
+    letter_spacing: Option<LetterSpacing>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    Block,
+    /// Flex or grid: every child is an item.
+    Items,
+}
+
+/// Where an element is, for diagnostics: `#id`, or a tag path like `div[0] > span[2]`.
+#[derive(Clone, Copy)]
+struct Trail<'a> {
+    parent: Option<&'a Trail<'a>>,
+    tag: &'static str,
+    index: usize,
+    id: Option<&'a str>,
+}
+
+impl fmt::Display for Trail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if let Some(id) = self.id {
+            return write!(f, "#{id}");
+        }
+        if let Some(parent) = self.parent {
+            write!(f, "{parent} > ")?;
+        }
+        write!(f, "{}[{}]", self.tag, self.index)
+    }
+}
+
+fn tag(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Div {} => "div",
+        Kind::Span {} => "span",
+        Kind::Img { .. } => "img",
+        Kind::Svg { .. } => "svg",
+        Kind::Video { .. } => "video",
+        Kind::Audio { .. } => "audio",
+        Kind::Sequence { .. } => "sequence",
+    }
+}
+
+/// Text, or a span that stays in the line: no display class and not absolutely positioned.
+fn is_inline(node: &Node) -> bool {
     match node {
-        Node::Text(text) => text.into_any_element(),
-        Node::Element(element) => div()
-            .children(element.children.into_iter().map(self::element))
+        Node::Text(_) => true,
+        Node::Element(e) if matches!(e.kind, Kind::Span {}) => {
+            let s = style::parse(&e.class, &e.style).refinement;
+            s.display.is_none() && s.position != Some(Position::Absolute)
+        }
+        Node::Element(_) => false,
+    }
+}
+
+/// An element's box before its transform wraps it; block siblings still adjust its margins.
+struct Boxed {
+    div: Div,
+    transform: Transform,
+    /// Inline-level: sits in a line, so its margins don't collapse.
+    inline: bool,
+}
+
+impl<'a> Bridge<'a> {
+    pub fn new(cx: &'a mut App) -> Self {
+        let svg = cx.svg_renderer();
+        let assets = cx.global_mut::<Assets>();
+        assets.begin_frame();
+        Self { assets, svg }
+    }
+
+    /// The scene's root node, placed in a block.
+    pub fn root(&mut self, node: &Node) -> Vec<AnyElement> {
+        let inherited = Inherited {
+            family: assets::SANS.into(),
+            color: black(),
+            text_transform: TextTransform::None,
+            letter_spacing: None,
+        };
+        self.children(std::slice::from_ref(node), Flow::Block, &inherited, None)
+    }
+
+    fn warn(&mut self, trail: &Trail, input: &str, message: &str) {
+        // Style values can change every frame; report each key once.
+        let key_input = input.split_once(": ").map_or(input, |(key, _)| key);
+        self.assets
+            .report(format!("{trail}\0{key_input}\0{message}"), || {
+                format!("warning: {trail}: {input}: {message}")
+            });
+    }
+
+    /// Parses an element's styles, reporting its diagnostics and what can't be rendered yet.
+    fn parse(&mut self, element: &Element, trail: &Trail) -> Parsed {
+        let mut parsed = style::parse(&element.class, &element.style);
+        for d in std::mem::take(&mut parsed.diagnostics) {
+            self.warn(trail, &d.input, &d.message);
+        }
+        let t = parsed.transform;
+        if t.rotate != 0. || t.scale_x != 1. || t.scale_y != 1. {
+            self.warn(
+                trail,
+                "rotate/scale",
+                "not rendered yet (the GPUI transform patch is pending); translate works",
+            );
+        }
+        if parsed.letter_spacing.is_some() {
+            self.warn(
+                trail,
+                "letter-spacing",
+                "not rendered yet (the GPUI letter-spacing patch is pending)",
+            );
+        }
+        parsed
+    }
+
+    /// Maps a CSS family to a registered one; unknown families warn and use the bundled sans.
+    fn family(&mut self, name: &str, trail: &Trail) -> SharedString {
+        self.assets.family(name).unwrap_or_else(|message| {
+            self.warn(trail, "font-family", &message);
+            assets::SANS.into()
+        })
+    }
+
+    fn children(
+        &mut self,
+        nodes: &[Node],
+        flow: Flow,
+        inherited: &Inherited,
+        parent: Option<&Trail>,
+    ) -> Vec<AnyElement> {
+        enum Item {
+            Done(AnyElement),
+            Box(Boxed),
+        }
+        let inline: Vec<bool> = nodes.iter().map(is_inline).collect();
+        let mut items = Vec::new();
+        // The block box just before, whose bottom margin collapses with the next one's top.
+        let mut previous_box: Option<usize> = None;
+        let mut i = 0;
+        while i < nodes.len() {
+            let trail = Trail {
+                parent,
+                tag: "text",
+                index: i,
+                id: None,
+            };
+            if flow == Flow::Block && inline[i] {
+                let end = i + inline[i..].iter().take_while(|inline| **inline).count();
+                let mut text = TextBlock::default();
+                let base = TextStyleRefinement::default();
+                self.inline(&nodes[i..end], &base, inherited, &mut text, &trail);
+                if let Some(text) = text.finish(inherited) {
+                    items.push(Item::Done(text));
+                    previous_box = None;
+                }
+                i = end;
+                continue;
+            }
+            match &nodes[i] {
+                Node::Text(s) => {
+                    let mut text = TextBlock::default();
+                    text.push(s, inherited.text_transform);
+                    items.extend(text.finish(inherited).map(Item::Done));
+                }
+                Node::Element(e) => {
+                    let trail = Trail {
+                        tag: tag(&e.kind),
+                        id: e.id.as_deref(),
+                        ..trail
+                    };
+                    if let Some(mut boxed) = self.element(e, &trail, inherited, flow) {
+                        let in_flow = boxed.div.style().position != Some(Position::Absolute);
+                        if flow == Flow::Block && in_flow {
+                            if boxed.inline {
+                                previous_box = None;
+                            } else {
+                                if let Some(Item::Box(above)) = previous_box.map(|p| &mut items[p])
+                                {
+                                    collapse_margins(above.div.style(), boxed.div.style());
+                                }
+                                previous_box = Some(items.len());
+                            }
+                        }
+                        items.push(Item::Box(boxed));
+                    }
+                }
+            }
+            i += 1;
+        }
+        items
+            .into_iter()
+            .map(|item| match item {
+                Item::Done(element) => element,
+                Item::Box(Boxed { div, transform, .. }) => {
+                    transformed(div.into_any_element(), transform)
+                }
+            })
+            .collect()
+    }
+
+    /// Text and spans in a block, appended to one rich text block.
+    fn inline(
+        &mut self,
+        nodes: &[Node],
+        run: &TextStyleRefinement,
+        inherited: &Inherited,
+        text: &mut TextBlock,
+        parent: &Trail,
+    ) {
+        for (index, node) in nodes.iter().enumerate() {
+            match node {
+                Node::Text(s) => {
+                    let start = text.text.len();
+                    text.push(s, inherited.text_transform);
+                    if *run != TextStyleRefinement::default() && text.text.len() > start {
+                        text.runs.push((start..text.text.len(), run.clone()));
+                    }
+                }
+                Node::Element(e) => {
+                    let trail = Trail {
+                        parent: Some(parent),
+                        tag: tag(&e.kind),
+                        index,
+                        id: e.id.as_deref(),
+                    };
+                    if !matches!(e.kind, Kind::Span {}) {
+                        self.warn(
+                            &trail,
+                            tag(&e.kind),
+                            "only text and spans can be inside a span in a line of text; \
+                             make the parent a flex container to place boxes beside text",
+                        );
+                        continue;
+                    }
+                    let Parsed {
+                        refinement,
+                        transform,
+                        letter_spacing,
+                        text_transform,
+                        ..
+                    } = self.parse(e, &trail);
+                    if refinement.display == Some(Display::None) {
+                        continue;
+                    }
+                    let mut span = refinement.text.clone();
+                    if let Some(family) = &span.font_family {
+                        span.font_family = Some(self.family(family, &trail));
+                    }
+                    span.background_color = refinement
+                        .background
+                        .as_ref()
+                        .and_then(|f| f.color()?.as_solid());
+                    if span.font_size.is_some() || span.line_height.is_some() {
+                        self.warn(
+                            &trail,
+                            &e.class,
+                            "a line of text has one font size and line height, so a span can't \
+                             change them; give the span its own block, or make the parent flex",
+                        );
+                    }
+                    let box_style = StyleRefinement {
+                        text: Default::default(),
+                        background: None,
+                        ..refinement
+                    };
+                    if box_style != StyleRefinement::default() || transform != Transform::default()
+                    {
+                        self.warn(
+                            &trail,
+                            &e.class,
+                            "a span inside a span only takes text styles (color, weight, italic, \
+                             decoration, background, font family); make it a direct child of a \
+                             flex container to style it as a box",
+                        );
+                    }
+                    let inherited = Inherited {
+                        text_transform: text_transform.unwrap_or(inherited.text_transform),
+                        letter_spacing: letter_spacing.or(inherited.letter_spacing),
+                        ..inherited.clone()
+                    };
+                    let run = run.clone().refined(span);
+                    self.inline(&e.children, &run, &inherited, text, &trail);
+                }
+            }
+        }
+    }
+
+    fn element(
+        &mut self,
+        element: &Element,
+        trail: &Trail,
+        inherited: &Inherited,
+        parent_flow: Flow,
+    ) -> Option<Boxed> {
+        if matches!(element.kind, Kind::Audio { .. }) {
+            return None;
+        }
+        let Parsed {
+            refinement,
+            transform,
+            object_fit,
+            letter_spacing,
+            text_transform,
+            gradient,
+            inline,
+            ..
+        } = self.parse(element, trail);
+
+        let mut style = StyleRefinement::default();
+        if let Kind::Sequence { .. } = element.kind {
+            style.position = Some(Position::Absolute);
+            style.inset = gpui::EdgesRefinement {
+                top: Some(px(0.).into()),
+                right: Some(px(0.).into()),
+                bottom: Some(px(0.).into()),
+                left: Some(px(0.).into()),
+            };
+        }
+        if let Kind::Img { .. } = element.kind {
+            style.max_size.width = Some(relative(1.).into());
+        }
+        style.refine(&refinement);
+
+        let flow = match style.display {
+            Some(Display::None) => return None,
+            Some(Display::Flex | Display::Grid) => Flow::Items,
+            None | Some(Display::Block) => {
+                self.blockify(&mut style, &element.class, trail);
+                Flow::Block
+            }
+        };
+        if parent_flow == Flow::Block {
+            style.flex_grow = Some(0.);
+            style.flex_shrink = Some(0.);
+            // Inline-level boxes sit at the start of the line at their content's width.
+            if inline {
+                style.align_self.get_or_insert(AlignSelf::FlexStart);
+            }
+        }
+
+        let mut inherited = inherited.clone();
+        if let Some(family) = style.text.font_family.take() {
+            inherited.family = self.family(&family, trail);
+            style.text.font_family = Some(inherited.family.clone());
+        }
+        inherited.color = style.text.color.unwrap_or(inherited.color);
+        inherited.text_transform = text_transform.unwrap_or(inherited.text_transform);
+        inherited.letter_spacing = letter_spacing.or(inherited.letter_spacing);
+
+        let mut children = Vec::new();
+        if let Some(gradient) = gradient {
+            // `refinement.background` holds an approximation; the layer paints it exactly.
+            style.background = None;
+            children.push(
+                GradientLayer {
+                    gradient,
+                    radii: inner_radii(&style),
+                }
+                .into_any_element(),
+            );
+        }
+        match &element.kind {
+            Kind::Div {} | Kind::Span {} | Kind::Sequence { .. } => {
+                children.extend(self.children(&element.children, flow, &inherited, Some(trail)));
+            }
+            Kind::Img { src } => match self.assets.file(src, &self.svg) {
+                Ok(media) => children.push(replaced(
+                    &mut style,
+                    media,
+                    object_fit.unwrap_or(ObjectFit::Fill),
+                    parent_flow,
+                )),
+                Err(message) => self.warn(trail, &format!("src '{src}'"), &message),
+            },
+            Kind::Svg { markup } => {
+                match self
+                    .assets
+                    .svg(markup, &inherited.family, inherited.color, &self.svg)
+                {
+                    Ok(vector) => {
+                        // Inline SVG without width/height fills its container's width (CSS).
+                        if vector.fills_width && style.size.width.is_none() {
+                            style.size.width = Some(relative(1.).into());
+                        }
+                        // It scales its viewBox into the box (preserveAspectRatio meet).
+                        children.push(replaced(
+                            &mut style,
+                            Media::Vector(vector),
+                            ObjectFit::Contain,
+                            parent_flow,
+                        ));
+                    }
+                    Err(message) => self.warn(trail, "markup", &message),
+                }
+            }
+            // Media decoding is M3; until then a video is an empty box of its laid-out size.
+            Kind::Video { .. } | Kind::Audio { .. } => {}
+        }
+
+        let mut div = div();
+        *div.style() = style;
+        Some(Boxed {
+            div: div.children(children),
+            transform,
+            inline,
+        })
+    }
+
+    /// CSS block flow as a flex column. Flex and grid alignment don't apply to a block.
+    fn blockify(&mut self, style: &mut StyleRefinement, class: &str, trail: &Trail) {
+        let ignored = style.flex_direction.is_some()
+            || style.flex_wrap.is_some()
+            || style.align_items.is_some()
+            || style.align_content.is_some()
+            || style.justify_content.is_some()
+            || style.gap.width.is_some()
+            || style.gap.height.is_some();
+        if ignored {
+            self.warn(
+                trail,
+                class,
+                "flex/grid alignment, direction and gap have no effect without flex or grid; \
+                 add flex (or grid)",
+            );
+        }
+        style.display = Some(Display::Flex);
+        style.flex_direction = Some(FlexDirection::Column);
+        style.flex_wrap = None;
+        style.align_items = None;
+        style.align_content = None;
+        style.justify_content = None;
+        style.gap = Default::default();
+    }
+}
+
+/// CSS margin collapsing between adjacent block siblings (px margins): positive margins
+/// collapse to the larger, negative ones to the most negative, and a mix adds up.
+fn collapse_margins(above: &mut StyleRefinement, below: &mut StyleRefinement) {
+    let px_of = |margin: Option<Length>| match margin {
+        None => Some(0.),
+        Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(p)))) => {
+            Some(f32::from(p))
+        }
+        Some(_) => None,
+    };
+    let (Some(a), Some(b)) = (px_of(above.margin.bottom), px_of(below.margin.top)) else {
+        return;
+    };
+    let gap = match (a >= 0., b >= 0.) {
+        (true, true) => a.max(b),
+        (false, false) => a.min(b),
+        _ => a + b,
+    };
+    above.margin.bottom = Some(px(gap).into());
+    below.margin.top = Some(px(0.).into());
+}
+
+/// An `img` or `svg`'s content, which also sizes the element like CSS replaced content: an
+/// auto width is the natural width (at most the space available), an auto or unresolvable
+/// height follows the width's aspect ratio, and a set height gives an auto width its ratio.
+fn replaced(style: &mut StyleRefinement, media: Media, fit: ObjectFit, parent: Flow) -> AnyElement {
+    let natural = media.size();
+    let auto = |l: Option<Length>| matches!(l, None | Some(Length::Auto));
+    let (auto_width, auto_height) = (auto(style.size.width), auto(style.size.height));
+    // A block doesn't stretch replaced content across itself.
+    if parent == Flow::Block && auto_width {
+        style.align_self.get_or_insert(AlignSelf::FlexStart);
+    }
+    let valid = natural.width > 0. && natural.height > 0.;
+    if valid && !auto_height {
+        style
+            .aspect_ratio
+            .get_or_insert(natural.width / natural.height);
+    }
+    MediaContent {
+        media,
+        fit,
+        radii: inner_radii(style),
+        measured: valid,
+        fixed_width: !auto_width,
+    }
+    .into_any_element()
+}
+
+/// The corner radii of the padding box: the element's radii less its border.
+fn inner_radii(style: &StyleRefinement) -> Corners<Pixels> {
+    let px_of = |l: Option<AbsoluteLength>| l.map_or(px(0.), |l| l.to_pixels(REM));
+    let w = &style.border_widths;
+    let border = [w.top, w.right, w.bottom, w.left]
+        .map(px_of)
+        .into_iter()
+        .fold(px(0.), Pixels::max);
+    let r = &style.corner_radii;
+    let inner = |r| (px_of(r) - border).max(px(0.));
+    Corners {
+        top_left: inner(r.top_left),
+        top_right: inner(r.top_right),
+        bottom_right: inner(r.bottom_right),
+        bottom_left: inner(r.bottom_left),
+    }
+}
+
+/// Lays out a layer that fills its parent's padding box (`absolute inset-0`). Layers paint
+/// inside the border, so no background bleeds through the border's antialiased edge.
+fn layer(window: &mut Window, cx: &mut App) -> LayoutId {
+    let mut style = Style::default();
+    style.position = Position::Absolute;
+    style.inset = Edges::all(px(0.).into());
+    window.request_layout(style, [], cx)
+}
+
+/// Image or SVG content in its element's content box.
+struct MediaContent {
+    media: Media,
+    fit: ObjectFit,
+    radii: Corners<Pixels>,
+    /// Lays out as the element's in-flow content, sized as `replaced` describes (an empty
+    /// image just fills the padding box instead).
+    measured: bool,
+    /// The element's width is set, so the content fills it rather than keeping its natural width.
+    fixed_width: bool,
+}
+
+impl gpui::Element for MediaContent {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        if !self.measured {
+            return (layer(window, cx), ());
+        }
+        let natural = self.media.size();
+        let ratio = natural.width / natural.height;
+        let mut style = Style::default();
+        style.flex_shrink = 0.;
+        // Resolves only against a definite element height; otherwise it acts as auto.
+        style.size.height = relative(1.).into();
+        let fixed_width = self.fixed_width;
+        let measure = move |known: Size<Option<Pixels>>,
+                            available: Size<AvailableSpace>,
+                            _: &mut Window,
+                            _: &mut App| {
+            // Taffy offers the space available as a known width while it sizes an auto-width
+            // element; only a set width is the content's to fill.
+            let space = known
+                .width
+                .or(match available.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+                })
+                .map_or(f32::INFINITY, f32::from);
+            let width = match (known.width, known.height) {
+                (Some(width), _) if fixed_width => f32::from(width),
+                (_, Some(height)) => (f32::from(height) * ratio).min(space),
+                _ => natural.width.min(space),
+            };
+            let height = known.height.map_or(width / ratio, f32::from);
+            size(px(width), px(height))
+        };
+        (window.request_measured_layout(style, measure), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let target = object_fit(self.fit, bounds, self.media.size());
+        let image = match &self.media {
+            Media::Raster(image) => image.clone(),
+            Media::Vector(vector) => {
+                let scale = window.scale_factor();
+                let device = target
+                    .size
+                    .map(|l| DevicePixels((f32::from(l) * scale).round() as i32));
+                if device.width.0 <= 0 || device.height.0 <= 0 {
+                    return;
+                }
+                let svg = cx.svg_renderer();
+                let Some(image) = cx.global_mut::<Assets>().raster(vector, device, &svg) else {
+                    return;
+                };
+                image
+            }
+        };
+        let radii = self.radii.clamp_radii_for_quad_size(bounds.size);
+        // Fails only if the atlas can't allocate; the frame then lacks this image.
+        let _ = window.paint_image(bounds, target, radii, image, 0, false);
+    }
+}
+
+/// CSS `object-fit` with the default `object-position: center`.
+fn object_fit(fit: ObjectFit, bounds: Bounds<Pixels>, natural: Size<f32>) -> Bounds<Pixels> {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if natural.width <= 0. || natural.height <= 0. {
+        return bounds;
+    }
+    let contain = (w / natural.width).min(h / natural.height);
+    let scale = match fit {
+        ObjectFit::Fill => return bounds,
+        ObjectFit::Contain => contain,
+        ObjectFit::Cover => (w / natural.width).max(h / natural.height),
+        ObjectFit::None => 1.,
+        ObjectFit::ScaleDown => contain.min(1.),
+    };
+    let fitted = size(px(natural.width * scale), px(natural.height * scale));
+    Bounds {
+        origin: point(
+            bounds.origin.x + (bounds.size.width - fitted.width) / 2.,
+            bounds.origin.y + (bounds.size.height - fitted.height) / 2.,
+        ),
+        size: fitted,
+    }
+}
+
+/// A linear gradient background, painted as the element's first layer once its size is known:
+/// CSS angles depend on the box (`to-br` points at the corner) and GPUI's shader distorts
+/// angles and the gradient length on non-square boxes, which `GradientLayer::at` compensates.
+struct GradientLayer {
+    gradient: Gradient,
+    radii: Corners<Pixels>,
+}
+
+impl GradientLayer {
+    /// The GPUI gradient that paints like CSS on a `w`×`h` box.
+    ///
+    /// GPUI's shader turns angle `a` into the direction (sin a, -cos a), scales its short-side
+    /// component by the aspect ratio, and spans the stops over the box's width (if the direction
+    /// is mostly horizontal) or height. CSS spans them over |w·sin θ| + |h·cos θ|.
+    fn at(&self, w: f32, h: f32) -> gpui::Background {
+        let Gradient {
+            direction,
+            stops,
+            color_space,
+        } = self.gradient;
+        let gradient = |angle: f32, k: f32| {
+            let [from, to] = [(stops[0], 0.), (stops[1], 1.)].map(|(s, default)| {
+                let position = s.position.unwrap_or(default);
+                linear_color_stop(s.color, 0.5 + (position - 0.5) * k)
+            });
+            linear_gradient(angle, from, to).color_space(color_space)
+        };
+        if w <= 0. || h <= 0. {
+            return gradient(0., 1.);
+        }
+        // The CSS direction, y down.
+        let (mut x, y) = match direction {
+            GradientDirection::Angle(deg) => {
+                let r = deg.to_radians();
+                (r.sin(), -r.cos())
+            }
+            // Perpendicular to the diagonal through the two other corners.
+            GradientDirection::Corner(corner) => {
+                let (right, bottom) = match corner {
+                    Corner::TopRight => (true, false),
+                    Corner::BottomRight => (true, true),
+                    Corner::BottomLeft => (false, true),
+                    Corner::TopLeft => (false, false),
+                };
+                (if right { h } else { -h }, if bottom { w } else { -w })
+            }
+        };
+        // At |x| = |y| the shader's width-or-height choice is a coin toss in f32; tilt a hair.
+        if w != h && (x.abs() - y.abs()).abs() < 1e-4 * x.hypot(y) {
+            x += 2e-4 * x.hypot(y) * if x < 0. { -1. } else { 1. };
+        }
+        let angle = (h * x).atan2(-w * y).to_degrees().rem_euclid(360.);
+        let extent = if x.abs() > y.abs() { w } else { h };
+        let length = ((w * x).abs() + (h * y).abs()) / x.hypot(y);
+        gradient(angle, length / extent)
+    }
+}
+
+impl gpui::Element for GradientLayer {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (layer(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let background = self.at(bounds.size.width.into(), bounds.size.height.into());
+        let radii = self.radii.clamp_radii_for_quad_size(bounds.size);
+        window.paint_quad(fill(bounds, background).corner_radii(radii));
+    }
+}
+
+/// Consecutive text and span content, with CSS whitespace collapsing and text-transform.
+#[derive(Default)]
+struct TextBlock {
+    text: String,
+    /// Span styles over byte ranges of `text`, in order.
+    runs: Vec<(Range<usize>, TextStyleRefinement)>,
+    /// Inside a word, for `capitalize`.
+    in_word: bool,
+}
+
+impl TextBlock {
+    fn push(&mut self, s: &str, transform: TextTransform) {
+        for c in s.chars() {
+            // CSS collapses only ASCII whitespace; NBSP and other spaces are kept.
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
+                if !self.text.is_empty() && !self.text.ends_with(' ') {
+                    self.text.push(' ');
+                }
+                self.in_word = false;
+                continue;
+            }
+            let upper = match transform {
+                TextTransform::Uppercase => true,
+                TextTransform::Capitalize => c.is_alphanumeric() && !self.in_word,
+                TextTransform::None | TextTransform::Lowercase => false,
+            };
+            match transform {
+                _ if upper => self.text.extend(c.to_uppercase()),
+                TextTransform::Lowercase => self.text.extend(c.to_lowercase()),
+                _ => self.text.push(c),
+            }
+            self.in_word = !c.is_whitespace() && (self.in_word || c.is_alphanumeric());
+        }
+    }
+
+    fn finish(mut self, inherited: &Inherited) -> Option<AnyElement> {
+        if self.text.ends_with(' ') {
+            self.text.pop();
+        }
+        if self.text.is_empty() {
+            return None;
+        }
+        let len = self.text.len();
+        self.runs.retain_mut(|(range, _)| {
+            range.end = range.end.min(len);
+            range.start < range.end
+        });
+        Some(
+            RichText {
+                text: self.text.into(),
+                runs: self.runs,
+                letter_spacing: inherited.letter_spacing,
+                styled: None,
+            }
             .into_any_element(),
+        )
+    }
+}
+
+/// Text with span runs. Runs refine the inherited text style, which is only known at layout.
+struct RichText {
+    text: SharedString,
+    runs: Vec<(Range<usize>, TextStyleRefinement)>,
+    letter_spacing: Option<LetterSpacing>,
+    styled: Option<StyledText>,
+}
+
+impl gpui::Element for RichText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let base = window.text_style();
+        // GPUI PATCH (letter-spacing): apply `self.letter_spacing` (px, or em of the font size)
+        // to `base` here once vendored GPUI's TextStyle has letter-spacing.
+        let _ = self.letter_spacing;
+        let mut styled = StyledText::new(self.text.clone());
+        if !self.runs.is_empty() {
+            let mut runs = Vec::with_capacity(self.runs.len() * 2 + 1);
+            let mut at = 0;
+            for (range, refinement) in &self.runs {
+                if at < range.start {
+                    runs.push(base.to_run(range.start - at));
+                }
+                runs.push(base.clone().refined(refinement.clone()).to_run(range.len()));
+                at = range.end;
+            }
+            if at < self.text.len() {
+                runs.push(base.to_run(self.text.len() - at));
+            }
+            styled = styled.with_runs(runs);
+        }
+        let (layout_id, ()) = styled.request_layout(None, None, window, cx);
+        self.styled = Some(styled);
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(styled) = &mut self.styled {
+            styled.prepaint(None, None, bounds, &mut (), window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(styled) = &mut self.styled {
+            styled.paint(None, None, bounds, &mut (), &mut (), window, cx);
+        }
+    }
+}
+
+/// GPUI PATCH (transforms): apply rotate and scale about the origin here, once vendored GPUI
+/// can transform an element subtree. Until then only translation is applied.
+fn transformed(element: AnyElement, transform: Transform) -> AnyElement {
+    if transform.translate_x == Offset::Px(0.) && transform.translate_y == Offset::Px(0.) {
+        return element;
+    }
+    Translate {
+        child: element,
+        x: transform.translate_x,
+        y: transform.translate_y,
+    }
+    .into_any_element()
+}
+
+/// Paints its child shifted, like CSS `translate`: layout is unaffected.
+struct Translate {
+    child: AnyElement,
+    x: Offset,
+    y: Offset,
+}
+
+impl gpui::Element for Translate {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let offset = |o: Offset, extent: Pixels| match o {
+            Offset::Px(v) => px(v),
+            Offset::Fraction(f) => extent * f,
+        };
+        let offset = point(
+            offset(self.x, bounds.size.width),
+            offset(self.y, bounds.size.height),
+        );
+        window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }

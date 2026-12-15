@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+  <rect width="80" height="40" rx="8" fill="#0f172a"/>
+  <path d="M10 30 L20 10 L30 30 Z" fill="#38bdf8"/>
+  <text x="36" y="27" font-size="14" font-weight="700" fill="#f8fafc">GVE</text>
+</svg>

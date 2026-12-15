@@ -50,6 +50,22 @@ pub(super) fn over(top: Hsla, base: Hsla) -> Hsla {
     .into()
 }
 
+/// Whether a class color value is a legacy sRGB color: hex, `rgb()`, `hsl()`, or v4's `white`,
+/// `black` and `transparent` (which are hex). CSS interpolates gradients between legacy colors
+/// in sRGB and in oklab otherwise. Palette colors are oklch, and opacity modifiers use
+/// `color-mix(in oklab, …)`, so neither is legacy.
+pub(super) fn is_legacy(v: &str) -> bool {
+    let (base, modifier) = split_modifier(v);
+    let css = base
+        .strip_prefix('[')
+        .and_then(|b| b.strip_suffix(']'))
+        .unwrap_or(base);
+    let css = css.trim().to_ascii_lowercase();
+    modifier.is_none()
+        && (matches!(css.as_str(), "white" | "black" | "transparent")
+            || ["#", "rgb", "hsl"].iter().any(|p| css.starts_with(p)))
+}
+
 /// Splits `value/modifier` at the last `/` outside brackets.
 pub(super) fn split_modifier(v: &str) -> (&str, Option<&str>) {
     let mut depth = 0i32;

@@ -4,3 +4,4 @@
 /bench/hyperframes/.hyperframes/
 x43.json
 .claude/
+*.actual.png

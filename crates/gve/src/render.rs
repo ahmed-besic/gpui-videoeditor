@@ -2,7 +2,6 @@
 //! zero-copy AVX2 BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
 
 use std::{
-    borrow::Cow,
     fs::{self, File},
     io::{self, BufWriter, Write},
     ops::Range,
@@ -16,20 +15,16 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{
     AnyWindowHandle, AppContext as _, BgraImage, Context, Entity, HeadlessAppContext, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, px, size,
+    ParentElement as _, Render, Styled as _, Window, black, div, px, relative, size,
 };
 use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
 
 use crate::{
-    bridge::{self, Node},
+    assets::{self, Assets},
+    bridge::Bridge,
     js::{Meta, Scene},
+    tree::Node,
 };
-
-const FONT: &str = "IBM Plex Sans";
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
-];
 
 /// Recycled frame buffers shared between the render thread and async writer thread.
 const WRITE_QUEUE_BUFFERS: usize = 3;
@@ -105,18 +100,29 @@ fn x264_threads() -> u32 {
     cores.saturating_sub(1).clamp(2, 6)
 }
 
-/// The root view: whatever tree the current frame produced.
+/// The root view: whatever tree the current frame produced. It keeps the tree, so any redraw
+/// paints the same frame.
 struct Root {
     tree: Option<Node>,
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let children = match &self.tree {
+            Some(tree) => Bridge::new(cx).root(tree),
+            None => Vec::new(),
+        };
+        // The page: a block with Tailwind's base text style.
         div()
             .size_full()
             .relative()
-            .font_family(FONT)
-            .children(self.tree.take().map(bridge::element))
+            .flex()
+            .flex_col()
+            .font_family(assets::SANS)
+            .text_size(px(16.))
+            .line_height(relative(1.5))
+            .text_color(black())
+            .children(children)
     }
 }
 
@@ -124,7 +130,6 @@ pub struct Renderer {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     root: Entity<Root>,
-    scene: Scene,
     pub timings: Timings,
 }
 
@@ -157,15 +162,21 @@ impl Timings {
 }
 
 impl Renderer {
-    pub fn new(scene: Scene) -> Result<Self> {
-        // Bundled fonts only, so output doesn't depend on the machine's fonts.
-        let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(FONT));
+    /// A renderer for `meta`-sized frames of the scene in the `project` folder.
+    pub fn new(meta: Meta, project: &Path) -> Result<Self> {
+        // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
+        let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             Ok(Some(Box::new(WgpuHeadlessRenderer::new()?)))
         });
-        cx.text_system()
-            .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect())?;
-        let window_size = size(px(scene.meta.width as f32), px(scene.meta.height as f32));
+        let fonts = assets::fonts(project)?;
+        // The app's text system is the one windows use; register before the first draw.
+        let families = cx.update(|cx| -> Result<_> {
+            cx.text_system().add_fonts(fonts)?;
+            Ok(cx.text_system().all_font_names())
+        })?;
+        cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families)));
+        let window_size = size(px(meta.width as f32), px(meta.height as f32));
         let window = cx.open_window(window_size, |_, cx| cx.new(|_| Root { tree: None }))?;
         let root = window.entity(&cx).context("window has no root view")?;
         let window = window.into();
@@ -175,16 +186,14 @@ impl Renderer {
             cx,
             window,
             root,
-            scene,
             timings: Timings::default(),
         })
     }
 
-    pub fn render_frame(&mut self, t: f64) -> Result<BgraImage> {
+    /// Draws `tree` and reads the frame back. Images and SVGs load synchronously while
+    /// drawing, so the first draw is complete: there's no pending work to settle.
+    pub fn render_frame(&mut self, tree: Node) -> Result<BgraImage> {
         let start = Instant::now();
-        let tree = self.scene.frame(t)?;
-        let after_js = Instant::now();
-
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
 
@@ -193,8 +202,7 @@ impl Renderer {
 
         let timings = &mut self.timings;
         timings.frames += 1;
-        timings.js += after_js - start;
-        timings.layout_paint += after_draw - after_js;
+        timings.layout_paint += after_draw - start;
         timings.gpu_readback += done - after_draw;
         Ok(image)
     }
@@ -209,12 +217,8 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_frame_into(&mut self, index: u32, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
-        let t = f64::from(index) / f64::from(self.scene.meta.fps);
+    fn render_frame_into(&mut self, tree: Node, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
         let start = Instant::now();
-        let tree = self.scene.frame(t)?;
-        let after_js = Instant::now();
-
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
 
@@ -237,8 +241,7 @@ impl Renderer {
 
         let timings = &mut self.timings;
         timings.frames += 1;
-        timings.js += after_js - start;
-        timings.layout_paint += after_draw - after_js;
+        timings.layout_paint += after_draw - start;
         timings.color_convert += convert_dur;
         timings.gpu_readback += (after_readback - after_draw).saturating_sub(convert_dur);
         Ok(())
@@ -476,6 +479,14 @@ pub fn validate_range(range: Option<(u32, u32)>, total_frames: u32) -> Result<Ra
     Ok(a..b)
 }
 
+/// The project folder: the scene file's folder. Asset paths and `fonts/` are relative to it.
+pub fn project_dir(scene_path: &str) -> &Path {
+    match Path::new(scene_path).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
 /// Renders `range` (or all frames if `None`) on a single headless renderer and streams converted
 /// frames asynchronously to ffmpeg or a raw file/stdout.
 pub fn render_video(
@@ -528,14 +539,17 @@ pub fn render_video(
         })
         .context("spawning writer thread")?;
 
-    let mut renderer = Renderer::new(scene)?;
+    let mut renderer = Renderer::new(meta, project_dir(scene_path))?;
     let render_result: Result<()> = (|| {
         for index in frames {
             let Ok(mut buf) = free_rx.recv() else {
                 // Writer exited early (likely a pipe error); break so we surface its error.
                 break;
             };
-            renderer.render_frame_into(index, pipe, &mut buf)?;
+            let start = Instant::now();
+            let tree = scene.frame(f64::from(index) / meta.fps)?;
+            renderer.timings.js += start.elapsed();
+            renderer.render_frame_into(tree, pipe, &mut buf)?;
             if done_tx.send(WriterMsg::Frame(buf)).is_err() {
                 break;
             }

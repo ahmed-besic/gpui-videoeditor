@@ -19,3 +19,8 @@ For the bridge / GPUI patch:
 
 Covered by B1 (JS runtime):
 - [x] Seeded Math.random, frozen Date (in B1's brief); fractional fps (sent to B1).
+
+## Deferred from the GPUI transform review
+- [ ] Rotated `overflow-hidden` clips to the rotated element's bounding box, not the rotated box (needs local-space clip masks). `gve check` should warn when overflow-hidden sits on a rotated element.
+- [ ] Path gradients don't follow element transforms (evaluated in device space).
+- [ ] Glyph atlas tiles are never evicted: a long zoom on large text grows the atlas for the window's lifetime.
