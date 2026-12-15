@@ -4,9 +4,9 @@ use std::cmp::Reverse;
 
 use gpui::{
     AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
-    FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Overflow, Position,
-    StrikethroughStyle, TextAlign, TextOverflow, UnderlineStyle, Visibility, WhiteSpace,
-    linear_color_stop, linear_gradient, px,
+    FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
+    Hsla, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow, UnderlineStyle,
+    Visibility, WhiteSpace, linear_color_stop, linear_gradient, px,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
@@ -272,6 +272,9 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("lowercase", |p| p.text_transform = Some(TextTransform::Lowercase)),
     ("capitalize", |p| p.text_transform = Some(TextTransform::Capitalize)),
     ("normal-case", |p| p.text_transform = Some(TextTransform::None)),
+    ("tabular-nums", |p| numbers(p, Some(*b"tnum"))),
+    ("proportional-nums", |p| numbers(p, Some(*b"pnum"))),
+    ("normal-nums", |p| numbers(p, None)),
     ("whitespace-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
     ("text-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
     ("whitespace-normal", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
@@ -288,6 +291,14 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("object-none", |p| p.object_fit = Some(ObjectFit::None)),
     ("object-scale-down", |p| p.object_fit = Some(ObjectFit::ScaleDown)),
 ];
+
+/// Digit spacing as an OpenType feature; `None` is the font's default. A font without the
+/// feature ignores it (the bundled IBM Plex and Lilex digits are tabular already).
+fn numbers(p: &mut Parsed, feature: Option<[u8; 4]>) {
+    p.refinement.text.font_features = Some(FontFeatures::new(
+        feature.map(|tag| (FontFeatureTag::expect_valid(tag), 1)),
+    ));
+}
 
 fn flex(p: &mut Parsed, grow: f32, shrink: f32, basis: gpui::Length) {
     p.refinement.flex_grow = Some(grow);

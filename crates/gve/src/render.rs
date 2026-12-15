@@ -1,5 +1,6 @@
 //! Headless GPUI rendering: single-worker loop with reusable GPU readback buffer,
 //! zero-copy AVX2 BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
+//! Audio nodes are collected per frame; if any were audible, the mix is muxed in at the end.
 
 use std::{
     fs::{self, File},
@@ -23,6 +24,7 @@ use crate::{
     assets::{self, Assets},
     bridge::Bridge,
     js::{Meta, Scene},
+    media::{self, AudioEvent, Format},
     tree::Node,
 };
 
@@ -56,24 +58,114 @@ impl Quality {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
-    Mp4,
+    /// Opaque BGRA frames, unencoded.
     Raw,
+    Encoded(Format),
 }
 
 impl OutputFormat {
     pub fn parse(s: &str) -> Result<Self> {
         match s {
-            "mp4" => Ok(Self::Mp4),
             "raw" => Ok(Self::Raw),
-            _ => bail!("invalid format '{s}': expected mp4 or raw"),
+            _ => Format::parse(s)
+                .map(Self::Encoded)
+                .map_err(|e| anyhow!("{e}, or raw")),
         }
     }
+
+    pub fn default_output(self) -> &'static str {
+        match self {
+            Self::Raw => "out.bgra",
+            Self::Encoded(Format::Mp4) => "out.mp4",
+            Self::Encoded(Format::MovProres4444) => "out.mov",
+            Self::Encoded(Format::WebmVp9Alpha) => "out.webm",
+            Self::Encoded(Format::PngSeq) => "out-%05d.png",
+            Self::Encoded(Format::Gif) => "out.gif",
+        }
+    }
+
+    /// Formats with an alpha channel render on a transparent background.
+    pub fn transparent(self) -> bool {
+        match self {
+            Self::Raw | Self::Encoded(Format::Mp4) => false,
+            Self::Encoded(
+                Format::MovProres4444 | Format::WebmVp9Alpha | Format::PngSeq | Format::Gif,
+            ) => true,
+        }
+    }
+
+    fn has_audio(self) -> bool {
+        matches!(
+            self,
+            Self::Encoded(Format::Mp4 | Format::MovProres4444 | Format::WebmVp9Alpha)
+        )
+    }
+
+    /// Fails unless `out` suits the format, before anything renders: alpha formats need their
+    /// own container (an `.mp4` would silently drop the alpha), and a PNG sequence needs a frame
+    /// number pattern like `%05d`.
+    pub fn check_output(self, out: &str) -> Result<()> {
+        let expected = match self {
+            Self::Raw | Self::Encoded(Format::Mp4) => return Ok(()),
+            Self::Encoded(Format::MovProres4444) => "mov",
+            Self::Encoded(Format::WebmVp9Alpha) => "webm",
+            Self::Encoded(Format::Gif) => "gif",
+            Self::Encoded(Format::PngSeq) => {
+                if png_seq_path(out, 0).is_none() {
+                    bail!(
+                        "png-seq writes one file per frame, so -o needs a frame number pattern \
+                         like out-%05d.png, not '{out}'"
+                    );
+                }
+                "png"
+            }
+        };
+        let ext = Path::new(out).extension().and_then(|e| e.to_str());
+        if !ext.is_some_and(|e| e.eq_ignore_ascii_case(expected)) {
+            bail!("this format writes .{expected} files; -o '{out}' doesn't end in .{expected}");
+        }
+        Ok(())
+    }
+
+    /// Why `out` can't carry the scene's audio, for a format that has audio.
+    fn audio_problem(self, out: &str) -> Option<String> {
+        if !self.has_audio() {
+            return None;
+        }
+        if temp_output_path(Path::new(out)).is_none() {
+            return Some(format!(
+                "audio can't be added when writing to {out}; write to a file"
+            ));
+        }
+        media::audio_codec(Path::new(out))
+            .is_none()
+            .then(|| format!("{out} can't hold audio: write to .mp4, .mov or .webm"))
+    }
+}
+
+/// A PNG sequence pattern's path for frame `n`: its one `%d` or `%0Nd` replaced. `None` if the
+/// pattern doesn't have exactly one.
+fn png_seq_path(pattern: &str, n: u32) -> Option<String> {
+    let (head, rest) = pattern.split_once('%')?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let tail = rest[digits..].strip_prefix('d')?;
+    if tail.contains('%') {
+        return None;
+    }
+    let width: usize = match &rest[..digits] {
+        "" => 0,
+        w if w.starts_with('0') => w.parse().ok()?,
+        _ => return None,
+    };
+    Some(format!("{head}{n:0width$}{tail}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PixelPipe {
     Yuv420p,
     Bgra,
+    /// BGRA with straight alpha, from a transparent render's premultiplied pixels.
+    StraightBgra,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,8 +177,9 @@ pub struct RenderConfig {
 impl RenderConfig {
     fn pixel_pipe(self) -> PixelPipe {
         match (self.format, self.quality) {
+            _ if self.format.transparent() => PixelPipe::StraightBgra,
             (OutputFormat::Raw, _) | (_, Quality::Lossless) => PixelPipe::Bgra,
-            (OutputFormat::Mp4, _) => PixelPipe::Yuv420p,
+            (OutputFormat::Encoded(_), _) => PixelPipe::Yuv420p,
         }
     }
 }
@@ -130,6 +223,8 @@ pub struct Renderer {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     root: Entity<Root>,
+    meta: Meta,
+    transparent: bool,
     pub timings: Timings,
 }
 
@@ -162,21 +257,29 @@ impl Timings {
 }
 
 impl Renderer {
-    /// A renderer for `meta`-sized frames of the scene in the `project` folder.
-    pub fn new(meta: Meta, project: &Path) -> Result<Self> {
+    /// A renderer for `meta`-sized frames of the scene in the `project` folder. A `transparent`
+    /// one starts frames from transparent instead of black, and reads them back premultiplied.
+    pub fn new(meta: Meta, project: &Path, transparent: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
-        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
-            Ok(Some(Box::new(WgpuHeadlessRenderer::new()?)))
+        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
+            let renderer = WgpuHeadlessRenderer::new()?;
+            Ok(Some(Box::new(if transparent {
+                renderer.with_transparent_background()
+            } else {
+                renderer
+            })))
         });
         let fonts = assets::fonts(project)?;
+        let faces = assets::faces(&fonts);
         // The app's text system is the one windows use; register before the first draw.
         let families = cx.update(|cx| -> Result<_> {
             cx.text_system().add_fonts(fonts)?;
             Ok(cx.text_system().all_font_names())
         })?;
-        cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families)));
-        let window_size = size(px(meta.width as f32), px(meta.height as f32));
+        let canvas = size(meta.width as f32, meta.height as f32);
+        cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families, faces, canvas)));
+        let window_size = canvas.map(px);
         let window = cx.open_window(window_size, |_, cx| cx.new(|_| Root { tree: None }))?;
         let root = window.entity(&cx).context("window has no root view")?;
         let window = window.into();
@@ -186,35 +289,37 @@ impl Renderer {
             cx,
             window,
             root,
+            meta,
+            transparent,
             timings: Timings::default(),
         })
     }
 
-    /// Draws `tree` and reads the frame back. Images and SVGs load synchronously while
-    /// drawing, so the first draw is complete: there's no pending work to settle.
+    /// Draws `tree` and reads the frame back, with straight alpha. Images, SVGs and video frames
+    /// load synchronously while drawing, so the first draw is complete: there's no pending work
+    /// to settle.
     pub fn render_frame(&mut self, tree: Node) -> Result<BgraImage> {
-        let start = Instant::now();
-        self.draw_tree(tree)?;
-        let after_draw = Instant::now();
-
-        let image = self.cx.capture_screenshot(self.window)?;
-        let done = Instant::now();
-
-        let timings = &mut self.timings;
-        timings.frames += 1;
-        timings.layout_paint += after_draw - start;
-        timings.gpu_readback += done - after_draw;
-        Ok(image)
+        let pipe = match self.transparent {
+            true => PixelPipe::StraightBgra,
+            false => PixelPipe::Bgra,
+        };
+        let mut pixels = Vec::new();
+        self.render_frame_into(tree, pipe, &mut pixels)?;
+        BgraImage::from_bgra(self.meta.width, self.meta.height, pixels)
     }
 
     fn draw_tree(&mut self, tree: Node) -> Result<()> {
         let root = self.root.clone();
-        self.cx.update_window(self.window, |_, window, cx| {
+        let failure = self.cx.update_window(self.window, |_, window, cx| {
             root.update(cx, |root, _| root.tree = Some(tree));
             window.refresh();
             window.draw(cx).clear(cx);
+            cx.global_mut::<Assets>().take_failure()
         })?;
-        Ok(())
+        match failure {
+            Some(failure) => bail!("{failure}"),
+            None => Ok(()),
+        }
     }
 
     fn render_frame_into(&mut self, tree: Node, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
@@ -233,6 +338,10 @@ impl Renderer {
                     PixelPipe::Bgra => {
                         copy_bgra_unpadded(mapped, width, height, stride, is_rgba, dst);
                     }
+                    PixelPipe::StraightBgra => {
+                        copy_bgra_unpadded(mapped, width, height, stride, is_rgba, dst);
+                        unpremultiply(dst);
+                    }
                 }
                 convert_dur = c_start.elapsed();
                 Ok(())
@@ -250,7 +359,26 @@ impl Renderer {
 
 enum WriterMsg {
     Frame(Vec<u8>),
-    Finish,
+    Finish(Option<Soundtrack>),
+}
+
+/// The rendered range's audio, mixed and muxed in once the video is encoded.
+struct Soundtrack {
+    events: Vec<AudioEvent>,
+    fps: f64,
+    /// Seconds.
+    duration: f64,
+}
+
+impl Soundtrack {
+    /// Mixes the audio and muxes it with `video` into `out`, via a temp WAV next to `video`.
+    fn mux(&self, video: &Path, out: &Path) -> Result<()> {
+        let wav = video.with_extension("wav");
+        let result = media::mix(&self.events, self.fps, self.duration, &wav)
+            .and_then(|()| media::mux(video, &wav, out));
+        let _ = fs::remove_file(&wav);
+        result
+    }
 }
 
 enum SinkOutput {
@@ -269,6 +397,8 @@ struct FrameSink {
     output: SinkOutput,
     temp_path: Option<PathBuf>,
     final_path: PathBuf,
+    /// A PNG sequence's frames so far, deleted if the render fails.
+    png_frames: Option<Range<u32>>,
 }
 
 fn temp_output_path(out: &Path) -> Option<PathBuf> {
@@ -299,9 +429,14 @@ fn temp_output_path(out: &Path) -> Option<PathBuf> {
 }
 
 impl FrameSink {
-    fn open(meta: Meta, config: RenderConfig, out: &str) -> Result<Self> {
+    /// A sink for frames `start..`.
+    fn open(meta: Meta, config: RenderConfig, out: &str, start: u32) -> Result<Self> {
         let final_path = PathBuf::from(out);
-        let temp_path = temp_output_path(&final_path);
+        // A PNG sequence's path is a pattern; its files appear one by one.
+        let temp_path = match config.format {
+            OutputFormat::Encoded(Format::PngSeq) => None,
+            _ => temp_output_path(&final_path),
+        };
         let target_path = temp_path.as_deref().unwrap_or(final_path.as_path());
         let pipe = config.pixel_pipe();
 
@@ -315,10 +450,10 @@ impl FrameSink {
                     SinkOutput::RawFile(Some(BufWriter::with_capacity(1024 * 1024, file)))
                 }
             }
-            OutputFormat::Mp4 => {
+            OutputFormat::Encoded(Format::Mp4) => {
                 let in_pix_fmt = match pipe {
                     PixelPipe::Yuv420p => "yuv420p",
-                    PixelPipe::Bgra => "bgra",
+                    PixelPipe::Bgra | PixelPipe::StraightBgra => "bgra",
                 };
                 let is_yuv = !matches!(config.quality, Quality::Lossless);
                 let bt709_tags = [
@@ -374,12 +509,16 @@ impl FrameSink {
                 cmd.args(["-threads", &x264_threads().to_string()]);
                 cmd.arg(target_path).stdin(Stdio::piped());
 
-                let mut child = cmd.spawn().context("spawning ffmpeg")?;
-                let stdin = child.stdin.take().context("ffmpeg stdin")?;
-                SinkOutput::Ffmpeg {
-                    child,
-                    stdin: Some(stdin),
+                spawn_ffmpeg(&mut cmd)?
+            }
+            OutputFormat::Encoded(format) => {
+                let mut cmd = Command::new("ffmpeg");
+                cmd.args(format.encoder_args(meta.width, meta.height, meta.fps, true));
+                if format == Format::PngSeq {
+                    // Files are numbered by frame, so a range continues a full render's.
+                    cmd.args(["-start_number", &start.to_string()]);
                 }
+                spawn_ffmpeg(cmd.arg(target_path))?
             }
         };
 
@@ -387,10 +526,15 @@ impl FrameSink {
             output,
             temp_path,
             final_path,
+            png_frames: (config.format == OutputFormat::Encoded(Format::PngSeq))
+                .then_some(start..start),
         })
     }
 
     fn write_frame(&mut self, bytes: &[u8]) -> Result<()> {
+        if let Some(frames) = &mut self.png_frames {
+            frames.end += 1;
+        }
         match &mut self.output {
             SinkOutput::Ffmpeg { stdin, .. } => stdin
                 .as_mut()
@@ -407,7 +551,8 @@ impl FrameSink {
         }
     }
 
-    fn finish(mut self) -> Result<()> {
+    /// Closes the output and moves it into place, adding `soundtrack` if there is one.
+    fn finish(mut self, soundtrack: Option<Soundtrack>) -> Result<()> {
         let close_result = match std::mem::replace(&mut self.output, SinkOutput::Closed) {
             SinkOutput::Ffmpeg { mut child, stdin } => {
                 drop(stdin);
@@ -431,23 +576,27 @@ impl FrameSink {
         };
 
         if let Err(err) = close_result {
-            self.remove_temp();
+            self.remove_partial();
             return Err(err);
         }
 
-        if let Some(temp) = self.temp_path.take() {
-            if let Err(err) = fs::rename(&temp, &self.final_path).with_context(|| {
+        // No temp: stdout, a device or a PNG sequence, none of which get audio.
+        let Some(temp) = self.temp_path.take() else {
+            return Ok(());
+        };
+        let result = match soundtrack {
+            Some(soundtrack) => soundtrack.mux(&temp, &self.final_path),
+            None => fs::rename(&temp, &self.final_path).with_context(|| {
                 format!(
                     "renaming {} to {}",
                     temp.display(),
                     self.final_path.display()
                 )
-            }) {
-                let _ = fs::remove_file(&temp);
-                return Err(err);
-            }
-        }
-        Ok(())
+            }),
+        };
+        // Gone after a rename; the video stream after a mux.
+        let _ = fs::remove_file(&temp);
+        result
     }
 
     fn abort(&mut self) {
@@ -461,12 +610,19 @@ impl FrameSink {
             SinkOutput::RawStdout(w) => drop(w),
             SinkOutput::Closed => {}
         }
-        self.remove_temp();
+        self.remove_partial();
     }
 
-    fn remove_temp(&mut self) {
+    /// Deletes the temp output, or a PNG sequence's frames so far.
+    fn remove_partial(&mut self) {
         if let Some(temp) = self.temp_path.take() {
             let _ = fs::remove_file(&temp);
+        }
+        let pattern = self.final_path.to_string_lossy();
+        for n in self.png_frames.take().into_iter().flatten() {
+            if let Some(path) = png_seq_path(&pattern, n) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -474,16 +630,29 @@ impl FrameSink {
 impl Drop for FrameSink {
     fn drop(&mut self) {
         if !matches!(self.output, SinkOutput::Closed) || self.temp_path.is_some() {
+            // Not finished: a failure.
             self.abort();
         }
     }
+}
+
+fn spawn_ffmpeg(cmd: &mut Command) -> Result<SinkOutput> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("spawning ffmpeg")?;
+    let stdin = child.stdin.take().context("ffmpeg stdin")?;
+    Ok(SinkOutput::Ffmpeg {
+        child,
+        stdin: Some(stdin),
+    })
 }
 
 fn frame_byte_len(meta: Meta, pipe: PixelPipe) -> usize {
     let w = meta.width as usize;
     let h = meta.height as usize;
     match pipe {
-        PixelPipe::Bgra => w * h * 4,
+        PixelPipe::Bgra | PixelPipe::StraightBgra => w * h * 4,
         PixelPipe::Yuv420p => w * h + 2 * w.div_ceil(2) * h.div_ceil(2),
     }
 }
@@ -518,6 +687,8 @@ pub fn render_video(
     let scene = Scene::load(scene_path)?;
     let meta = scene.meta;
     let frames = validate_range(range, meta.total_frames())?;
+    config.format.check_output(out)?;
+    let audio_problem = config.format.audio_problem(out);
     let pipe = config.pixel_pipe();
     let buf_len = frame_byte_len(meta, pipe);
 
@@ -527,12 +698,11 @@ pub fn render_video(
     }
     let (done_tx, done_rx) = mpsc::channel::<WriterMsg>();
 
-    let mut sink = FrameSink::open(meta, config, out)?;
+    let mut sink = FrameSink::open(meta, config, out, frames.start)?;
     let writer_handle = thread::Builder::new()
         .name("gve-writer".into())
         .spawn(move || -> Result<Duration> {
             let mut pipe_write = Duration::ZERO;
-            let mut finished_cleanly = false;
             while let Ok(msg) = done_rx.recv() {
                 match msg {
                     WriterMsg::Frame(buf) => {
@@ -544,37 +714,56 @@ pub fn render_video(
                         pipe_write += t0.elapsed();
                         let _ = free_tx.send(buf);
                     }
-                    WriterMsg::Finish => {
-                        finished_cleanly = true;
-                        break;
+                    WriterMsg::Finish(soundtrack) => {
+                        sink.finish(soundtrack)?;
+                        return Ok(pipe_write);
                     }
                 }
             }
-            if !finished_cleanly {
-                sink.abort();
-                return Ok(pipe_write);
-            }
-            sink.finish()?;
+            sink.abort();
             Ok(pipe_write)
         })
         .context("spawning writer thread")?;
 
-    let mut renderer = Renderer::new(meta, project_dir(scene_path))?;
+    let project = project_dir(scene_path);
+    let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
     let render_result: Result<()> = (|| {
-        for index in frames {
+        let mut events = Vec::new();
+        for index in frames.clone() {
             let Ok(mut buf) = free_rx.recv() else {
                 // Writer exited early (likely a pipe error); break so we surface its error.
                 break;
             };
             let start = Instant::now();
             let tree = scene.frame(f64::from(index) / meta.fps)?;
+            media::collect_audio(&tree, index - frames.start, project, &mut events)?;
             renderer.timings.js += start.elapsed();
             renderer.render_frame_into(tree, pipe, &mut buf)?;
+            // Fail as soon as the scene turns out to have audio the output can't hold.
+            if let (Some(problem), Some(first)) = (&audio_problem, events.first()) {
+                bail!(
+                    "{problem} (the scene's audio starts at frame {}: {})",
+                    frames.start + first.frame,
+                    first.src.display()
+                );
+            }
             if done_tx.send(WriterMsg::Frame(buf)).is_err() {
                 break;
             }
         }
-        let _ = done_tx.send(WriterMsg::Finish);
+        let soundtrack = if events.is_empty() {
+            None
+        } else if !config.format.has_audio() {
+            eprintln!("warning: this format has no audio; the scene's audio is left out");
+            None
+        } else {
+            Some(Soundtrack {
+                events,
+                fps: meta.fps,
+                duration: f64::from(frames.end - frames.start) / meta.fps,
+            })
+        };
+        let _ = done_tx.send(WriterMsg::Finish(soundtrack));
         Ok(())
     })();
 
@@ -611,6 +800,18 @@ fn copy_bgra_unpadded(
     if is_rgba {
         for px in dst.chunks_exact_mut(4) {
             px.swap(0, 2);
+        }
+    }
+}
+
+/// Premultiplied BGRA to straight alpha, in place, rounding to the nearest value.
+fn unpremultiply(bgra: &mut [u8]) {
+    for pixel in bgra.chunks_exact_mut(4) {
+        let a = u32::from(pixel[3]);
+        if a != 0 && a != 255 {
+            for c in &mut pixel[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
         }
     }
 }
@@ -1108,6 +1309,19 @@ mod tests {
         assert!(validate_range(Some((25, 10)), 300).is_err());
         assert!(validate_range(Some((0, 301)), 300).is_err());
         assert!(validate_range(None, 0).is_err());
+    }
+
+    #[test]
+    fn png_seq_path_fills_exactly_one_frame_number() {
+        for (pattern, expected) in [
+            ("f-%05d.png", Some("f-00042.png")),
+            ("dir/%d.png", Some("dir/42.png")),
+            ("%3d.png", None),
+            ("single.png", None),
+            ("%d-%d.png", None),
+        ] {
+            assert_eq!(png_seq_path(pattern, 42).as_deref(), expected, "{pattern}");
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use super::{ffprobe, project_path};
 use crate::tree::{Element, Kind, Node};
 
-pub const SAMPLE_RATE: u32 = 48_000;
+const SAMPLE_RATE: u32 = 48_000;
 const SR: f64 = SAMPLE_RATE as f64;
 /// Fade length where a track starts and after it stops: 5 ms.
 const FADE: usize = 240;

@@ -1,7 +1,6 @@
 mod assets;
 mod bridge;
 mod js;
-#[allow(dead_code, unused_imports)] // Until render.rs and the bridge use it.
 mod media;
 mod render;
 mod tree;
@@ -17,8 +16,14 @@ use crate::{
 };
 
 const USAGE: &str = "usage:
-  gve render <scene.js> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless] [--format mp4|raw]
-  gve frame <scene.js> --t SECONDS [-o out.png]";
+  gve render <scene.js> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless]
+             [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
+  gve frame <scene.js> --t SECONDS [-o out.png] [--transparent]
+
+  mp4's --quality sets its x264 settings. mov-prores4444, webm-vp9-alpha, png-seq and gif have
+  alpha: what the scene doesn't paint is transparent. Each writes its own extension (.mov, .webm,
+  .gif); png-seq's -o is a pattern (out-%05d.png) numbered by frame.
+  frame --transparent does the same for the PNG.";
 
 /// GPUI font-rendering env vars that alter glyph rasterization pixels.
 const FONT_RENDERING_ENV_VARS: &[&str] = &[
@@ -52,16 +57,12 @@ fn main() -> Result<()> {
             let format = flag("--format")
                 .map(|s| OutputFormat::parse(s))
                 .transpose()?
-                .unwrap_or(OutputFormat::Mp4);
+                .unwrap_or(OutputFormat::Encoded(media::Format::Mp4));
             let quality = flag("--quality")
                 .map(|s| Quality::parse(s))
                 .transpose()?
                 .unwrap_or(Quality::Standard);
-            let default_out = match format {
-                OutputFormat::Mp4 => "out.mp4",
-                OutputFormat::Raw => "out.bgra",
-            };
-            let out = flag("-o").map_or(default_out, |s| s.as_str());
+            let out = flag("-o").map_or(format.default_output(), |s| s.as_str());
             let range = flag("--range").map(|s| parse_range(s)).transpose()?;
 
             let config = RenderConfig { quality, format };
@@ -70,7 +71,8 @@ fn main() -> Result<()> {
         "frame" => {
             let t: f64 = flag("--t").context("frame needs --t SECONDS")?.parse()?;
             let out = flag("-o").map_or("frame.png", |s| s.as_str());
-            frame(scene, t, out)
+            let transparent = flags.iter().any(|a| a == "--transparent");
+            frame(scene, t, out, transparent)
         }
         _ => bail!("{USAGE}"),
     }
@@ -93,9 +95,9 @@ fn render_cmd(
     Ok(())
 }
 
-fn frame(scene_path: &str, t: f64, out: &str) -> Result<()> {
+fn frame(scene_path: &str, t: f64, out: &str, transparent: bool) -> Result<()> {
     let scene = Scene::load(scene_path)?;
-    let mut renderer = Renderer::new(scene.meta, render::project_dir(scene_path))?;
+    let mut renderer = Renderer::new(scene.meta, render::project_dir(scene_path), transparent)?;
     let image = renderer.render_frame(scene.frame(t)?)?;
     let size = image.size();
     let rgba =

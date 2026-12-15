@@ -7,17 +7,21 @@
 //! - In a block, consecutive text and inline spans form one rich text block. In a flex or grid
 //!   container every child is its own item (CSS blockifies them), so a span there is a box, as
 //!   is a span with a block-level display or absolute position.
-//! - `img`, `svg` and `video` are blocks (Tailwind preflight); `img` also gets `max-w-full`.
+//! - `img`, `svg` and `video` are blocks (Tailwind preflight); `img` and `video` also get
+//!   `max-w-full`. A video's frame is decoded while painting, at one size per clip (its own,
+//!   scaled down to fit the canvas); the GPU scales it to the element.
+//! - `translate`, `rotate`, `scale` and `transform-origin` become GPUI style properties, so
+//!   GPUI transforms the element and its children when painting; layout ignores them, as in CSS.
 
 use std::{fmt, ops::Range};
 
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, Bounds, Corners, DefiniteLength,
-    DevicePixels, Display, Div, Edges, ElementId, FlexDirection, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Length, ParentElement as _, Pixels, Position,
-    Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _, StyledText,
-    SvgRenderer, TextStyleRefinement, Window, black, div, fill, linear_color_stop, linear_gradient,
-    point, px, relative, size,
+    DevicePixels, Display, Div, Edges, ElementId, FlexDirection, FontStyle, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length, ParentElement as _,
+    Pixels, Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement,
+    Styled as _, StyledText, SvgRenderer, TextStyleRefinement, Window, black, div, fill,
+    linear_color_stop, linear_gradient, point, px, relative, size,
 };
 
 use crate::{
@@ -44,7 +48,10 @@ struct Inherited {
     /// The text color: inline SVG's `currentColor`.
     color: Hsla,
     text_transform: TextTransform,
-    letter_spacing: Option<LetterSpacing>,
+    /// The font size, which `em` letter-spacing resolves against where it's declared (CSS).
+    font_size: Pixels,
+    font_weight: FontWeight,
+    font_style: FontStyle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,10 +106,9 @@ fn is_inline(node: &Node) -> bool {
     }
 }
 
-/// An element's box before its transform wraps it; block siblings still adjust its margins.
+/// An element's box; block siblings still adjust its margins.
 struct Boxed {
     div: Div,
-    transform: Transform,
     /// Inline-level: sits in a line, so its margins don't collapse.
     inline: bool,
 }
@@ -121,7 +127,9 @@ impl<'a> Bridge<'a> {
             family: assets::SANS.into(),
             color: black(),
             text_transform: TextTransform::None,
-            letter_spacing: None,
+            font_size: REM,
+            font_weight: FontWeight::NORMAL,
+            font_style: FontStyle::Normal,
         };
         self.children(std::slice::from_ref(node), Flow::Block, &inherited, None)
     }
@@ -135,28 +143,53 @@ impl<'a> Bridge<'a> {
             });
     }
 
-    /// Parses an element's styles, reporting its diagnostics and what can't be rendered yet.
+    /// Parses an element's styles, reporting its diagnostics.
     fn parse(&mut self, element: &Element, trail: &Trail) -> Parsed {
         let mut parsed = style::parse(&element.class, &element.style);
         for d in std::mem::take(&mut parsed.diagnostics) {
             self.warn(trail, &d.input, &d.message);
         }
-        let t = parsed.transform;
-        if t.rotate != 0. || t.scale_x != 1. || t.scale_y != 1. {
-            self.warn(
-                trail,
-                "rotate/scale",
-                "not rendered yet (the GPUI transform patch is pending); translate works",
-            );
-        }
-        if parsed.letter_spacing.is_some() {
-            self.warn(
-                trail,
-                "letter-spacing",
-                "not rendered yet (the GPUI letter-spacing patch is pending)",
-            );
-        }
         parsed
+    }
+
+    /// Warns once per face when `family` has no face at this weight and style, naming the one
+    /// text is drawn with instead.
+    fn check_face(&mut self, trail: &Trail, family: &str, weight: FontWeight, style: FontStyle) {
+        let (weight, italic) = (weight.0.round() as u16, style != FontStyle::Normal);
+        let Some((used, used_italic)) = self.assets.substitute_face(family, weight, italic) else {
+            return;
+        };
+        let face = |weight, italic| format!("{weight}{}", if italic { " italic" } else { "" });
+        self.assets
+            .report(format!("{family}\0{weight}\0{italic}"), || {
+                format!(
+                    "warning: {trail}: {family} has no {} face (bundled or in fonts/); \
+                 its text uses {}",
+                    face(weight, italic),
+                    face(used, used_italic)
+                )
+            });
+    }
+
+    /// A `<video>` or `<audio>`'s media key must be its own, and an audible one's file must be
+    /// there: the frame fails otherwise, rather than the mix after every frame is rendered.
+    fn check_media(&mut self, trail: &Trail, tag: &str, src: &str, key: &str, audible: bool) {
+        if !self.assets.claim_media_key(key) {
+            self.assets.fail(format!(
+                "{trail}: two <video>/<audio> elements have the media key '{key}'; give each \
+                 <video>/<audio> a distinct key prop"
+            ));
+        }
+        if !audible {
+            return;
+        }
+        let problem = match self.assets.probe(src) {
+            Err(message) => message,
+            Ok(info) if tag == "audio" && info.audio.is_none() => "it has no audio stream".into(),
+            Ok(_) => return,
+        };
+        self.assets
+            .fail(format!("{trail}: <{tag} src=\"{src}\">: {problem}"));
     }
 
     /// Maps a CSS family to a registered one; unknown families warn and use the bundled sans.
@@ -195,7 +228,7 @@ impl<'a> Bridge<'a> {
                 let mut text = TextBlock::default();
                 let base = TextStyleRefinement::default();
                 self.inline(&nodes[i..end], &base, inherited, &mut text, &trail);
-                if let Some(text) = text.finish(inherited) {
+                if let Some(text) = text.finish() {
                     items.push(Item::Done(text));
                     previous_box = None;
                 }
@@ -206,7 +239,7 @@ impl<'a> Bridge<'a> {
                 Node::Text(s) => {
                     let mut text = TextBlock::default();
                     text.push(s, inherited.text_transform);
-                    items.extend(text.finish(inherited).map(Item::Done));
+                    items.extend(text.finish().map(Item::Done));
                 }
                 Node::Element(e) => {
                     let trail = Trail {
@@ -237,9 +270,7 @@ impl<'a> Bridge<'a> {
             .into_iter()
             .map(|item| match item {
                 Item::Done(element) => element,
-                Item::Box(Boxed { div, transform, .. }) => {
-                    transformed(div.into_any_element(), transform)
-                }
+                Item::Box(boxed) => boxed.div.into_any_element(),
             })
             .collect()
     }
@@ -309,22 +340,32 @@ impl<'a> Bridge<'a> {
                         background: None,
                         ..refinement
                     };
-                    if box_style != StyleRefinement::default() || transform != Transform::default()
+                    if box_style != StyleRefinement::default()
+                        || transform != Transform::default()
+                        || letter_spacing.is_some()
                     {
                         self.warn(
                             &trail,
                             &e.class,
-                            "a span inside a span only takes text styles (color, weight, italic, \
-                             decoration, background, font family); make it a direct child of a \
-                             flex container to style it as a box",
+                            "a span in a line of text only takes text styles (color, weight, \
+                             italic, decoration, background, font family); make it a direct \
+                             child of a flex container to style it as a box or space its letters",
                         );
                     }
                     let inherited = Inherited {
                         text_transform: text_transform.unwrap_or(inherited.text_transform),
-                        letter_spacing: letter_spacing.or(inherited.letter_spacing),
                         ..inherited.clone()
                     };
+                    let face_changed = span.font_family.is_some()
+                        || span.font_weight.is_some()
+                        || span.font_style.is_some();
                     let run = run.clone().refined(span);
+                    if face_changed {
+                        let family = run.font_family.clone().unwrap_or(inherited.family.clone());
+                        let weight = run.font_weight.unwrap_or(inherited.font_weight);
+                        let style = run.font_style.unwrap_or(inherited.font_style);
+                        self.check_face(&trail, &family, weight, style);
+                    }
                     self.inline(&e.children, &run, &inherited, text, &trail);
                 }
             }
@@ -338,8 +379,17 @@ impl<'a> Bridge<'a> {
         inherited: &Inherited,
         parent_flow: Flow,
     ) -> Option<Boxed> {
-        if matches!(element.kind, Kind::Audio { .. }) {
-            return None;
+        match &element.kind {
+            Kind::Audio { src, key, .. } => {
+                self.check_media(trail, "audio", src, key, true);
+                return None;
+            }
+            Kind::Video {
+                src, key, muted, ..
+            } => {
+                self.check_media(trail, "video", src, key, !muted);
+            }
+            _ => {}
         }
         let Parsed {
             refinement,
@@ -362,10 +412,11 @@ impl<'a> Bridge<'a> {
                 left: Some(px(0.).into()),
             };
         }
-        if let Kind::Img { .. } = element.kind {
+        if let Kind::Img { .. } | Kind::Video { .. } = element.kind {
             style.max_size.width = Some(relative(1.).into());
         }
         style.refine(&refinement);
+        transform_style(&mut style, transform);
 
         let flow = match style.display {
             Some(Display::None) => return None,
@@ -389,9 +440,26 @@ impl<'a> Bridge<'a> {
             inherited.family = self.family(&family, trail);
             style.text.font_family = Some(inherited.family.clone());
         }
+        let text = &style.text;
+        if text.font_family.is_some() || text.font_weight.is_some() || text.font_style.is_some() {
+            inherited.font_weight = text.font_weight.unwrap_or(inherited.font_weight);
+            inherited.font_style = text.font_style.unwrap_or(inherited.font_style);
+            let family = inherited.family.clone();
+            self.check_face(trail, &family, inherited.font_weight, inherited.font_style);
+        }
         inherited.color = style.text.color.unwrap_or(inherited.color);
         inherited.text_transform = text_transform.unwrap_or(inherited.text_transform);
-        inherited.letter_spacing = letter_spacing.or(inherited.letter_spacing);
+        if let Some(size) = style.text.font_size {
+            inherited.font_size = size.to_pixels(REM);
+        }
+        // GPUI's text cascade inherits it; `em` is resolved here, where it's declared.
+        if let Some(spacing) = letter_spacing {
+            let spacing = match spacing {
+                LetterSpacing::Px(v) => px(v),
+                LetterSpacing::Em(em) => inherited.font_size * em,
+            };
+            style.text.letter_spacing = Some(spacing.into());
+        }
 
         let mut children = Vec::new();
         if let Some(gradient) = gradient {
@@ -439,15 +507,23 @@ impl<'a> Bridge<'a> {
                     Err(message) => self.warn(trail, "markup", &message),
                 }
             }
-            // Media decoding is M3; until then a video is an empty box of its laid-out size.
-            Kind::Video { .. } | Kind::Audio { .. } => {}
+            Kind::Video { src, time, key, .. } => match self.assets.video(src, *time, key) {
+                Ok(media) => children.push(replaced(
+                    &mut style,
+                    media,
+                    // Browsers letterbox video by default.
+                    object_fit.unwrap_or(ObjectFit::Contain),
+                    parent_flow,
+                )),
+                Err(message) => self.warn(trail, &format!("src '{src}'"), &message),
+            },
+            Kind::Audio { .. } => {}
         }
 
         let mut div = div();
         *div.style() = style;
         Some(Boxed {
             div: div.children(children),
-            transform,
             inline,
         })
     }
@@ -644,6 +720,10 @@ impl gpui::Element for MediaContent {
         let target = object_fit(self.fit, bounds, self.media.size());
         let image = match &self.media {
             Media::Raster(image) => image.clone(),
+            Media::Video(clip) => match cx.global_mut::<Assets>().video_frame(clip) {
+                Some(image) => image,
+                None => return,
+            },
             Media::Vector(vector) => {
                 let scale = window.scale_factor();
                 let device = target
@@ -831,7 +911,7 @@ impl TextBlock {
         }
     }
 
-    fn finish(mut self, inherited: &Inherited) -> Option<AnyElement> {
+    fn finish(mut self) -> Option<AnyElement> {
         if self.text.ends_with(' ') {
             self.text.pop();
         }
@@ -847,7 +927,6 @@ impl TextBlock {
             RichText {
                 text: self.text.into(),
                 runs: self.runs,
-                letter_spacing: inherited.letter_spacing,
                 styled: None,
             }
             .into_any_element(),
@@ -859,7 +938,6 @@ impl TextBlock {
 struct RichText {
     text: SharedString,
     runs: Vec<(Range<usize>, TextStyleRefinement)>,
-    letter_spacing: Option<LetterSpacing>,
     styled: Option<StyledText>,
 }
 
@@ -883,9 +961,6 @@ impl gpui::Element for RichText {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let base = window.text_style();
-        // GPUI PATCH (letter-spacing): apply `self.letter_spacing` (px, or em of the font size)
-        // to `base` here once vendored GPUI's TextStyle has letter-spacing.
-        let _ = self.letter_spacing;
         let mut styled = StyledText::new(self.text.clone());
         if !self.runs.is_empty() {
             let mut runs = Vec::with_capacity(self.runs.len() * 2 + 1);
@@ -937,79 +1012,23 @@ impl gpui::Element for RichText {
     }
 }
 
-/// GPUI PATCH (transforms): apply rotate and scale about the origin here, once vendored GPUI
-/// can transform an element subtree. Until then only translation is applied.
-fn transformed(element: AnyElement, transform: Transform) -> AnyElement {
-    if transform.translate_x == Offset::Px(0.) && transform.translate_y == Offset::Px(0.) {
-        return element;
+/// Sets CSS `translate`, `rotate`, `scale` and `transform-origin` (applied in that order, about
+/// the origin) as GPUI style properties. An identity transform leaves the style untouched.
+fn transform_style(style: &mut StyleRefinement, transform: Transform) {
+    if transform == Transform::default() {
+        return;
     }
-    Translate {
-        child: element,
-        x: transform.translate_x,
-        y: transform.translate_y,
-    }
-    .into_any_element()
-}
-
-/// Paints its child shifted, like CSS `translate`: layout is unaffected.
-struct Translate {
-    child: AnyElement,
-    x: Offset,
-    y: Offset,
-}
-
-impl gpui::Element for Translate {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let offset = |o: Offset, extent: Pixels| match o {
-            Offset::Px(v) => px(v),
-            Offset::Fraction(f) => extent * f,
-        };
-        let offset = point(
-            offset(self.x, bounds.size.width),
-            offset(self.y, bounds.size.height),
-        );
-        window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
-    }
+    let length = |offset: Offset| -> DefiniteLength {
+        match offset {
+            Offset::Px(v) => px(v).into(),
+            Offset::Fraction(f) => relative(f),
+        }
+    };
+    style.translate.x = Some(length(transform.translate_x));
+    style.translate.y = Some(length(transform.translate_y));
+    style.rotate = Some(Radians(transform.rotate.to_radians()));
+    style.scale.width = Some(transform.scale_x);
+    style.scale.height = Some(transform.scale_y);
+    style.transform_origin.x = Some(relative(transform.origin_x));
+    style.transform_origin.y = Some(relative(transform.origin_y));
 }

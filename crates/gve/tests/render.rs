@@ -1,0 +1,271 @@
+//! End to end through the `gve` binary: video clips with their audio, and transparent output.
+//! Fixtures are generated with ffmpeg into a temp dir per test.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("gve-render-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs a command and returns its stdout, failing the test on a non-zero exit.
+fn run(program: &str, args: &[&str]) -> Vec<u8> {
+    let output = Command::new(program).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{program} {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn gve(args: &[&str]) {
+    run(env!("CARGO_BIN_EXE_gve"), args);
+}
+
+#[test]
+fn rendered_clip_audio_stays_in_sync_with_its_frames() {
+    // Given a clip whose frame 15 (0.5 s) is white, with a click at 0.5 s in its own audio,
+    // trimmed by 0.2 s: its flash and click both land at 0.3 s, frame 9.
+    let dir = TempDir::new("sync");
+    let path = |name: &str| dir.0.join(name).to_str().unwrap().to_owned();
+    let video = "color=black:s=64x64:r=30:d=1,\
+                 drawbox=enable='eq(n\\,15)':w=iw:h=ih:color=white:t=fill";
+    let audio = "aevalsrc='if(between(t\\,0.5\\,0.51)\\,0.9*sin(2*PI*2000*t)\\,0)':s=48000:d=1";
+    let clip = path("clip.mp4");
+    let args = format!("-y -v error -f lavfi -i {video} -f lavfi -i {audio} -c:v libx264 -c:a aac");
+    run(
+        "ffmpeg",
+        &[args.split(' ').collect(), vec![clip.as_str()]].concat(),
+    );
+    fs::write(
+        dir.0.join("scene.tsx"),
+        r#"export const meta = { width: 64, height: 64, fps: 30, duration: 0.6 };
+           export default () => <video src="clip.mp4" trimStart={0.2} class="size-full" />;"#,
+    )
+    .unwrap();
+
+    // When it's rendered to MP4,
+    gve(&["render", &path("scene.tsx"), "-o", &path("out.mp4")]);
+
+    // then the output has the clip's audio, and the flash frame and the click coincide.
+    let out = path("out.mp4");
+    let decode = |format: &[&str]| run("ffmpeg", &[&["-v", "error", "-i", &out], format].concat());
+    let luma = decode(&["-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+    let brightness: Vec<u32> = luma
+        .chunks_exact(64 * 64)
+        .map(|frame| frame.iter().map(|&y| u32::from(y)).sum())
+        .collect();
+    assert_eq!(brightness.len(), 18);
+    let flash = (0..brightness.len())
+        .max_by_key(|&i| brightness[i])
+        .unwrap();
+    assert_eq!(flash, 9, "the flash shows at frame {flash}");
+
+    let pcm = decode(&["-ac", "1", "-f", "f32le", "-"]);
+    let samples: Vec<f32> = pcm
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    let onset = samples
+        .iter()
+        .position(|s| s.abs() > 0.3)
+        .expect("no click");
+    let offset_ms = (onset as f64 / 48_000.0 - 0.3) * 1000.0;
+    assert!(
+        offset_ms.abs() < 1.0,
+        "the click is {offset_ms:.2} ms off the flash"
+    );
+}
+
+#[test]
+fn transparent_frame_has_straight_alpha_where_painted_and_none_elsewhere() {
+    // Given a scene without a background and a white box at 80% opacity,
+    let dir = TempDir::new("alpha");
+    let (scene, out) = (dir.0.join("scene.tsx"), dir.0.join("frame.png"));
+    fs::write(
+        &scene,
+        r#"export const meta = { width: 32, height: 32, fps: 30, duration: 1 };
+           export default () => <div class="size-full"><div class="size-4 bg-white/80" /></div>;"#,
+    )
+    .unwrap();
+
+    // when a transparent frame is rendered,
+    let (scene, out) = (scene.to_str().unwrap(), out.to_str().unwrap());
+    gve(&["frame", scene, "--t", "0", "--transparent", "-o", out]);
+
+    // then the box keeps its color at 80% alpha and the rest is fully transparent.
+    let image = image::open(Path::new(out)).unwrap().into_rgba8();
+    assert_eq!(image.get_pixel(8, 8).0, [255, 255, 255, 204]);
+    assert_eq!(image.get_pixel(24, 24).0, [0, 0, 0, 0]);
+}
+
+#[test]
+fn mistakes_fail_before_the_render_finishes_and_leave_no_output() {
+    // Given a 2 s scene (60 frames) with a clip that has audio,
+    let dir = TempDir::new("fail");
+    let clip = dir.0.join("clip.mp4");
+    let args = "-y -v error -f lavfi -i testsrc2=s=32x32:r=30:d=2 -f lavfi -i sine=d=2 -c:a aac";
+    run(
+        "ffmpeg",
+        &[args.split(' ').collect(), vec![clip.to_str().unwrap()]].concat(),
+    );
+    let cases = [
+        // (scene body, output, extra flags, expected error)
+        (
+            r#"<audio src="missing.wav" />"#,
+            "out.mp4",
+            "",
+            r#"<audio src="missing.wav">"#,
+        ),
+        (
+            r#"<div><video src="clip.mp4" /><video src="clip.mp4" /></div>"#,
+            "out.mp4",
+            "",
+            "give each <video>/<audio> a distinct key prop",
+        ),
+        (
+            r#"<video src="clip.mp4" />"#,
+            "out.mkv",
+            "",
+            "out.mkv can't hold audio",
+        ),
+        (
+            r#"<div class="size-4 bg-white" />"#,
+            "single.png",
+            "--format png-seq",
+            "frame number pattern",
+        ),
+        (
+            r#"<div class="size-4 bg-white" />"#,
+            "alpha.mp4",
+            "--format webm-vp9-alpha",
+            "writes .webm",
+        ),
+    ];
+    for (body, out, flags, expected) in cases {
+        let scene = dir.0.join("scene.tsx");
+        fs::write(
+            &scene,
+            format!(
+                "export const meta = {{ width: 32, height: 32, fps: 30, duration: 2 }};\n\
+                 export default () => {body};"
+            ),
+        )
+        .unwrap();
+
+        // When it's rendered,
+        let out_path = dir.0.join(out);
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .args([
+                "render",
+                scene.to_str().unwrap(),
+                "-o",
+                out_path.to_str().unwrap(),
+            ])
+            .args(flags.split_whitespace())
+            .output()
+            .unwrap();
+
+        // then it fails on the first frame that shows the mistake, naming it, and writes nothing.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body} -o {out} rendered");
+        assert!(stderr.contains(expected), "{body} -o {out}: {stderr}");
+        assert!(
+            !stderr.contains("frames="),
+            "{body} -o {out} rendered every frame: {stderr}"
+        );
+        let mut left: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["clip.mp4", "scene.tsx"], "{body} -o {out}");
+    }
+}
+
+#[test]
+fn png_sequence_files_are_numbered_by_frame() {
+    // Given a scene, when frames 3..5 are rendered as a PNG sequence,
+    let dir = TempDir::new("pngseq");
+    let scene = dir.0.join("scene.tsx");
+    fs::write(
+        &scene,
+        r#"export const meta = { width: 16, height: 16, fps: 30, duration: 1 };
+           export default () => <div class="size-full bg-white" />;"#,
+    )
+    .unwrap();
+    let pattern = dir.0.join("f-%03d.png");
+    let (scene, pattern) = (scene.to_str().unwrap(), pattern.to_str().unwrap());
+    gve(&[
+        "render", scene, "--format", "png-seq", "--range", "3..5", "-o", pattern,
+    ]);
+
+    // then the files are those frames' numbers.
+    let mut files: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".png"))
+        .collect();
+    files.sort();
+    assert_eq!(files, ["f-003.png", "f-004.png"]);
+}
+
+#[test]
+fn a_missing_font_weight_warns_once_naming_the_face_used() {
+    // Given text asking for faces the bundled families lack, twice each,
+    let dir = TempDir::new("faces");
+    let (scene, out) = (dir.0.join("scene.tsx"), dir.0.join("frame.png"));
+    fs::write(
+        &scene,
+        r#"export const meta = { width: 64, height: 64, fps: 30, duration: 1 };
+           export default () => (
+             <div>
+               <p class="font-serif font-semibold">a</p>
+               <p class="font-serif font-semibold">b</p>
+               <p class="font-light italic">c <b>d</b></p>
+               <p class="font-light">e <span class="font-medium">f</span></p>
+             </div>
+           );"#,
+    )
+    .unwrap();
+
+    // when a frame is rendered,
+    let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .args(["frame", scene.to_str().unwrap(), "--t", "0", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    // then each missing face warns once with its substitute, and bundled faces don't warn.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let warnings: Vec<_> = stderr
+        .lines()
+        .filter(|l| l.starts_with("warning:"))
+        .collect();
+    for expected in [
+        "IBM Plex Serif has no 600 face (bundled or in fonts/); its text uses 700",
+        "IBM Plex Sans has no 300 italic face (bundled or in fonts/); its text uses 400 italic",
+    ] {
+        let count = warnings.iter().filter(|w| w.ends_with(expected)).count();
+        assert_eq!(count, 1, "{expected}\n{stderr}");
+    }
+    assert_eq!(warnings.len(), 2, "{stderr}");
+}

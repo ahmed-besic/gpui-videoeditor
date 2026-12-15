@@ -1,9 +1,9 @@
-//! Fonts, images and SVGs. Everything loads synchronously and is cached, so a frame is complete
-//! on its first draw and there's nothing to settle before capture.
+//! Fonts, images, SVGs and video frames. Everything loads synchronously and is cached, so a
+//! frame is complete on its first draw and there's nothing to settle before capture.
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
@@ -18,11 +18,14 @@ use gpui::{
     SvgRenderer, SvgSize, size,
 };
 
+use crate::media::{self, Frame, MediaInfo, VideoDecoder};
+
 pub const SANS: &str = "IBM Plex Sans";
 pub const SERIF: &str = "IBM Plex Serif";
 pub const MONO: &str = "Lilex";
 
-/// IBM Plex Sans and Lilex ship with GPUI; IBM Plex Serif and Plex Sans Bold are in `assets/fonts`.
+/// IBM Plex Sans and Lilex ship with GPUI; IBM Plex Serif and Plex Sans Light, Medium and Bold are
+/// in `assets/fonts` (Light and Medium without italics; italic text there uses another weight).
 /// All are under the SIL Open Font License.
 const BUNDLED: &[&[u8]] = &[
     include_bytes!("../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
@@ -31,6 +34,8 @@ const BUNDLED: &[&[u8]] = &[
     include_bytes!(
         "../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf"
     ),
+    include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Light.ttf"),
+    include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Medium.ttf"),
     include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Bold.ttf"),
     include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-BoldItalic.ttf"),
     include_bytes!("../../../assets/fonts/ibm-plex-serif/IBMPlexSerif-Regular.ttf"),
@@ -80,6 +85,57 @@ pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
 pub enum Media {
     Raster(Arc<RenderImage>),
     Vector(Vector),
+    Video(Clip),
+}
+
+/// A `<video>` node's frame: which clip, and the time in it to show.
+#[derive(Clone)]
+pub struct Clip {
+    path: PathBuf,
+    key: String,
+    time: f64,
+    /// The video's display size in CSS px.
+    pub size: Size<f32>,
+    /// What it's decoded at: its display size, scaled down to fit the canvas. One size per clip
+    /// keeps one decoder per clip however the element animates; the GPU scales the frame.
+    decoded: (u32, u32),
+}
+
+/// A font face, for telling when text asks for a weight or style a family lacks.
+pub struct Face {
+    family: String,
+    weight: u16,
+    italic: bool,
+}
+
+/// The faces in `fonts`, by typographic family (so "IBM Plex Sans Light" is IBM Plex Sans 300).
+pub fn faces(fonts: &[Cow<'static, [u8]>]) -> Vec<Face> {
+    fonts
+        .iter()
+        .filter_map(|font| {
+            let face = ttf_parser::Face::parse(font, 0).ok()?;
+            let name = |id| {
+                face.names().into_iter().find_map(|n| {
+                    let utf16 = n
+                        .name
+                        .chunks_exact(2)
+                        .map(|b| u16::from_be_bytes([b[0], b[1]]));
+                    (n.name_id == id && n.is_unicode()).then(|| {
+                        char::decode_utf16(utf16)
+                            .collect::<Result<String, _>>()
+                            .ok()
+                    })?
+                })
+            };
+            let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| name(ttf_parser::name_id::FAMILY))?;
+            Some(Face {
+                family,
+                weight: face.weight().to_number(),
+                italic: face.is_italic(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -99,22 +155,42 @@ impl Media {
         match self {
             Media::Raster(image) => image.size(0).map(|d| i32::from(d) as f32),
             Media::Vector(vector) => vector.size,
+            Media::Video(clip) => clip.size,
         }
     }
 }
 
 /// Per-window asset caches. Entries unused for a whole frame are dropped, so animated SVG
-/// markup or image sequences don't accumulate (GPUI frees atlas tiles of dropped images).
+/// markup or image sequences don't accumulate (GPUI frees atlas tiles of dropped images), and
+/// video decoders (with their ffmpeg processes) stop when their clip leaves the frame.
 pub struct Assets {
     root: PathBuf,
     /// Registered font families (bundled and project).
     families: Vec<String>,
+    faces: Vec<Face>,
+    /// The frame size: videos are decoded no larger.
+    canvas: Size<f32>,
     frame: u64,
     files: HashMap<PathBuf, Cached<Result<Media, String>>>,
     svgs: HashMap<u64, Cached<Result<Vector, String>>>,
     rasters: HashMap<(u64, Size<DevicePixels>), Cached<Option<Arc<RenderImage>>>>,
+    /// Media files' streams, by path.
+    probes: HashMap<PathBuf, Cached<Result<MediaInfo, String>>>,
+    /// One decoder per clip: path and media key.
+    decoders: HashMap<(PathBuf, String), Cached<Decoder>>,
+    /// The media keys in this frame, which must be distinct.
+    media_keys: HashSet<String>,
+    /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
+    /// a shared media key); it must not be captured.
+    failure: Option<String>,
     /// Diagnostics already printed; each prints once per run.
     reported: HashSet<String>,
+}
+
+struct Decoder {
+    decoder: VideoDecoder,
+    /// The frame last painted and its image, which is reused while the frame stays the same.
+    shown: Option<(Arc<Frame>, Arc<RenderImage>)>,
 }
 
 impl Global for Assets {}
@@ -140,14 +216,20 @@ fn cached<K: Hash + Eq, T: Clone>(
 }
 
 impl Assets {
-    pub fn new(root: PathBuf, families: Vec<String>) -> Self {
+    pub fn new(root: PathBuf, families: Vec<String>, faces: Vec<Face>, canvas: Size<f32>) -> Self {
         Self {
             root,
             families,
+            faces,
+            canvas,
             frame: 0,
             files: HashMap::new(),
             svgs: HashMap::new(),
             rasters: HashMap::new(),
+            probes: HashMap::new(),
+            decoders: HashMap::new(),
+            media_keys: HashSet::new(),
+            failure: None,
             reported: HashSet::new(),
         }
     }
@@ -166,6 +248,52 @@ impl Assets {
         self.files.retain(|_, e| e.used >= last);
         self.svgs.retain(|_, e| e.used >= last);
         self.rasters.retain(|_, e| e.used >= last);
+        self.probes.retain(|_, e| e.used >= last);
+        self.decoders.retain(|_, e| e.used >= last);
+        self.media_keys.clear();
+    }
+
+    /// Marks the frame as unrenderable, keeping the first reason.
+    pub fn fail(&mut self, reason: String) {
+        self.failure.get_or_insert(reason);
+    }
+
+    /// Why this frame can't be rendered, if it can't.
+    pub fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
+    }
+
+    /// Records a media key for this frame; false if another element already has it.
+    pub fn claim_media_key(&mut self, key: &str) -> bool {
+        self.media_keys.insert(key.to_owned())
+    }
+
+    /// The face text in `family` at `weight` (and `italic`) is drawn with, if the family lacks
+    /// that exact face: the nearest by CSS font matching, as `(weight, italic)`.
+    pub fn substitute_face(&self, family: &str, weight: u16, italic: bool) -> Option<(u16, bool)> {
+        let faces: Vec<_> = self.faces.iter().filter(|f| f.family == family).collect();
+        if faces.is_empty()
+            || faces
+                .iter()
+                .any(|f| f.weight == weight && f.italic == italic)
+        {
+            return None;
+        }
+        // The style first (an italic, else upright), then the weight.
+        let styled: Vec<_> = match faces.iter().any(|f| f.italic == italic) {
+            true => faces.into_iter().filter(|f| f.italic == italic).collect(),
+            false => faces,
+        };
+        let weights = || styled.iter().map(|f| f.weight);
+        let lighter = weights().filter(|&w| w < weight).max();
+        let heavier = weights().filter(|&w| w > weight).min();
+        let up_to_500 = weights().filter(|&w| w > weight && w <= 500).min();
+        let chosen = match weight {
+            400..=500 => up_to_500.or(lighter).or(heavier),
+            ..400 => lighter.or(heavier),
+            _ => heavier.or(lighter),
+        }?;
+        Some((chosen, styled.iter().any(|f| f.italic)))
     }
 
     /// The registered family for a CSS family name; the generic names map to the bundled fonts.
@@ -192,16 +320,7 @@ impl Assets {
     /// A project image (PNG, JPG, WebP, GIF or SVG), decoded once. An SVG file, like an `<img>`
     /// in a browser, doesn't inherit the page's font or color.
     pub fn file(&mut self, src: &str, svg: &SvgRenderer) -> Result<Media, String> {
-        let relative = Path::new(src);
-        if !relative
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        {
-            return Err(format!(
-                "src '{src}' must be a path inside the project folder"
-            ));
-        }
-        let path = self.root.join(relative);
+        let path = self.path(src)?;
         let frame = self.frame;
         let svgs = &mut self.svgs;
         cached(&mut self.files, frame, path.clone(), || {
@@ -216,6 +335,97 @@ impl Assets {
             }
             decode(&bytes).map_err(|e| format!("can't decode {src}: {e}"))
         })
+    }
+
+    /// A project media file's streams, probed once.
+    pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
+        let path = self.path(src)?;
+        cached(&mut self.probes, self.frame, path.clone(), || {
+            media::probe(&path).map_err(|e| format!("{e:#}"))
+        })
+    }
+
+    /// A project video's frame at media time `time`, for the clip `key`. Decoded when painted,
+    /// by `video_frame`.
+    pub fn video(&mut self, src: &str, time: f64, key: &str) -> Result<Media, String> {
+        let video = self
+            .probe(src)?
+            .video
+            .ok_or(format!("{src} has no video stream"))?;
+        let natural = size(video.width as f32, video.height as f32);
+        let fit = (self.canvas.width / natural.width)
+            .min(self.canvas.height / natural.height)
+            .min(1.);
+        let decoded = natural.map(|l| ((l * fit).round() as u32).max(1));
+        Ok(Media::Video(Clip {
+            path: self.path(src)?,
+            key: key.to_owned(),
+            time,
+            size: natural,
+            decoded: (decoded.width, decoded.height),
+        }))
+    }
+
+    /// `clip`'s frame, decoded synchronously. The image it replaces is dropped, so GPUI frees its
+    /// atlas tile and long videos don't grow the atlas. On failure, `take_failure` says why.
+    pub fn video_frame(&mut self, clip: &Clip) -> Option<Arc<RenderImage>> {
+        let failed = |e: anyhow::Error| format!("decoding video {}: {e:#}", clip.path.display());
+        let key = (clip.path.clone(), clip.key.clone());
+        let decoder = match self.decoders.entry(key) {
+            hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            hash_map::Entry::Vacant(entry) => match VideoDecoder::open(&clip.path, clip.decoded) {
+                Ok(decoder) => entry.insert(Cached {
+                    value: Decoder {
+                        decoder,
+                        shown: None,
+                    },
+                    used: self.frame,
+                }),
+                Err(e) => {
+                    self.failure.get_or_insert(failed(e));
+                    return None;
+                }
+            },
+        };
+        decoder.used = self.frame;
+        let Decoder { decoder, shown } = &mut decoder.value;
+        let frame = match decoder.frame_at(clip.time) {
+            Ok(frame) => frame,
+            Err(e) => {
+                self.failure.get_or_insert(failed(e));
+                return None;
+            }
+        };
+        if let Some((current, image)) = shown
+            && Arc::ptr_eq(current, &frame)
+        {
+            return Some(image.clone());
+        }
+        let pixels = ImageFrame::from_bgra(
+            frame.width,
+            frame.height,
+            frame.bgra.clone(),
+            Default::default(),
+        )
+        .map_err(|e| self.failure.get_or_insert(failed(e)))
+        .ok()?;
+        let image = Arc::new(RenderImage::from_frames([pixels]));
+        *shown = Some((frame, image.clone()));
+        Some(image)
+    }
+
+    /// `src` inside the project folder.
+    fn path(&self, src: &str) -> Result<PathBuf, String> {
+        let relative = Path::new(src);
+        if !relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(format!(
+                "src '{src}' must be a path inside the project folder"
+            ));
+        }
+        Ok(self.root.join(relative))
     }
 
     /// Inline SVG markup, parsed once per distinct markup. Like HTML, its text inherits the

@@ -27,7 +27,8 @@ pub struct Parsed {
     pub transform: Transform,
     /// For `img`/`video`.
     pub object_fit: Option<ObjectFit>,
-    /// GPUI's `TextStyle` has no letter-spacing yet (patch in progress). Cascades like CSS.
+    /// Kept apart because `em` resolves against the declaring element's font size (the bridge
+    /// knows it). Cascades like CSS.
     pub letter_spacing: Option<LetterSpacing>,
     /// GPUI has no text-transform; the bridge applies it to text content. Cascades like CSS.
     pub text_transform: Option<TextTransform>,

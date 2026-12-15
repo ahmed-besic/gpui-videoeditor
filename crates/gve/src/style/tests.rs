@@ -232,6 +232,12 @@ fn text_classes_set_text_style_with_tailwind_line_heights() {
             s.text.line_height = Some(relative(1.25));
             s.text.font_weight = Some(FontWeight(700.));
         }),
+        ("tabular-nums", |s| {
+            s.text.font_features = Some(gpui::FontFeatures::new([(
+                gpui::FontFeatureTag::expect_valid(*b"tnum"),
+                1,
+            )]));
+        }),
         ("text-[#ffffff]/[0.5] underline truncate", |s| {
             s.text.color = Some(gpui::rgb(0xffffff).into());
             s.text.color = s.text.color.map(|c| c.opacity(0.5));

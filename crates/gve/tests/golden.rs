@@ -94,6 +94,11 @@ fn block_flow_inline_boxes_and_svg_inheritance() {
 }
 
 #[test]
+fn transforms_and_letter_spacing() {
+    check("transforms");
+}
+
+#[test]
 fn same_frame_renders_byte_identical() {
     let out = std::env::temp_dir().join(format!("gve-determinism-{}.png", std::process::id()));
     let first = render("media", &out);
