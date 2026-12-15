@@ -4,6 +4,7 @@ mod images;
 mod path_geometry;
 mod primitives;
 mod text;
+mod transforms;
 
 use crate::scene::{
     Backdrop, SCALE_FACTORS, ScaleFactor, SceneSpec, Variants, WHOLE_AND_FRACTIONAL_SCALES,
@@ -71,10 +72,13 @@ pub fn catalog() -> Vec<SceneSpec> {
         text::text_wrap(),
         text::text_decorations(),
         text::text_scripts(),
+        text::letter_spacing(),
         composite::kitchen_sink().with_variants(INTERFACE),
         composite::layout().with_variants(LIGHT_INTERFACE),
         composite::lists_scrolled().with_variants(LIGHT_INTERFACE),
         composite::states().with_variants(LIGHT_INTERFACE),
         composite::animation_frames().with_variants(ANIMATION),
+        transforms::transforms().with_variants(INTERFACE),
+        transforms::transform_axes().with_variants(SHAPES),
     ]
 }

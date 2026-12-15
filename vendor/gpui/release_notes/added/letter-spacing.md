@@ -1,0 +1,1 @@
+gpui: Add `TextStyle::letter_spacing` and `Styled::letter_spacing`, which add space after every character like CSS `letter-spacing`, in pixels, rems or a fraction of the font size. Text elements wrap, truncate and measure with it, and, like browsers, don't form optional ligatures in spaced text.

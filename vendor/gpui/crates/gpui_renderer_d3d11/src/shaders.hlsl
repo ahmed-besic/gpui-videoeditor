@@ -491,6 +491,8 @@ struct Quad {
     Hsla border_color;
     Corners corner_radii;
     Edges border_widths;
+    TransformationMatrix transformation;
+    uint2 pad;
 };
 
 bool has_rounded_corners(Corners corner_radii) {
@@ -885,6 +887,7 @@ struct Shadow {
     Corners shape_corner_radii;
     uint inset;
     uint pad; // align to 8 bytes
+    TransformationMatrix transformation;
 };
 
 struct PreparedBlurredRoundedRect {
@@ -1193,6 +1196,7 @@ struct Underline {
     Hsla color;
     float thickness;
     uint wavy;
+    TransformationMatrix transformation;
 };
 
 struct UnderlineFragmentInput {
@@ -1394,6 +1398,7 @@ struct PolychromeSprite {
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
+    TransformationMatrix transformation;
 };
 
 struct PolychromeSpriteFragmentInput {

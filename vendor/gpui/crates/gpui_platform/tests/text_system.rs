@@ -348,11 +348,52 @@ fn shape_text_with_mixed_direction_paragraphs() -> Result<()> {
         ..Default::default()
     }];
 
-    let lines = window_text_system.shape_text(text, px(14.), &runs, None, None)?;
+    let lines = window_text_system.shape_text(text, px(14.), px(0.), &runs, None, None)?;
 
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[1].len(), "\u{05d0}\u{001c}A".len());
     assert!(lines[1].width() > Pixels::ZERO);
+    Ok(())
+}
+
+#[test]
+fn letter_spacing_turns_off_optional_ligatures() -> Result<()> {
+    let platform_text_system = gpui_platform::current_text_system();
+    platform_text_system.add_fonts(vec![Cow::Borrowed(FEATURES_FONT)])?;
+    let window_text_system = WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system)));
+    // "c" has a required ligature, "f" and "g" contextual and standard ones, and "i" a
+    // discretionary one, which is requested.
+    let glyph_ids = |features: &[(&str, u32)], letter_spacing: Pixels| -> Result<Vec<GlyphId>> {
+        let text: SharedString = "cfgi".into();
+        let features = features
+            .iter()
+            .map(|(tag, value)| Ok((tag.parse()?, *value)))
+            .collect::<Result<Vec<_>>>()?;
+        let runs = [TextRun {
+            len: text.len(),
+            font: Font {
+                features: FontFeatures::new(features),
+                ..font("GpuiTestFeatures")
+            },
+            ..Default::default()
+        }];
+        let lines =
+            window_text_system.shape_text(text, px(16.), letter_spacing, &runs, None, None)?;
+        Ok(lines[0]
+            .unwrapped_layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+            .collect())
+    };
+
+    let spaced = glyph_ids(&[("dlig", 1)], px(2.))?;
+
+    assert_ne!(spaced, glyph_ids(&[("dlig", 1)], px(0.))?);
+    assert_eq!(
+        spaced,
+        glyph_ids(&[("dlig", 0), ("liga", 0), ("clig", 0)], px(0.))?
+    );
     Ok(())
 }
 
@@ -373,15 +414,22 @@ fn proportional_wrapping_and_end_truncation_agree() -> Result<()> {
     }];
     let mut wrapper = text_system.line_wrapper(font, size);
 
-    let shaped = window_text_system.shape_text(text.clone(), size, &runs, Some(width), None)?;
+    let shaped =
+        window_text_system.shape_text(text.clone(), size, px(0.), &runs, Some(width), None)?;
     assert_eq!(shaped[0].row_count(), 3);
 
     let (truncated, truncated_runs) =
         wrapper.truncate_wrapped_line(text.clone(), width, 2, "…", &runs, TruncateFrom::End);
     assert_ne!(truncated, text);
     assert!(truncated.ends_with('…'));
-    let shaped =
-        window_text_system.shape_text(truncated, size, &truncated_runs, Some(width), None)?;
+    let shaped = window_text_system.shape_text(
+        truncated,
+        size,
+        px(0.),
+        &truncated_runs,
+        Some(width),
+        None,
+    )?;
     assert_eq!(shaped[0].row_count(), 2);
 
     let breaks = wrapper
@@ -489,7 +537,7 @@ fn wrapped_arabic_stays_inside_its_rows() -> Result<()> {
         ..Default::default()
     }];
     let width = px(200.);
-    let lines = system.shape_text(text.into(), px(16.), &runs, Some(width), None)?;
+    let lines = system.shape_text(text.into(), px(16.), px(0.), &runs, Some(width), None)?;
     let line = &lines[0];
     assert_visual_cluster_order(&line.unwrapped_layout);
     assert!(line.row_count() > 1);
@@ -993,8 +1041,14 @@ fn unicode_shaping_preserves_byte_offsets_and_graphemes() -> Result<()> {
                     ..Default::default()
                 }]
             };
-            let lines =
-                system.shape_text(text.clone().into(), px(16.), &runs, Some(px(1.)), None)?;
+            let lines = system.shape_text(
+                text.clone().into(),
+                px(16.),
+                px(0.),
+                &runs,
+                Some(px(1.)),
+                None,
+            )?;
             let [line] = lines.as_slice() else {
                 panic!("expected one hard line for {text:?}")
             };

@@ -31,6 +31,9 @@ pub struct LineWrapper {
     text_system: Arc<TextSystem>,
     pub(crate) font_id: FontId,
     pub(crate) font_size: Pixels,
+    /// Added after every character that truncation measures, like
+    /// [`crate::TextStyle::letter_spacing`].
+    pub(crate) letter_spacing: Pixels,
     char_widths: CharWidthCache,
     text_buffer: String,
 }
@@ -105,6 +108,7 @@ impl LineWrapper {
             text_system,
             font_id,
             font_size,
+            letter_spacing: Pixels::ZERO,
             char_widths,
             text_buffer: String::new(),
         }
@@ -132,6 +136,7 @@ impl LineWrapper {
             text_system,
             font_id,
             font_size,
+            ..
         } = self;
         text.clear();
         for fragment in fragments {
@@ -515,7 +520,7 @@ impl LineWrapper {
             &self.text_system,
             self.font_id,
             self.font_size,
-        )
+        ) + self.letter_spacing
     }
 
     fn width_for_grapheme(&mut self, grapheme: &str) -> Pixels {
@@ -846,7 +851,7 @@ mod tests {
             let text = parts.concat();
             let runs = generate_test_runs(&[text.len()]);
             let width = px(6.) * columns;
-            let shaped = system.shape_text(text.clone().into(), px(10.), &runs, Some(width), None).unwrap();
+            let shaped = system.shape_text(text.clone().into(), px(10.), px(0.), &runs, Some(width), None).unwrap();
             let expected = shaped[0].source_breaks().collect::<Vec<_>>();
             let fragments = parts.iter().map(|s| LineFragment::text(s)).collect::<Vec<_>>();
             for fragments in [&fragments[..], &[LineFragment::text(&text)]] {
@@ -864,11 +869,18 @@ mod tests {
             let runs = generate_test_runs(&[text.len()]);
             for width in [None, Some(px(6.)), Some(px(12.)), Some(px(18.))] {
                 let all = system
-                    .shape_text(text.clone().into(), px(10.), &runs, width, None)
+                    .shape_text(text.clone().into(), px(10.), px(0.), &runs, width, None)
                     .unwrap();
                 for limit in 0..=3 {
                     let lines = system
-                        .shape_text(text.clone().into(), px(10.), &runs, width, Some(limit))
+                        .shape_text(
+                            text.clone().into(),
+                            px(10.),
+                            px(0.),
+                            &runs,
+                            width,
+                            Some(limit),
+                        )
                         .unwrap();
                     let expected = all
                         .iter()
@@ -895,7 +907,7 @@ mod tests {
                 let width = px(6.) * columns;
                 let rows = |value, styles: &[TextRun]| {
                     system
-                        .shape_text(value, px(10.), styles, Some(width), None)
+                        .shape_text(value, px(10.), px(0.), styles, Some(width), None)
                         .unwrap()
                         .iter()
                         .map(|line| line.row_count())
@@ -1314,6 +1326,20 @@ mod tests {
                 "{text:?}",
             );
         }
+    }
+
+    #[test]
+    fn truncation_measures_letter_spacing() {
+        let mut wrapper = build_wrapper();
+        wrapper.char_widths.ascii.fill(Some(px(1.)));
+        wrapper.char_widths.other.insert('…', px(1.));
+        wrapper.letter_spacing = px(1.);
+
+        // Two pixels a character: "ab" and the ellipsis take 6 of the 7.
+        assert_eq!(
+            wrapper.truncation_range("abcdef", px(7.), "…", TruncateFrom::End),
+            Some(2..6)
+        );
     }
 
     #[test]
@@ -1779,6 +1805,7 @@ mod tests {
                 .shape_text(
                     text,
                     px(16.),
+                    px(0.),
                     &[
                         normal.with_len(4),
                         bold.with_len(5),

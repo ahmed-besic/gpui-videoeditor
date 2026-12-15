@@ -1193,6 +1193,7 @@ impl LineLayoutCache {
         &self,
         text: Text,
         font_size: Pixels,
+        letter_spacing: Pixels,
         runs: &[FontRun],
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
@@ -1205,6 +1206,7 @@ impl LineLayoutCache {
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
+            letter_spacing,
             runs,
             wrap_width,
             max_lines,
@@ -1232,6 +1234,7 @@ impl LineLayoutCache {
                 &mut state,
                 &text,
                 font_size,
+                letter_spacing,
                 runs,
                 None,
                 |line| {
@@ -1248,6 +1251,7 @@ impl LineLayoutCache {
             let key = Arc::new(CacheKey {
                 text,
                 font_size,
+                letter_spacing,
                 runs: SmallVec::from(runs),
                 wrap_width,
                 max_lines,
@@ -1280,6 +1284,7 @@ impl LineLayoutCache {
             &mut self.state.borrow_mut(),
             text,
             font_size,
+            Pixels::ZERO,
             runs,
             force_width,
             |line| line.layout.clone(),
@@ -1291,6 +1296,7 @@ impl LineLayoutCache {
         state: &mut LineLayoutCacheState,
         text: Text,
         font_size: Pixels,
+        letter_spacing: Pixels,
         runs: &[FontRun],
         force_width: Option<Pixels>,
         f: impl FnOnce(&CachedLine) -> R,
@@ -1302,6 +1308,7 @@ impl LineLayoutCache {
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
+            letter_spacing,
             runs,
             wrap_width: None,
             max_lines: None,
@@ -1322,6 +1329,9 @@ impl LineLayoutCache {
                 .platform_text_system
                 .layout_line(&text, font_size, runs);
 
+            if letter_spacing != Pixels::ZERO {
+                apply_letter_spacing_to_layout(&mut layout, letter_spacing);
+            }
             if let Some(force_width) = force_width {
                 apply_force_width_to_layout(&mut layout, force_width);
             }
@@ -1329,6 +1339,7 @@ impl LineLayoutCache {
             let key = Arc::new(CacheKey {
                 text,
                 font_size,
+                letter_spacing,
                 runs: SmallVec::from(runs),
                 wrap_width: None,
                 max_lines: None,
@@ -1363,6 +1374,33 @@ impl LineLayoutCache {
         self.cached_font_generation
             .store(font_generation, Ordering::Release);
         font_generation
+    }
+}
+
+/// Adds `letter_spacing` after every character, in paint order, as CSS does, so the line
+/// grows by it once per character. A glyph of the same cluster as the one before it, or one
+/// shaped no further right, such as a combining mark, moves with it.
+fn apply_letter_spacing_to_layout(layout: &mut LineLayout, letter_spacing: Pixels) {
+    let mut offset = Pixels::ZERO;
+    // The cluster and shaped x of the last glyph that started a character.
+    let mut character_start: Option<(usize, Pixels)> = None;
+    for run in &mut layout.runs {
+        let clusters: SmallVec<[usize; 32]> = run.glyphs.iter().map(|glyph| glyph.index).collect();
+        for (cluster, position) in clusters.into_iter().zip(run.glyphs.positions_mut()) {
+            let starts_character = character_start.is_none_or(|(start_cluster, start_x)| {
+                cluster != start_cluster && position.x > start_x
+            });
+            if starts_character {
+                if character_start.is_some() {
+                    offset += letter_spacing;
+                }
+                character_start = Some((cluster, position.x));
+            }
+            position.x += offset;
+        }
+    }
+    if character_start.is_some() {
+        layout.width += offset + letter_spacing;
     }
 }
 
@@ -1412,6 +1450,7 @@ trait AsCacheKeyRef {
 struct CacheKey {
     text: SharedString,
     font_size: Pixels,
+    letter_spacing: Pixels,
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     max_lines: Option<usize>,
@@ -1422,6 +1461,7 @@ struct CacheKey {
 struct CacheKeyRef<'a> {
     text: &'a str,
     font_size: Pixels,
+    letter_spacing: Pixels,
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     max_lines: Option<usize>,
@@ -1447,6 +1487,7 @@ impl AsCacheKeyRef for CacheKey {
         let Self {
             text,
             font_size,
+            letter_spacing,
             runs,
             wrap_width,
             max_lines,
@@ -1455,6 +1496,7 @@ impl AsCacheKeyRef for CacheKey {
         CacheKeyRef {
             text,
             font_size: *font_size,
+            letter_spacing: *letter_spacing,
             runs: runs.as_slice(),
             wrap_width: *wrap_width,
             max_lines: *max_lines,
@@ -1522,7 +1564,14 @@ mod tests {
         let shape = || {
             let line = system.layout_line("abcdefgh", px(14.), &runs, Some(px(6.)));
             let wrapped = system
-                .shape_text("abcdefgh".into(), px(14.), &runs, Some(px(24.)), None)
+                .shape_text(
+                    "abcdefgh".into(),
+                    px(14.),
+                    px(0.),
+                    &runs,
+                    Some(px(24.)),
+                    None,
+                )
                 .unwrap()
                 .remove(0);
             (Arc::downgrade(&line), Arc::downgrade(&wrapped.layout))
@@ -1558,7 +1607,7 @@ mod tests {
                 ..Default::default()
             }];
             text_system
-                .shape_text(text.into(), px(14.), &runs, Some(px(100.)), None)
+                .shape_text(text.into(), px(14.), px(0.), &runs, Some(px(100.)), None)
                 .unwrap()
                 .remove(0)
                 .layout
@@ -1603,7 +1652,7 @@ mod tests {
             let shape = |system: &WindowTextSystem, slot: usize| {
                 let (text, size, width, clamp) = requests[slot];
                 let runs = [TextRun { len: text.len(), ..Default::default() }];
-                system.shape_text(text.into(), px(size), &runs, width, clamp)
+                system.shape_text(text.into(), px(size), px(0.), &runs, width, clamp)
                     .unwrap().remove(0).layout
             };
             let mut held = vec![None; requests.len()];
@@ -2309,6 +2358,23 @@ mod tests {
     }
 
     #[test]
+    fn letter_spacing_follows_every_character_and_widens_the_line() {
+        // A required ligature of two characters, then "x" and a combining mark shaped where
+        // "x" is. Optional ligatures aren't formed in spaced text.
+        let mut layout = make_layout(vec![
+            glyph_at(0., 0),
+            glyph_at(10., 2),
+            glyph_at(10., 3),
+            glyph_at(20., 5),
+        ]);
+
+        apply_letter_spacing_to_layout(&mut layout, px(2.));
+
+        assert_eq!(glyph_x_positions(&layout), vec![0., 12., 12., 24.]);
+        assert_eq!(layout.width, px(106.));
+    }
+
+    #[test]
     fn test_force_width_latin_unchanged() {
         let cell_width = px(8.);
         let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(8., 1), glyph_at(16., 2)]);
@@ -2399,11 +2465,11 @@ mod tests {
         }];
 
         let cold_cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
-        let cold = cold_cache.layout_wrapped_line("ab", px(0.), &runs, Some(px(0.)), None);
+        let cold = cold_cache.layout_wrapped_line("ab", px(0.), px(0.), &runs, Some(px(0.)), None);
 
         let warm_cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
-        warm_cache.layout_wrapped_line("ab", px(0.), &runs, Some(-px(0.)), None);
-        let warm = warm_cache.layout_wrapped_line("ab", px(0.), &runs, Some(px(0.)), None);
+        warm_cache.layout_wrapped_line("ab", px(0.), px(0.), &runs, Some(-px(0.)), None);
+        let warm = warm_cache.layout_wrapped_line("ab", px(0.), px(0.), &runs, Some(px(0.)), None);
 
         assert_eq!(warm.wrap_boundaries, cold.wrap_boundaries);
     }
@@ -2416,7 +2482,8 @@ mod tests {
             font_id: FontId(1),
         }];
         let cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
-        let shape = |width, clamp| cache.layout_wrapped_line(text, px(14.), &runs, width, clamp);
+        let shape =
+            |width, clamp| cache.layout_wrapped_line(text, px(14.), px(0.), &runs, width, clamp);
         let plan = || {
             let state = cache.state.borrow();
             let line = state.current_frame.lines.values().next().unwrap();
@@ -2449,10 +2516,12 @@ mod tests {
         }];
         let cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
 
-        let unclamped = cache.layout_wrapped_line(text, px(14.), &runs, Some(px(50.)), None);
+        let unclamped =
+            cache.layout_wrapped_line(text, px(14.), px(0.), &runs, Some(px(50.)), None);
         assert!(unclamped.wrap_boundaries.len() > 1);
 
-        let clamped = cache.layout_wrapped_line(text, px(14.), &runs, Some(px(50.)), Some(1));
+        let clamped =
+            cache.layout_wrapped_line(text, px(14.), px(0.), &runs, Some(px(50.)), Some(1));
         assert!(clamped.wrap_boundaries.is_empty());
     }
 }

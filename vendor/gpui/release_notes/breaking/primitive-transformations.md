@@ -1,0 +1,1 @@
+gpui: `Quad`, `Shadow`, `Underline` and `PolychromeSprite` have a `transformation` field, and `Quad` a `pad` field. Set `transformation` to `TransformationMatrix::unit()` where you build these primitives, or end a `Quad` with `..Default::default()`.

@@ -1,9 +1,9 @@
 use crate::{
     AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle, DefiniteLength,
     Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontWeight,
-    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, SharedString,
-    StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow, TextStyleRefinement,
-    UnderlineStyle, WhiteSpace, px, relative, rems,
+    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, Radians,
+    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
+    TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
 pub use gpui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
@@ -742,6 +742,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets the space added after every character of this element and its children. Fractions
+    /// are of the font size, like `em`.
+    /// [Docs](https://tailwindcss.com/docs/letter-spacing)
+    fn letter_spacing(mut self, letter_spacing: impl Into<DefiniteLength>) -> Self {
+        self.text_style().letter_spacing = Some(letter_spacing.into());
+        self
+    }
+
     /// Sets the line height of this element and its children.
     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
         self.text_style().line_height = Some(line_height.into());
@@ -751,6 +759,71 @@ pub trait Styled: Sized {
     /// Sets the opacity of this element and its children.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);
+        self
+    }
+
+    /// Moves this element and its children when painted, without changing layout. Fractions
+    /// are of the element's own size.
+    /// [Docs](https://tailwindcss.com/docs/translate)
+    fn translate(mut self, x: impl Into<DefiniteLength>, y: impl Into<DefiniteLength>) -> Self {
+        self.style().translate.x = Some(x.into());
+        self.style().translate.y = Some(y.into());
+        self
+    }
+
+    /// Moves this element and its children horizontally when painted, without changing layout.
+    /// [Docs](https://tailwindcss.com/docs/translate)
+    fn translate_x(mut self, x: impl Into<DefiniteLength>) -> Self {
+        self.style().translate.x = Some(x.into());
+        self
+    }
+
+    /// Moves this element and its children vertically when painted, without changing layout.
+    /// [Docs](https://tailwindcss.com/docs/translate)
+    fn translate_y(mut self, y: impl Into<DefiniteLength>) -> Self {
+        self.style().translate.y = Some(y.into());
+        self
+    }
+
+    /// Rotates this element and its children clockwise about the transform origin when painted.
+    /// [Docs](https://tailwindcss.com/docs/rotate)
+    fn rotate(mut self, angle: impl Into<Radians>) -> Self {
+        self.style().rotate = Some(angle.into());
+        self
+    }
+
+    /// Scales this element and its children about the transform origin when painted.
+    /// [Docs](https://tailwindcss.com/docs/scale)
+    fn scale(mut self, scale: f32) -> Self {
+        self.style().scale.width = Some(scale);
+        self.style().scale.height = Some(scale);
+        self
+    }
+
+    /// Scales this element and its children horizontally about the transform origin when painted.
+    /// [Docs](https://tailwindcss.com/docs/scale)
+    fn scale_x(mut self, scale: f32) -> Self {
+        self.style().scale.width = Some(scale);
+        self
+    }
+
+    /// Scales this element and its children vertically about the transform origin when painted.
+    /// [Docs](https://tailwindcss.com/docs/scale)
+    fn scale_y(mut self, scale: f32) -> Self {
+        self.style().scale.height = Some(scale);
+        self
+    }
+
+    /// Sets the point this element rotates and scales about. Fractions are of the element's own
+    /// size, so `relative(0.)` is its top left edge. Defaults to its center.
+    /// [Docs](https://tailwindcss.com/docs/transform-origin)
+    fn transform_origin(
+        mut self,
+        x: impl Into<DefiniteLength>,
+        y: impl Into<DefiniteLength>,
+    ) -> Self {
+        self.style().transform_origin.x = Some(x.into());
+        self.style().transform_origin.y = Some(y.into());
         self
     }
 

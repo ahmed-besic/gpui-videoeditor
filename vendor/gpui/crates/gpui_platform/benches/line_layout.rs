@@ -22,7 +22,7 @@ fn cache_hits(case: &&str, cx: &mut BenchAppContext) {
         if wrapped {
             let shape = || {
                 window
-                    .shape_text(text.clone(), px(12.), &runs, Some(px(60.)), None)
+                    .shape_text(text.clone(), px(12.), px(0.), &runs, Some(px(60.)), None)
                     .unwrap()
             };
             let first = shape();
@@ -67,7 +67,7 @@ fn reflow(case: &&str, cx: &mut BenchAppContext) {
         let window = WindowTextSystem::new(system.clone());
         if cold {
             let lines = window
-                .shape_text(text.clone(), px(12.), &runs, Some(px(320.)), None)
+                .shape_text(text.clone(), px(12.), px(0.), &runs, Some(px(320.)), None)
                 .unwrap();
             assert_eq!(lines[0].len(), text.len());
             assert_eq!(lines[0].wrap_boundaries().is_empty(), *case == "cold-label");
@@ -79,7 +79,7 @@ fn reflow(case: &&str, cx: &mut BenchAppContext) {
         for i in 0..32 {
             let width = px(320. + i as f32 * 16.);
             let lines = window
-                .shape_text(text.clone(), px(12.), &runs, Some(width), None)
+                .shape_text(text.clone(), px(12.), px(0.), &runs, Some(width), None)
                 .unwrap();
             assert_eq!(lines.len(), 1);
             assert!(Arc::ptr_eq(&line, &lines[0].unwrapped_layout));
@@ -127,6 +127,7 @@ fn shape(window: &Window, len: usize, decorated: bool) -> WrappedLine {
         .shape_text(
             text.into(),
             px(12.),
+            px(0.),
             &runs,
             (len > 16).then_some(px(600.)),
             None,

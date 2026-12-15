@@ -938,12 +938,14 @@ impl WindowTextSystem {
 
     /// Shape a multi line string of text, at the given font_size, for painting to the screen.
     /// Subsets of the text can be styled independently with the `runs` parameter.
+    /// `letter_spacing` is added after every character, and counts toward wrapping.
     /// If `wrap_width` is provided, the line breaks will be adjusted to fit within the given width.
     /// `line_clamp` counts both hard and soft rows. The last row can overflow horizontally.
     pub fn shape_text(
         &self,
         text: SharedString,
         font_size: Pixels,
+        letter_spacing: Pixels,
         runs: &[TextRun],
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
@@ -989,7 +991,11 @@ impl WindowTextSystem {
                     true
                 };
 
-                let font_id = self.resolve_font(&run.font);
+                let font_id = if letter_spacing == Pixels::ZERO {
+                    self.resolve_font(&run.font)
+                } else {
+                    self.resolve_font(&without_optional_ligatures(&run.font))
+                };
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
                     && !decoration_changed
@@ -1010,9 +1016,14 @@ impl WindowTextSystem {
                 run_start += run_len_within_line;
             }
 
-            let layout = self
-                .line_layout_cache
-                .layout_wrapped_line(&line_text, font_size, &font_runs, wrap_width, remaining);
+            let layout = self.line_layout_cache.layout_wrapped_line(
+                &line_text,
+                font_size,
+                letter_spacing,
+                &font_runs,
+                wrap_width,
+                remaining,
+            );
             remaining = remaining.map(|rows| rows - layout.row_count());
 
             lines.push(WrappedLine {
@@ -1140,6 +1151,27 @@ impl WindowTextSystem {
 struct FontIdWithSize {
     font_id: FontId,
     font_size: Pixels,
+}
+
+/// `font` without its optional ligatures, which CSS doesn't form in letter-spaced text so that
+/// every character gets its space. Required ligatures, such as `rlig`, stay.
+fn without_optional_ligatures(font: &Font) -> Font {
+    const OPTIONAL_LIGATURES: [FontFeatureTag; 3] = [
+        FontFeatureTag::expect_valid(*b"liga"),
+        FontFeatureTag::expect_valid(*b"clig"),
+        FontFeatureTag::expect_valid(*b"dlig"),
+    ];
+    let features = font
+        .features
+        .tag_value_list()
+        .iter()
+        .copied()
+        .filter(|(tag, _)| !OPTIONAL_LIGATURES.contains(tag))
+        .chain(OPTIONAL_LIGATURES.map(|tag| (tag, 0)));
+    Font {
+        features: FontFeatures::new(features),
+        ..font.clone()
+    }
 }
 
 /// A handle into the text system, which can be used to compute the wrapped layout of text
