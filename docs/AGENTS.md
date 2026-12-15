@@ -5,7 +5,7 @@ Read this before writing a GVE video. A video is one TSX file: a component that 
 ## The contract
 
 - `scene.tsx` exports `meta` and a default component. The component runs **once per frame**, in any order, maybe in parallel processes.
-- **Seconds everywhere**: `meta.duration`, `useTime()`, `<Sequence from duration>`, `delay`, `trimStart`. Frames only exist for `useFrame()` and `meta.fps`. The one exception: `gve render --range A..B` takes frame numbers.
+- **Seconds everywhere**: `meta.duration`, `useTime()`, `<Sequence from duration>`, `delay`, `trimStart`. Frames only exist for `useFrame()` and `meta.fps`. The one exception: `gve render --range A..B` takes frame numbers (or seconds with a unit: `--range 2s..4s`).
 - **No state.** Derive everything from time. `useState`, `useEffect` and `useRef` throw. Don't mutate module-level variables while rendering (module-level constants are fine).
 - **Deterministic.** `Math.random()` is seeded per frame (use `random(seed)` for values that must stay put across frames). `Date.now()` is 0. There's no network or filesystem access from scripts.
 - Fonts come only from the binary or from the project's `fonts/` folder (`font-[Inter]`). Bundled: IBM Plex Sans (`font-sans`, the default) in weights 300/400/500/600/700, IBM Plex Serif (`font-serif`) and Lilex (`font-mono`) in 400/700, with italics where they exist. A weight that isn't there falls back to the nearest one, with a warning.
@@ -41,10 +41,54 @@ Media and image `src` paths are relative to the project folder; imports are rela
 
 ## The work loop
 
-1. Write `scene.tsx` (or copy a template, below).
-2. Look: `gve frame scene.tsx --t 2.5 -o /tmp/f.png`, then open the PNG. Check at least the start, the middle of each scene, and every transition.
-3. Fix spacing, contrast, overflow, timing. Repeat.
-4. Render: `gve render scene.tsx -o out.mp4` (`--quality draft` for quick previews, `--range A..B` for frames A to B, `--format mov-prores4444|webm-vp9-alpha|png-seq|gif` for alpha; `gve frame --transparent` for a transparent PNG).
+1. Start: `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`). It writes the scene, this guide, `gve.d.ts` and a `tsconfig.json`, so `tsc -p my-video` type-checks the scene.
+2. Check: `gve check scene.tsx`. Fix everything it reports; it exits 1 on errors.
+3. Look: `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png` at the times that look wrong.
+4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box with its position and what's wrong with it.
+5. Repeat 2–4 until `gve check` is clean and the sheet looks right. Then render: `gve render scene.tsx -o out.mp4`.
+
+### Commands
+
+Every command takes `--json` for machine-readable output on stdout. Times are seconds (`2.5` or `2.5s`).
+
+| Command | What it does |
+|---|---|
+| `gve new <dir> [--template NAME]` | A project folder from a template (default `blank`). The folder must be new or empty. |
+| `gve check <scene>` | Lays out frames every 0.5 s, plus each sequence's first and last frame and the last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and how to fix it. Exit 1 on errors. |
+| `gve sheet <scene> [--every 1s \| --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]` | A contact sheet: frames in a grid, each labelled with its time and the active sequences' names. By default about 12 frames spread over the video plus each top-level sequence's start; tiles are 480 px on their long side. `--at` times must be inside the video. |
+| `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent]` | One frame as a PNG. `--scale 0.5` renders it at half size, faster. |
+| `gve inspect <scene> --t T` | The laid-out boxes as a tree: path, `x,y w×h` in video px after transforms (the box it paints in), text, and flags. |
+| `gve render <scene> [-o out.mp4] [--range A..B \| --range 2s..4s] [--quality …] [--format …]` | The video. `--quality draft` for quick previews; `--range` in frames, or seconds with a unit; `--format mov-prores4444\|webm-vp9-alpha\|png-seq\|gif` for alpha (`gve frame --transparent` for a transparent PNG). |
+| `gve probe <media>` | A media file's duration, video size and fps, and audio: for timing cuts against real footage. |
+| `gve types [-o gve.d.ts]` | Writes the type declarations again (after updating `gve`). |
+
+`gve check` reports:
+- **Errors** (exit 1): the scene doesn't load (syntax, imports, `meta`); a frame throws (with the source line); a frame can't be drawn (a missing video or audio file, a shared media key); a `<Sequence>` that starts after `meta.duration` (usually frames written where seconds belong); **nondeterminism**: a time rendered again in a fresh scene gives a different tree (module-level state).
+- **Warnings**:
+  - `style` and `asset`: unknown classes and style keys; missing images and SVGs; fonts that aren't there.
+  - `overflow`: text whose lines stick out of its box; anything laid out in flow that sticks out of the nearest ancestor with a set size (`w-*`, `h-*`, `size-*`) along that axis; a full-frame box with more content than room (it runs off the canvas). Absolutely positioned boxes and their content are placed on purpose and don't count.
+  - `clipped`: text partly cut by an `overflow-hidden` ancestor. `truncated`: text cut short by `truncate` or `line-clamp-*`.
+  - `offscreen` / `partly-offscreen`: text off the canvas, and unrotated, unscaled boxes cut by its edge (a background that bleeds past every edge is fine).
+  - `overlap`: two visible text blocks drawn over each other (not while a transition shows two scenes).
+  - `contrast`: text below 3:1 against a solid background behind it (an opaque ancestor background, with translucent ones composited over it; skipped over gradients, images and video).
+  - `playback-rate` (a media key whose rate changes), `rotated-clip` (`overflow-hidden` on a rotated element clips to its bounding box), `audio-cut` (audio still playing when the video ends), `slow` (JS and layout over 25 ms a frame).
+- Only the outermost box with a problem is reported; what's inside it follows from it. Offscreen, clipped, overlap and contrast problems must stay put (the same in two samples about 0.5 s apart), so text sliding in or out, rolling digits, reveals and fades aren't reported. Overflow and truncation are relative to their box, so they're reported at once, even under a camera move.
+
+`gve inspect` flags: `offscreen` (entirely outside the canvas), `partly-offscreen`, `clipped` (partly cut by an ancestor's `overflow-hidden`), `hidden` (entirely hidden by one), `truncated` (text cut short by `truncate` or `line-clamp-*`), `overflow` (as above), `zero-size`, `transparent` (opacity 0, its own or an ancestor's), `rotated-clip`. Bounds are the box each element paints in after transforms (for a rotated box, its axis-aligned bounds). The JSON always has every key: `name`, `text` (`null` when absent), `flags` and `children` (`[]`).
+
+```
+$ gve check scene.tsx
+warning[overflow] t=0.00s #card > text[0] "Revenue grew forty percent across every region this year"
+  text sticks out 80px past the bottom of #card, which has a set size
+  fix: give it more room or make it smaller; let text wrap (no whitespace-nowrap; min-w-0 on flex items), and don't fix the height of boxes that hold text
+scene.tsx: 0 errors, 1 warning in 5 frames (0.00–1.97s)
+
+$ gve inspect scene.tsx --t 1
+t=1.00s on 640×360: x,y w×h in video px, after transforms
+div[0] 0,0 640×360
+  #card 200,140 240×80
+    text[0] 216,156 208×128 [overflow] "Revenue grew forty percent across every region t…"
+```
 
 `gve render` ends with one line of timings, averaged per frame: `frames=… total=…s (… fps) | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms for the two together at 1080p.
 
@@ -257,10 +301,11 @@ export default function Video() {
 
 ## Templates
 
-Copy a folder from `templates/`, then edit. Each renders as is.
+`gve new <dir> --template NAME`, then edit. Each renders as is and checks clean.
 
 | Template | Format | What's in it |
 |---|---|---|
+| `blank` | 16:9, 4 s | A title and subtitle that rise in over a dark gradient. |
 | `explainer` | 16:9, 19 s | Title → three points with icons → bar chart → outro; karaoke captions from `words.json`. |
 | `vertical-short` | 9:16, 13 s | Popping hook, three quick beats, CTA, boxed captions, progress bar; safe margins for platform UI. |
 | `product-launch` | 16:9, 16 s | Logo reveal → feature slides (callout, chart, code) → CTA. |

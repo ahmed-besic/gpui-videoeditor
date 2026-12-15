@@ -6,7 +6,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+cpal = "0.18"
 gpui = { path = "../../vendor/gpui/crates/gpui", default-features = false, features = ["test-support"] }
+gpui_platform = { path = "../../vendor/gpui/crates/gpui_platform", default-features = false, features = ["font-kit", "runtime_shaders", "x11"] }
 gpui_renderer_wgpu = { path = "../../vendor/gpui/crates/gpui_renderer_wgpu", features = ["headless-renderer"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 oxc = { version = "0.163", default-features = false, features = ["codegen", "isolated_declarations", "semantic", "transformer"] }

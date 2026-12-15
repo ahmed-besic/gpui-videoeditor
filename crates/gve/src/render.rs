@@ -21,8 +21,8 @@ use gpui::{
 use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
 
 use crate::{
-    assets::{self, Assets},
-    bridge::Bridge,
+    assets::{self, Assets, Warning},
+    bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
     media::{self, AudioEvent, Format},
     tree::Node,
@@ -197,13 +197,16 @@ fn x264_threads() -> u32 {
 /// paints the same frame.
 struct Root {
     tree: Option<Node>,
+    /// Set while `Renderer::inspect` draws.
+    probes: Option<Probes>,
 }
 
 impl Render for Root {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let children = match &self.tree {
-            Some(tree) => Bridge::new(cx).root(tree),
-            None => Vec::new(),
+        let children = match (&self.tree, &self.probes) {
+            (Some(tree), None) => Bridge::new(cx).root(tree),
+            (Some(tree), Some(probes)) => Bridge::new(cx).probing(probes.clone()).root(tree),
+            (None, _) => Vec::new(),
         };
         // The page: a block with Tailwind's base text style.
         div()
@@ -223,7 +226,6 @@ pub struct Renderer {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
     root: Entity<Root>,
-    meta: Meta,
     transparent: bool,
     pub timings: Timings,
 }
@@ -280,7 +282,10 @@ impl Renderer {
         let canvas = size(meta.width as f32, meta.height as f32);
         cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families, faces, canvas)));
         let window_size = canvas.map(px);
-        let window = cx.open_window(window_size, |_, cx| cx.new(|_| Root { tree: None }))?;
+        let window = cx.open_window(window_size, |_, cx| cx.new(|_| Root {
+                tree: None,
+                probes: None,
+            }))?;
         let root = window.entity(&cx).context("window has no root view")?;
         let window = window.into();
         // The test window defaults to a 2x display; one logical pixel must be one video pixel.
@@ -289,7 +294,6 @@ impl Renderer {
             cx,
             window,
             root,
-            meta,
             transparent,
             timings: Timings::default(),
         })
@@ -304,8 +308,43 @@ impl Renderer {
             false => PixelPipe::Bgra,
         };
         let mut pixels = Vec::new();
-        self.render_frame_into(tree, pipe, &mut pixels)?;
-        BgraImage::from_bgra(self.meta.width, self.meta.height, pixels)
+        let (width, height) = self.render_frame_into(tree, pipe, &mut pixels)?;
+        BgraImage::from_bgra(width, height, pixels)
+    }
+
+    /// Rasterizes later frames at `scale` times the video size (Studio's smaller previews).
+    /// Layout stays in video pixels; 1.0, the default, is the exported frame.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.cx.simulate_window_scale_factor_change(self.window, scale);
+    }
+
+    /// Lays `tree` out and paints it without reading pixels back, recording every element's and
+    /// text block's box.
+    pub fn inspect(&mut self, tree: Node) -> Result<Vec<Measured>> {
+        let probes = Probes::default();
+        self.root
+            .update(&mut self.cx, |root, _| root.probes = Some(probes.clone()));
+        let drawn = self.draw_tree(tree);
+        self.root.update(&mut self.cx, |root, _| root.probes = None);
+        drawn?;
+        Ok(std::mem::take(&mut probes.borrow_mut().boxes))
+    }
+
+    /// From now on, keeps warnings for `take_warnings` instead of printing them.
+    pub fn collect_warnings(&mut self) {
+        self.cx
+            .update(|cx| cx.global_mut::<Assets>().collected = Some(Vec::new()));
+    }
+
+    /// The warnings collected since the last call.
+    pub fn take_warnings(&mut self) -> Vec<Warning> {
+        self.cx.update(|cx| {
+            cx.global_mut::<Assets>()
+                .collected
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+        })
     }
 
     fn draw_tree(&mut self, tree: Node) -> Result<()> {
@@ -322,15 +361,23 @@ impl Renderer {
         }
     }
 
-    fn render_frame_into(&mut self, tree: Node, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
+    /// Returns the frame's size in device pixels.
+    fn render_frame_into(
+        &mut self,
+        tree: Node,
+        pipe: PixelPipe,
+        dst: &mut Vec<u8>,
+    ) -> Result<(u32, u32)> {
         let start = Instant::now();
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
 
         let mut convert_dur = Duration::ZERO;
+        let mut size = (0, 0);
         self.cx
             .capture_screenshot_with(self.window, |mapped, width, height, stride, is_rgba| {
                 let c_start = Instant::now();
+                size = (width, height);
                 match pipe {
                     PixelPipe::Yuv420p => {
                         bgra_to_yuv420p(mapped, width, height, stride, is_rgba, dst);
@@ -353,7 +400,7 @@ impl Renderer {
         timings.layout_paint += after_draw - start;
         timings.color_convert += convert_dur;
         timings.gpu_readback += (after_readback - after_draw).saturating_sub(convert_dur);
-        Ok(())
+        Ok(size)
     }
 }
 

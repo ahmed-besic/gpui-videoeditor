@@ -23,10 +23,6 @@ use rquickjs::{
 };
 use serde::Deserialize;
 
-#[allow(
-    unused_imports,
-    reason = "the CLI wires up gve.d.ts in a later milestone"
-)]
 pub use transpile::declarations;
 use transpile::{LIBRARY, Transpiled, code_frame, transpile};
 

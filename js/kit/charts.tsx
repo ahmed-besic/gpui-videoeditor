@@ -342,6 +342,13 @@ export type ProgressBarProps = {
   barClass?: string;
 };
 
+/** Whether `cls` sizes a box's width itself: `w-*`, `size-*`, or insets on both sides. A default
+ * `w-full` would win over insets (`inset-x-[8%]` plus `w-full` sticks out on the right). */
+const setsWidth = (cls: string): boolean => {
+  const has = (prefix: RegExp) => cls.split(/\s+/).some((c) => prefix.test(c));
+  return has(/^-?(w-|size-|inset-x-|inset-(?!y-))/) || (has(/^-?left-/) && has(/^-?right-/));
+};
+
 /**
  * A rounded bar that fills up: with time by default (a video progress bar), or to a fixed `value`.
  * @example <ProgressBar class="absolute bottom-0 inset-x-0 h-2 rounded-none" />
@@ -351,7 +358,7 @@ export function ProgressBar({ value, delay = 0, duration, class: cls, barClass =
   const length = duration ?? useVideo().duration;
   const progress = value ?? ramp(t, delay, length, Easing.linear);
   return (
-    <div class={cx("h-3 w-full rounded-full bg-white/15 overflow-hidden", cls)}>
+    <div class={cx("h-3 rounded-full bg-white/15 overflow-hidden", !setsWidth(cls ?? "") && "w-full", cls)}>
       <div class={cx("h-full rounded-full", barClass)} style={{ width: pct(Math.min(1, Math.max(0, progress))) }} />
     </div>
   );

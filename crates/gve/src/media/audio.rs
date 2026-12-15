@@ -113,7 +113,7 @@ pub fn mix(events: &[AudioEvent], fps: f64, duration: f64, wav: &Path) -> Result
 }
 
 /// The mix as interleaved stereo samples.
-pub(super) fn mix_samples(events: &[AudioEvent], fps: f64, duration: f64) -> Result<Vec<f32>> {
+pub fn mix_samples(events: &[AudioEvent], fps: f64, duration: f64) -> Result<Vec<f32>> {
     let total = (duration * SR).round() as usize;
     let boundary = |frame: u32| (f64::from(frame) * SR / fps).round() as usize;
     let mut tracks: BTreeMap<&str, BTreeMap<u32, &AudioEvent>> = BTreeMap::new();

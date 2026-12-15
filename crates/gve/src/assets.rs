@@ -4,7 +4,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map},
-    fs,
+    fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Component, Path, PathBuf},
@@ -183,8 +183,27 @@ pub struct Assets {
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
     /// a shared media key); it must not be captured.
     failure: Option<String>,
-    /// Diagnostics already printed; each prints once per run.
+    /// Diagnostics already reported; each is reported once per run.
     reported: HashSet<String>,
+    /// Where warnings go instead of stderr while `gve check` collects them.
+    pub collected: Option<Vec<Warning>>,
+}
+
+/// A problem with a frame's input that doesn't stop it: where, and what (with the fix).
+#[derive(Clone, Debug)]
+pub struct Warning {
+    pub about: About,
+    /// An element path (`div[0] > span[2]`, `#id`).
+    pub at: String,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// A class or style key.
+    Style,
+    /// An image, SVG, video or font.
+    Asset,
 }
 
 struct Decoder {
@@ -231,13 +250,30 @@ impl Assets {
             media_keys: HashSet::new(),
             failure: None,
             reported: HashSet::new(),
+            collected: None,
         }
     }
 
-    /// Prints `line` to stderr unless `key` was reported before.
-    pub fn report(&mut self, key: String, line: impl FnOnce() -> String) {
-        if self.reported.insert(key) {
-            eprintln!("{}", line());
+    /// Reports a warning about `at` unless `key` was reported before: to stderr, or to
+    /// `collected` while it's set.
+    pub fn report(
+        &mut self,
+        key: String,
+        about: About,
+        at: impl fmt::Display,
+        message: impl FnOnce() -> String,
+    ) {
+        if !self.reported.insert(key) {
+            return;
+        }
+        let warning = Warning {
+            about,
+            at: at.to_string(),
+            message: message(),
+        };
+        match &mut self.collected {
+            Some(warnings) => warnings.push(warning),
+            None => eprintln!("warning: {}: {}", warning.at, warning.message),
         }
     }
 
