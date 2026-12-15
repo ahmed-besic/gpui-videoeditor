@@ -818,7 +818,7 @@ impl MetalRenderer {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
                 // Blurs are only drawn by the wgpu renderer.
-                PrimitiveBatch::BackdropBlurs(_) => {}
+                PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => {}
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
             }
         }

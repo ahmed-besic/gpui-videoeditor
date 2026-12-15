@@ -94,7 +94,10 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     pub backdrop_blurs: Vec<BackdropBlur>,
+    pub effect_layers: Vec<EffectLayer>,
     animations: Vec<SpriteAnimation>,
+    /// The scenes that the effect layers being painted interrupted, innermost last.
+    effect_parents: Vec<Scene>,
 }
 
 #[expect(missing_docs)]
@@ -114,7 +117,9 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.backdrop_blurs.clear();
+        self.effect_layers.clear();
         self.animations.clear();
+        self.effect_parents.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -200,6 +205,56 @@ impl Scene {
             self.paint_operations = paint_operations;
         }
         self.paint_operations.push(PaintOperation::EndLayer);
+    }
+
+    /// Starts an effect layer: what is inserted until [`Self::pop_effect_layer`] is drawn
+    /// into an offscreen texture, which is then filtered and composited as one primitive.
+    ///
+    /// The layer is its own scene, with its own drawing order. Its paint operations stay in
+    /// this scene's, between markers, so that replaying them builds the layer again.
+    pub fn push_effect_layer(&mut self) {
+        self.paint_operations.push(PaintOperation::StartEffectLayer);
+        let mut parent = std::mem::take(self);
+        self.paint_operations = std::mem::take(&mut parent.paint_operations);
+        self.effect_parents = std::mem::take(&mut parent.effect_parents);
+        self.effect_parents.push(parent);
+    }
+
+    /// Ends the effect layer started last and inserts it with `effect`.
+    ///
+    /// The layer takes its place in the drawing order when it ends, rather than when an
+    /// enclosing [`Self::push_layer`] layer ends, so it shouldn't be painted in one.
+    pub fn pop_effect_layer(&mut self, effect: LayerEffect) {
+        let Some(mut parent) = self.effect_parents.pop() else {
+            debug_assert!(false, "unbalanced effect layers");
+            return;
+        };
+        parent.paint_operations = std::mem::take(&mut self.paint_operations);
+        parent.effect_parents = std::mem::take(&mut self.effect_parents);
+        let mut scene = std::mem::replace(self, parent);
+        self.paint_operations
+            .push(PaintOperation::EndEffectLayer(effect));
+        scene.finish();
+
+        let Some(painted) = scene.primitive_bounds.union() else {
+            return;
+        };
+        // A Gaussian is negligible past three standard deviations.
+        let bounds = painted.dilate(ScaledPixels((effect.blur_radius.0 * 3.).ceil()));
+        let clipped_bounds = bounds.intersect(&effect.content_mask.bounds);
+        if clipped_bounds.is_empty() {
+            return;
+        }
+        let kind = PrimitiveKind::EffectLayer;
+        let order = self
+            .primitive_bounds
+            .insert(clipped_bounds, kind, kind.max_shared_kind());
+        self.effect_layers.push(EffectLayer {
+            order,
+            bounds,
+            effect,
+            scene,
+        });
     }
 
     fn insert_layer(&mut self, layer: Layer, paint_operations: &[PaintOperation]) {
@@ -372,6 +427,14 @@ impl Scene {
                     self.pop_layer();
                     operations = rest;
                 }
+                PaintOperation::StartEffectLayer => {
+                    self.push_effect_layer();
+                    operations = rest;
+                }
+                PaintOperation::EndEffectLayer(effect) => {
+                    self.pop_effect_layer(*effect);
+                    operations = rest;
+                }
             }
         }
     }
@@ -441,6 +504,7 @@ impl Scene {
             .sort_by_key(|native_view| native_view.order);
         self.keep_first_painted_native_views();
         self.backdrop_blurs.sort_by_key(|blur| blur.order);
+        self.effect_layers.sort_by_key(|layer| layer.order);
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -507,14 +571,16 @@ impl Scene {
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
             native_views_iter: self.native_views.iter().peekable(),
+            effect_layers_start: 0,
+            effect_layers_iter: self.effect_layers.iter().peekable(),
             backdrop_blurs_start: 0,
             backdrop_blurs_iter: self.backdrop_blurs.iter().peekable(),
         }
     }
 
-    /// Whether drawing the scene takes offscreen passes.
+    /// Whether drawing the scene takes offscreen passes, for backdrop blurs or effect layers.
     pub fn has_effects(&self) -> bool {
-        !self.backdrop_blurs.is_empty()
+        !self.backdrop_blurs.is_empty() || !self.effect_layers.is_empty()
     }
 }
 
@@ -588,6 +654,7 @@ enum PrimitiveKind {
     PolychromeSprite,
     Surface,
     NativeView,
+    EffectLayer,
     BackdropBlur,
 }
 
@@ -614,6 +681,7 @@ impl PrimitiveKind {
             | Self::Underline
             | Self::Surface
             | Self::NativeView
+            | Self::EffectLayer
             | Self::BackdropBlur) => kind,
         }
     }
@@ -625,6 +693,8 @@ pub(crate) enum PaintOperation {
     /// Carries the layer's bounds once it's known to have no nested layers.
     StartLayer(Option<LayerBounds>),
     EndLayer,
+    StartEffectLayer,
+    EndEffectLayer(LayerEffect),
 }
 
 #[derive(Clone)]
@@ -749,6 +819,8 @@ struct BatchIterator<'a> {
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
+    effect_layers_start: usize,
+    effect_layers_iter: Peekable<slice::Iter<'a, EffectLayer>>,
     backdrop_blurs_start: usize,
     backdrop_blurs_iter: Peekable<slice::Iter<'a, BackdropBlur>>,
 }
@@ -792,6 +864,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .peek()
                     .map(|native_view| native_view.order),
                 PrimitiveKind::NativeView,
+            ),
+            (
+                self.effect_layers_iter.peek().map(|layer| layer.order),
+                PrimitiveKind::EffectLayer,
             ),
             (
                 self.backdrop_blurs_iter.peek().map(|blur| blur.order),
@@ -958,6 +1034,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                     native_views_start..native_views_end,
                 ))
             }
+            PrimitiveKind::EffectLayer => {
+                let start = self.effect_layers_start;
+                let mut end = start + 1;
+                self.effect_layers_iter.next();
+                while self
+                    .effect_layers_iter
+                    .next_if(|layer| (layer.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    end += 1;
+                }
+                self.effect_layers_start = end;
+                Some(PrimitiveBatch::EffectLayers(start..end))
+            }
             PrimitiveKind::BackdropBlur => {
                 let start = self.backdrop_blurs_start;
                 let mut end = start + 1;
@@ -1005,6 +1095,8 @@ pub enum PrimitiveBatch {
     },
     Surfaces(Range<usize>),
     NativeViews(Range<usize>),
+    /// Drawn one at a time: each is filtered offscreen, then composited.
+    EffectLayers(Range<usize>),
     /// Drawn one at a time: each reads what is drawn before it.
     BackdropBlurs(Range<usize>),
 }
@@ -1040,6 +1132,7 @@ impl PrimitiveBatch {
             }
             Self::Surfaces(range) => format!("surfaces ({})", range.len()),
             Self::NativeViews(range) => format!("native views ({})", range.len()),
+            Self::EffectLayers(range) => format!("effect layers ({})", range.len()),
             Self::BackdropBlurs(range) => format!("backdrop blurs ({})", range.len()),
         }
     }
@@ -1142,6 +1235,32 @@ impl From<BackdropBlur> for Primitive {
     fn from(blur: BackdropBlur) -> Self {
         Primitive::BackdropBlur(blur)
     }
+}
+
+/// What is done to an effect layer's content when it's composited.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct LayerEffect {
+    /// The standard deviation of a Gaussian blur, in device pixels, like CSS
+    /// `filter: blur()`. Zero for none.
+    pub blur_radius: ScaledPixels,
+    /// The opacity of the layer as a whole.
+    pub opacity: f32,
+    /// Clips the layer after its effect, in device pixels.
+    pub content_mask: ContentMask<ScaledPixels>,
+}
+
+/// Primitives drawn into an offscreen texture, then filtered and composited as one. See
+/// [`Scene::push_effect_layer`].
+pub struct EffectLayer {
+    #[expect(missing_docs)]
+    pub order: DrawOrder,
+    /// Where the effect reads and writes, in device pixels: what is painted in the layer and
+    /// how far its blur spreads it, before `effect.content_mask` clips it.
+    pub bounds: Bounds<ScaledPixels>,
+    #[expect(missing_docs)]
+    pub effect: LayerEffect,
+    /// What is painted in the layer, positioned like the rest of the window.
+    pub scene: Scene,
 }
 
 /// The style of a border.
@@ -1520,6 +1639,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_effect_layer_holds_what_is_painted_in_it_and_replays() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(0.));
+        scene.push_effect_layer();
+        scene.insert_primitive(quad(0.));
+        scene.insert_primitive(underline(20.));
+        let everywhere = Bounds {
+            origin: point(ScaledPixels(-100.), ScaledPixels(-100.)),
+            size: size(ScaledPixels(300.), ScaledPixels(300.)),
+        };
+        scene.pop_effect_layer(LayerEffect {
+            blur_radius: ScaledPixels(2.),
+            opacity: 0.5,
+            content_mask: ContentMask { bounds: everywhere },
+        });
+        scene.insert_primitive(quad(5.));
+        let labels = ["quads (1)", "effect layers (1)", "quads (1)"];
+        assert_eq!(batch_labels(&mut scene), labels);
+        let layer = &scene.effect_layers[0];
+        assert_eq!(
+            (layer.scene.quads.len(), layer.scene.underlines.len()),
+            (1, 1)
+        );
+        // It reaches as far as its blur spreads what's painted in it.
+        let reach = Bounds::from_corners(
+            point(ScaledPixels(-6.), ScaledPixels(-6.)),
+            point(ScaledPixels(36.), ScaledPixels(16.)),
+        );
+        assert_eq!(layer.bounds, reach);
+
+        let mut replayed = Scene::default();
+        replayed.replay(0..scene.len(), &scene);
+        assert_eq!(batch_labels(&mut replayed), labels);
+        assert_eq!(replayed.effect_layers[0].bounds, reach);
+        assert_eq!(replayed.effect_layers[0].scene.underlines.len(), 1);
+    }
+
     fn batch_labels(scene: &mut Scene) -> Vec<String> {
         scene.finish();
         scene.batches().map(|batch| batch.label()).collect()
@@ -1532,7 +1689,10 @@ mod tests {
             .iter()
             .filter_map(|operation| match operation {
                 PaintOperation::StartLayer(bounds) => Some(bounds.is_some()),
-                PaintOperation::Primitive(_) | PaintOperation::EndLayer => None,
+                PaintOperation::Primitive(_)
+                | PaintOperation::EndLayer
+                | PaintOperation::StartEffectLayer
+                | PaintOperation::EndEffectLayer(_) => None,
             })
             .collect()
     }

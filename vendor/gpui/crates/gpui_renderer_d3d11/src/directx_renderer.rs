@@ -547,7 +547,7 @@ impl D3D11Renderer {
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
                 // Blurs are only drawn by the wgpu renderer.
-                PrimitiveBatch::BackdropBlurs(_) => Ok(()),
+                PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => Ok(()),
             }
             .with_context(|| {
                 format!(

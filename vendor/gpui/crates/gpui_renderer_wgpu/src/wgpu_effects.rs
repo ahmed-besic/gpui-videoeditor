@@ -21,6 +21,8 @@ const MIN_LEVEL_SIGMA: f32 = 3.0;
 pub(crate) enum BlurEdge {
     /// Reflected back into the region, as browsers blur a backdrop.
     Mirror = 0,
+    /// Transparent, as CSS blurs an element.
+    Transparent = 1,
 }
 
 /// How a Gaussian blur of standard deviation `sigma` device pixels is drawn: at which level,
@@ -186,6 +188,8 @@ pub(crate) struct EffectTextures {
     /// Two textures per level, which the Gaussian passes alternate between; level `n` is the
     /// target's size halved `n` times, rounded up.
     levels: Vec<[EffectTexture; 2]>,
+    /// What effect layers are drawn into, one per nesting, as large as the target.
+    layers: Vec<EffectTexture>,
 }
 
 impl EffectTextures {
@@ -194,6 +198,7 @@ impl EffectTextures {
             size,
             format,
             levels: Vec::new(),
+            layers: Vec::new(),
         }
     }
 
@@ -206,32 +211,57 @@ impl EffectTextures {
         [self.size.width.0, self.size.height.0].map(|side| (side as u32).div_ceil(1 << level))
     }
 
+    /// The texture effect layers nested `nesting` deep are drawn into, created the first time
+    /// it's needed. Backdrop blurs in them copy from it.
+    pub(crate) fn layer(&mut self, device: &wgpu::Device, nesting: usize) -> &EffectTexture {
+        while self.layers.len() <= nesting {
+            let texture = self.texture(
+                device,
+                "effect_layer_texture",
+                self.level_size(0),
+                wgpu::TextureUsages::COPY_SRC,
+            );
+            self.layers.push(texture);
+        }
+        &self.layers[nesting]
+    }
+
+    fn texture(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        [width, height]: [u32; 2],
+        usage: wgpu::TextureUsages,
+    ) -> EffectTexture {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        EffectTexture { texture, view }
+    }
+
     /// The textures of `level`, created the first time they're needed.
     pub(crate) fn level(&mut self, device: &wgpu::Device, level: usize) -> &[EffectTexture; 2] {
         while self.levels.len() <= level {
-            let [width, height] = self.level_size(self.levels.len());
-            let texture = || {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("blur_texture"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                EffectTexture { texture, view }
-            };
-            self.levels.push([texture(), texture()]);
+            let size = self.level_size(self.levels.len());
+            let texture =
+                || self.texture(device, "blur_texture", size, wgpu::TextureUsages::COPY_DST);
+            let textures = [texture(), texture()];
+            self.levels.push(textures);
         }
         &self.levels[level]
     }

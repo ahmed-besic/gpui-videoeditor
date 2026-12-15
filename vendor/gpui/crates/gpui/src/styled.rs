@@ -770,6 +770,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Blurs this element and its children by a Gaussian with this standard deviation, like
+    /// CSS `filter: blur()`. They're drawn offscreen, so blur sparingly.
+    /// [Docs](https://tailwindcss.com/docs/filter-blur)
+    fn blur(mut self, radius: impl Into<Pixels>) -> Self {
+        self.style().blur = Some(radius.into());
+        self
+    }
+
     /// Moves this element and its children when painted, without changing layout. Fractions
     /// are of the element's own size.
     /// [Docs](https://tailwindcss.com/docs/translate)

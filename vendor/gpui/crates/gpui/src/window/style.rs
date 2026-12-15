@@ -12,8 +12,21 @@ pub struct DebugBelow;
 impl crate::Global for DebugBelow {}
 
 impl Style {
-    /// Paints the background of an element styled with this style.
+    /// Paints the background of an element styled with this style, and calls `continuation`
+    /// to paint its content before the border. With a `blur`, all of it is blurred together.
     pub fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
+        window.paint_blurred(self.blur, |window| {
+            self.paint_unblurred(bounds, window, cx, continuation)
+        })
+    }
+
+    fn paint_unblurred(
         &self,
         bounds: Bounds<Pixels>,
         window: &mut Window,

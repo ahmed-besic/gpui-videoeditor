@@ -13,18 +13,18 @@ use crate::{
     CursorHideMode, CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId,
     EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId,
     GpuSpecs, HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
-    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId,
-    PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems,
-    Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
-    SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
-    SystemWindowTab, SystemWindowTabController, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility,
+    KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayerEffect, LayoutId, Modifiers,
+    ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
+    NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
+    PromptLevel, Quad, Rems, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+    RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
+    ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
+    SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, Task,
+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
+    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
@@ -5470,6 +5470,37 @@ impl Window {
             transformation: self.primitive_transformation(),
             opacity: self.element_opacity(),
         });
+    }
+
+    /// Paints what `f` paints into an offscreen layer that is then blurred, like CSS
+    /// `filter: blur()`, and composited as one at the element opacity. `radius` is the
+    /// Gaussian's standard deviation.
+    ///
+    /// What is painted in the layer is clipped by the content mask after it's blurred, not
+    /// before, and its text is drawn without subpixel antialiasing.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_blurred<R>(&mut self, radius: Pixels, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_paint();
+        if radius <= Pixels::ZERO {
+            return f(self);
+        }
+        let effect = LayerEffect {
+            blur_radius: self.blur_radius(radius),
+            opacity: self.element_opacity,
+            content_mask: self.snapped_content_mask(),
+        };
+        let content_mask_stack = mem::take(&mut self.content_mask_stack);
+        let element_opacity = mem::replace(&mut self.element_opacity, 1.);
+        // Subpixel text doesn't write alpha, which a layer starting transparent needs.
+        let can_use_subpixel_rendering = mem::replace(&mut self.can_use_subpixel_rendering, false);
+        self.next_frame.scene.push_effect_layer();
+        let result = f(self);
+        self.next_frame.scene.pop_effect_layer(effect);
+        self.content_mask_stack = content_mask_stack;
+        self.element_opacity = element_opacity;
+        self.can_use_subpixel_rendering = can_use_subpixel_rendering;
+        result
     }
 
     /// A blur's standard deviation in device pixels, which scales with the transformation like

@@ -737,6 +737,21 @@ impl BoundsTree {
         self.search_stack.clear();
     }
 
+    /// The union of every bounds inserted since the tree was cleared.
+    pub(super) fn union(&self) -> Option<Bounds<ScaledPixels>> {
+        let bounds = self.scene_bounds.as_ref()?;
+        let corner = |x, y| {
+            crate::point(
+                ScaledPixels(decode_scaled_pixels(x)),
+                ScaledPixels(decode_scaled_pixels(y)),
+            )
+        };
+        Some(Bounds::from_corners(
+            corner(bounds.min_x, bounds.min_y),
+            corner(bounds.max_x, bounds.max_y),
+        ))
+    }
+
     /// Inserts bounds of the given kind into the tree and returns its assigned
     /// ordering.
     ///
