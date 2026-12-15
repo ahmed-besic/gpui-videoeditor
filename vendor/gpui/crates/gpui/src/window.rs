@@ -3374,20 +3374,14 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
-    /// Submits the current frame's scene for headless rendering and async readback.
+    /// Renders the current frame's scene and invokes `callback` with the mapped readback buffer.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn submit_readback(&self) -> anyhow::Result<()> {
-        self.platform_window
-            .submit_scene_readback(&self.rendered_frame.scene)
-    }
-
-    /// Waits for the oldest queued headless readback and invokes `callback` with the mapped slice.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn finish_readback_with(
+    pub fn render_to_pixels(
         &self,
         callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        self.platform_window.finish_readback_with(callback)
+        self.platform_window
+            .render_to_pixels(&self.rendered_frame.scene, callback)
     }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their

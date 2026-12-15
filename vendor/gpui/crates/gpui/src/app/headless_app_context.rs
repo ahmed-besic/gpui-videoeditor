@@ -177,20 +177,14 @@ impl HeadlessAppContext {
         app.update_window(window, |_, window, _| window.render_to_image())?
     }
 
-    /// Submits the current window scene for rendering and asynchronous readback.
-    pub fn submit_screenshot(&mut self, window: AnyWindowHandle) -> Result<()> {
-        let mut app = self.app.borrow_mut();
-        app.update_window(window, |_, window, _| window.submit_readback())?
-    }
-
-    /// Waits for the oldest queued screenshot readback and passes the mapped buffer directly to `f`.
-    pub fn finish_screenshot_with(
+    /// Captures a screenshot and passes the mapped pixel buffer directly to `f` without copying.
+    pub fn capture_screenshot_with(
         &mut self,
         window: AnyWindowHandle,
         mut f: impl FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
     ) -> Result<()> {
         let mut app = self.app.borrow_mut();
-        app.update_window(window, |_, window, _| window.finish_readback_with(&mut f))?
+        app.update_window(window, |_, window, _| window.render_to_pixels(&mut f))?
     }
 
     /// Returns the text system.
