@@ -3822,10 +3822,11 @@ impl Window {
         self.invalidator.debug_assert_paint();
         let underline = self.underline(origin, width, style);
         // Exclusions clip in device space, which a transformed underline isn't in.
-        if exclusions.is_empty() || !self.is_untransformed() {
+        if exclusions.is_empty() || !self.is_translation_only() {
             self.next_frame.scene.insert_primitive(underline);
             return;
         }
+        let shift = ScaledPixels(self.paint_offset().x.0 * self.scale_factor);
 
         let bounds = underline.bounds.intersect(&underline.content_mask.bounds);
         if bounds.is_empty() {
@@ -3835,8 +3836,8 @@ impl Window {
         let mut exclusions = exclusions
             .iter()
             .filter_map(|span| {
-                let start = span.start.max(bounds.left());
-                let end = span.end.min(bounds.right());
+                let start = (span.start + shift).max(bounds.left());
+                let end = (span.end + shift).min(bounds.right());
                 (start < end).then_some(start..end)
             })
             .collect::<SmallVec<[_; 4]>>();
@@ -3873,7 +3874,7 @@ impl Window {
         Underline {
             order: 0,
             wave_thickness: self.wave_thickness(style.thickness),
-            bounds: self.underline_bounds(origin, width, style),
+            bounds: self.underline_bounds(origin + self.paint_offset(), width, style),
             content_mask: self.snapped_content_mask(),
             color: style
                 .color
@@ -3881,7 +3882,7 @@ impl Window {
                 .opacity(self.element_opacity()),
             thickness: self.snap_stroke(style.thickness),
             wavy: style.wavy.into(),
-            transformation: self.element_transformation,
+            transformation: self.primitive_transformation(),
         }
     }
 
@@ -4974,14 +4975,42 @@ impl Window {
         self.element_transformation == TransformationMatrix::unit()
     }
 
-    /// How much the transformation scales what is painted, rounded to an eighth so that
-    /// animating it reuses rasterized glyphs.
-    fn glyph_raster_scale(&self) -> f32 {
-        if self.is_untransformed() {
+    /// Whether the transformation only moves what is painted. Then it moves where things are
+    /// painted instead of being carried by their primitives, so they are drawn like
+    /// untransformed content: snapped to device pixels, with subpixel text.
+    #[inline]
+    fn is_translation_only(&self) -> bool {
+        self.element_transformation.rotation_scale == TransformationMatrix::unit().rotation_scale
+    }
+
+    /// How far what is painted moves, when the transformation only moves it.
+    #[inline]
+    fn paint_offset(&self) -> Point<Pixels> {
+        if !self.is_translation_only() {
+            return Point::default();
+        }
+        let [x, y] = self.element_transformation.translation;
+        point(px(x / self.scale_factor), px(y / self.scale_factor))
+    }
+
+    /// The transformation primitives carry. See [`Self::is_translation_only`].
+    #[inline]
+    fn primitive_transformation(&self) -> TransformationMatrix {
+        if self.is_translation_only() {
+            TransformationMatrix::unit()
+        } else {
+            self.element_transformation
+        }
+    }
+
+    /// How much larger the transformation shows what is painted, along its more stretched
+    /// axis, rounded to an eighth so that animating it reuses rasterized glyphs and SVGs.
+    fn raster_scale(&self) -> f32 {
+        if self.is_translation_only() {
             return 1.;
         }
         let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
-        let scale = (xx * yy - xy * yx).abs().sqrt();
+        let scale = xx.hypot(yx).max(xy.hypot(yy));
         ((scale * 8.).round() / 8.).clamp(0.125, 8.)
     }
 
@@ -5329,6 +5358,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
+        let bounds = bounds + self.paint_offset();
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
@@ -5354,7 +5384,7 @@ impl Window {
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
                 pad: 0,
-                transformation: self.element_transformation,
+                transformation: self.primitive_transformation(),
             });
         }
     }
@@ -5372,6 +5402,7 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
+        let bounds = bounds + self.paint_offset();
         let opacity = self.element_opacity();
         let element_bounds = self.cover_bounds(bounds);
         let element_corner_radii = corner_radii.scale(scale_factor);
@@ -5400,7 +5431,7 @@ impl Window {
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: true.into(),
                 pad: 0,
-                transformation: self.element_transformation,
+                transformation: self.primitive_transformation(),
             });
         }
     }
@@ -5462,6 +5493,10 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
+        let quad = PaintQuad {
+            bounds: quad.bounds + self.paint_offset(),
+            ..quad
+        };
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
         let corner_radii =
@@ -5475,7 +5510,7 @@ impl Window {
             corner_radii,
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
-            transformation: self.element_transformation,
+            transformation: self.primitive_transformation(),
             pad: [0; 2],
         };
         self.insert_quad(quad);
@@ -5493,7 +5528,7 @@ impl Window {
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
         // The strips below are cut with content masks, which are in device space, so a
         // transformed quad is drawn whole.
-        if (has_background && is_rectangle) || !self.is_untransformed() {
+        if (has_background && is_rectangle) || !self.is_translation_only() {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -5623,6 +5658,7 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let height = style.thickness;
+        let origin = origin + self.paint_offset();
         let bounds = Bounds {
             origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
             size: size(self.snap_stroke(width), self.snap_stroke(height)),
@@ -5637,7 +5673,7 @@ impl Window {
             thickness: self.snap_stroke(style.thickness),
             color: style.color.unwrap_or_default().opacity(opacity),
             wavy: false.into(),
-            transformation: self.element_transformation,
+            transformation: self.primitive_transformation(),
         });
     }
 
@@ -5688,7 +5724,7 @@ impl Window {
             state.resolved_font = Some((font_id, font_size));
             // Subpixel coverage is only right on the device pixel grid it was rendered for.
             state.subpixel_rendering = self.can_use_subpixel_rendering
-                && self.is_untransformed()
+                && self.is_translation_only()
                 && match self.text_rendering_mode.get() {
                     TextRenderingMode::PlatformDefault => self
                         .text_system()
@@ -5719,9 +5755,9 @@ impl Window {
     ) -> Result<()> {
         // A glyph is rasterized at the size its transformation shows it at, so it stays sharp,
         // and placed in the transformation's local space.
-        let raster_scale = self.glyph_raster_scale();
+        let raster_scale = self.raster_scale();
         let scale_factor = self.scale_factor * raster_scale;
-        let glyph_origin = origin.scale(scale_factor);
+        let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
 
         let quantized_origin = Point::new(
             round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
@@ -5763,7 +5799,7 @@ impl Window {
                     content_mask: state.content_mask,
                     color: state.color,
                     tile,
-                    transformation: self.element_transformation,
+                    transformation: self.primitive_transformation(),
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5773,7 +5809,7 @@ impl Window {
                     content_mask: state.content_mask,
                     color: state.color,
                     tile,
-                    transformation: self.element_transformation,
+                    transformation: self.primitive_transformation(),
                 });
             }
         }
@@ -5809,8 +5845,10 @@ impl Window {
         glyph_id: GlyphId,
         font_size: Pixels,
     ) -> Result<()> {
-        let scale_factor = self.scale_factor;
-        let glyph_origin = origin.scale(scale_factor);
+        // Rasterized at the size it's shown at, like other glyphs.
+        let raster_scale = self.raster_scale();
+        let scale_factor = self.scale_factor * raster_scale;
+        let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
         let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
         let params = RenderGlyphParams {
             font_id,
@@ -5830,7 +5868,8 @@ impl Window {
             let bounds = Bounds {
                 origin: integer_origin + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
-            };
+            }
+            .map(|value| ScaledPixels(value.0 / raster_scale));
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
@@ -5841,7 +5880,7 @@ impl Window {
                 content_mask: state.content_mask,
                 tile,
                 opacity: self.element_opacity,
-                transformation: self.element_transformation,
+                transformation: self.primitive_transformation(),
             });
         }
         Ok(())
@@ -5878,13 +5917,18 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
-        let bounds = self.snap_bounds(bounds);
+        let bounds = self.snap_bounds(bounds + self.paint_offset());
+        // Rasterized at the size the transformation shows it at, so it stays sharp.
+        let raster_scale = self.raster_scale();
 
         let params = RenderSvgParams {
             path,
-            size: bounds.size.map(|pixels| {
-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
-            }),
+            size:
+                bounds.size.map(|pixels| {
+                    DevicePixels::from(
+                        (pixels.0 * raster_scale * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32
+                    )
+                }),
         };
 
         let key = RenderSvgParams {
@@ -5902,7 +5946,9 @@ impl Window {
         };
         let content_mask = self.snapped_content_mask();
         let svg_bounds = Bounds {
-            origin: bounds.center()
+            origin: bounds
+                .center()
+                .map(|value| ScaledPixels(value.0 * raster_scale))
                 - Point::new(
                     ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
                     ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
@@ -5914,7 +5960,8 @@ impl Window {
         };
         let final_bounds = svg_bounds
             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
-            .map_size(|size| size.ceil());
+            .map_size(|size| size.ceil())
+            .map(|value| ScaledPixels(value.0 / raster_scale));
 
         let sprite = MonochromeSprite {
             order: 0,
@@ -5923,13 +5970,13 @@ impl Window {
             content_mask,
             color: color.opacity(element_opacity),
             tile,
-            transformation: self.element_transformation.compose(transformation),
+            transformation: self.primitive_transformation().compose(transformation),
         };
         match animation {
             Some(animation) => self
                 .next_frame
                 .scene
-                .insert_animated_sprite(sprite, animation.after(self.element_transformation)),
+                .insert_animated_sprite(sprite, animation.after(self.primitive_transformation())),
             None => self.next_frame.scene.insert_primitive(sprite),
         }
 
@@ -5955,6 +6002,8 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
+        let bounds = bounds + self.paint_offset();
+        let image_bounds = image_bounds + self.paint_offset();
         let visible_bounds = bounds.intersect(&image_bounds);
         if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
             return Ok(());
@@ -6042,7 +6091,7 @@ impl Window {
             corner_radii,
             tile: sub_tile,
             opacity,
-            transformation: self.element_transformation,
+            transformation: self.primitive_transformation(),
         });
         Ok(())
     }
@@ -11521,6 +11570,31 @@ mod tests {
                     assert_eq!(hole.origin.y.0.fract(), 0., "{message}");
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    fn translation_paints_like_content_laid_out_where_it_moves(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            let bounds = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
+            let offset = point(px(5.3), px(-2.));
+            let translation =
+                crate::TransformationMatrix::unit().translate(offset.scale(window.scale_factor()));
+
+            window.next_frame.scene.clear();
+            window.with_transformation(translation, |window| {
+                window.paint_quad(crate::fill(bounds, crate::red()))
+            });
+            let translated = window.next_frame.scene.quads[0];
+            window.next_frame.scene.clear();
+            window.paint_quad(crate::fill(bounds + offset, crate::red()));
+            let laid_out = window.next_frame.scene.quads[0];
+
+            assert_eq!(
+                translated.transformation,
+                crate::TransformationMatrix::unit()
+            );
+            assert_eq!(translated.bounds, laid_out.bounds);
         });
     }
 

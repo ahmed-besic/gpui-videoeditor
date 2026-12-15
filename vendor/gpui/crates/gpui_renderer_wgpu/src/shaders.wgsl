@@ -225,26 +225,30 @@ fn is_transformed(transform: TransformationMatrix) -> bool {
         || any(transform.translation != vec2<f32>(0.0));
 }
 
-// A vertex of a transformed primitive. Fragments are shaded in its local space, scaled so
-// that local distances are close to device pixels and antialiasing stays one pixel wide.
+// A vertex of a transformed primitive. Fragments are shaded in its local space, with each
+// axis scaled by how much the transformation stretches it, so that local distances are device
+// pixels and antialiasing stays one pixel wide. That is exact for any rotation and scale,
+// and close when a non-uniform scale is rotated within, which shears.
 struct TransformedVertex {
     position: vec4<f32>,
     // The local position, multiplied by `scale`.
     local_position: vec2<f32>,
     // Distances to the content mask, which is in device space.
     clip_distances: vec4<f32>,
-    // Device pixels per local pixel.
-    scale: f32,
+    // Device pixels per local pixel along each local axis.
+    scale: vec2<f32>,
 }
 
 fn transformed_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Bounds,
     transform: TransformationMatrix) -> TransformedVertex {
-    let scale = sqrt(abs(determinant(transform.rotation_scale)));
+    // Rust stores the matrix row-major, so its columns are the images of the local axes.
+    let matrix = transpose(transform.rotation_scale);
+    let scale = vec2<f32>(length(matrix[0]), length(matrix[1]));
     // Outset by a device pixel so that edges, which no longer fall on pixel boundaries, are
     // antialiased on both sides.
-    let margin = 1.0 / max(scale, 1e-6);
+    let margin = 1.0 / max(scale, vec2<f32>(1e-6));
     let local = bounds.origin - margin + unit_vertex * (bounds.size + 2.0 * margin);
-    let device = transpose(transform.rotation_scale) * local + transform.translation;
+    let device = matrix * local + transform.translation;
 
     var out: TransformedVertex;
     out.position = to_device_position_impl(device);
@@ -254,8 +258,13 @@ fn transformed_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Boun
     return out;
 }
 
-fn scale_bounds(bounds: Bounds, scale: f32) -> vec4<f32> {
-    return vec4<f32>(bounds.origin, bounds.size) * scale;
+fn scale_bounds(bounds: Bounds, scale: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(bounds.origin * scale, bounds.size * scale);
+}
+
+// Corners stay circular, so a non-uniform scale rounds them with the shorter radius.
+fn radius_scale(scale: vec2<f32>) -> f32 {
+    return min(scale.x, scale.y);
 }
 
 // Where a fragment of a primitive is shaded: in device space, or in local space if the
@@ -652,7 +661,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     }
 
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
-    var scale = 1.0;
+    var scale = vec2<f32>(1.0);
     if (is_transformed(quad.transformation)) {
         let transformed = transformed_vertex(unit_vertex, quad.bounds, quad.content_mask,
             quad.transformation);
@@ -676,9 +685,9 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.background_color1 = background.color1;
     out.background_tag = background.tag;
     out.bounds = scale_bounds(quad.bounds, scale);
-    out.corner_radii = corners_to_vec4(quad.corner_radii) * scale;
+    out.corner_radii = corners_to_vec4(quad.corner_radii) * radius_scale(scale);
     out.border_widths = vec4<f32>(quad.border_widths.top, quad.border_widths.right,
-        quad.border_widths.bottom, quad.border_widths.left) * scale;
+        quad.border_widths.bottom, quad.border_widths.left) * scale.yxyx;
     out.background_params = vec3<f32>(quad.background.gradient_angle_or_pattern_height,
         quad.background.colors[0].percentage, quad.background.colors[1].percentage);
     out.styles = vec2<u32>(quad.background.color_space, quad.border_style);
@@ -1209,7 +1218,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var shadow = load_shadow(instance_id);
 
     var out = ShadowVarying();
-    var scale = 1.0;
+    var scale = vec2<f32>(1.0);
     if (is_transformed(shadow.transformation)) {
         let transformed = transformed_vertex(unit_vertex, shadow.bounds, shadow.content_mask,
             shadow.transformation);
@@ -1225,18 +1234,20 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
         out.shadow_id = instance_id;
     }
     out.color = hsla_to_rgba(shadow.color);
-    let shape_corner_radii = vec4_to_corners(corners_to_vec4(shadow.shape_corner_radii) * scale);
+    let shape_corner_radii =
+        vec4_to_corners(corners_to_vec4(shadow.shape_corner_radii) * radius_scale(scale));
+    let blur_radius = shadow.blur_radius * sqrt(scale.x * scale.y);
     let blur = prepare_blurred_rounded_rect(shadow.shape_bounds.size * scale, shape_corner_radii,
-                                            shadow.blur_radius * scale);
+                                            blur_radius);
     out.blur_shape = blur.shape;
     out.blur_r1 = blur.r1;
     out.blur_exponent = blur.exponent;
     out.blur_scale = blur.scale;
     out.bounds = scale_bounds(shadow.bounds, scale);
-    out.corner_radii = corners_to_vec4(shadow.corner_radii) * scale;
+    out.corner_radii = corners_to_vec4(shadow.corner_radii) * radius_scale(scale);
     out.shape_bounds = scale_bounds(shadow.shape_bounds, scale);
     out.shape_corner_radii = corners_to_vec4(shape_corner_radii);
-    out.blur_radius_and_inset = vec2<f32>(shadow.blur_radius * scale, f32(shadow.inset));
+    out.blur_radius_and_inset = vec2<f32>(blur_radius, f32(shadow.inset));
     return out;
 }
 
@@ -1495,7 +1506,7 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
         out.bounds = scale_bounds(underline.bounds, scale);
         // A wave without height is a straight line, antialiased on its long edges.
         let wave_thickness = select(0.0, underline.wave_thickness, underline.wavy != 0u);
-        out.thicknesses = vec2<f32>(underline.thickness, wave_thickness) * scale;
+        out.thicknesses = vec2<f32>(underline.thickness, wave_thickness) * scale.y;
     } else {
         let clipped = clip_to_mask(unit_vertex, underline.bounds, underline.content_mask);
         out.position = to_device_position_impl(clipped.position);
@@ -1644,7 +1655,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_poly_sprite(instance_id);
 
     var out = PolySpriteVarying();
-    var scale = 1.0;
+    var scale = vec2<f32>(1.0);
     if (is_transformed(sprite.transformation)) {
         let transformed = transformed_vertex(unit_vertex, sprite.bounds, sprite.content_mask,
             sprite.transformation);
@@ -1668,7 +1679,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     out.opacity = sprite.opacity;
     out.tile_texel_centers = tile_texel_centers(sprite.tile);
     out.bounds = scale_bounds(sprite.bounds, scale);
-    out.corner_radii = corners_to_vec4(sprite.corner_radii) * scale;
+    out.corner_radii = corners_to_vec4(sprite.corner_radii) * radius_scale(scale);
     out.grayscale = sprite.grayscale;
     return out;
 }
