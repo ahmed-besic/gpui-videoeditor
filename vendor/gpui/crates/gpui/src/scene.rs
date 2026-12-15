@@ -152,7 +152,9 @@ impl Scene {
                 continue;
             };
             let pose = animation.transformation.at(elapsed);
-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            sprite.transformation = animation
+                .base_transformation
+                .compose(pose.into_matrix(animation.center, animation.scale_factor));
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
     }
@@ -658,15 +660,16 @@ impl Primitive {
 
     fn transformation(&self) -> TransformationMatrix {
         match self {
+            Primitive::Shadow(shadow) => shadow.transformation,
+            Primitive::Quad(quad) => quad.transformation,
+            Primitive::Underline(underline) => underline.transformation,
             Primitive::MonochromeSprite(sprite) => sprite.transformation,
             Primitive::SubpixelSprite(sprite) => sprite.transformation,
-            Primitive::Shadow(_)
-            | Primitive::Quad(_)
-            | Primitive::Path(_)
-            | Primitive::Underline(_)
-            | Primitive::PolychromeSprite(_)
-            | Primitive::Surface(_)
-            | Primitive::NativeView(_) => TransformationMatrix::unit(),
+            Primitive::PolychromeSprite(sprite) => sprite.transformation,
+            // Paths are transformed before they're binned into tiles.
+            Primitive::Path(_) | Primitive::Surface(_) | Primitive::NativeView(_) => {
+                TransformationMatrix::unit()
+            }
         }
     }
 
@@ -1002,6 +1005,10 @@ pub struct Quad {
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+    /// Maps `bounds` and everything measured in them to device pixels. The
+    /// content mask is already in device pixels.
+    pub transformation: TransformationMatrix,
+    pub pad: [u32; 2], // keep the size a multiple of 16 bytes for the WebGL decoder
 }
 
 impl From<Quad> for Primitive {
@@ -1024,6 +1031,7 @@ pub struct Underline {
     pub color: Hsla,
     pub thickness: ScaledPixels,
     pub wavy: PaddedBool32,
+    pub transformation: TransformationMatrix,
 }
 
 impl From<Underline> for Primitive {
@@ -1046,6 +1054,7 @@ pub struct Shadow {
     pub shape_corner_radii: Corners<ScaledPixels>,
     pub inset: PaddedBool32,
     pub pad: u32, // align to 8 bytes
+    pub transformation: TransformationMatrix,
 }
 
 impl From<Shadow> for Primitive {
@@ -1104,6 +1113,8 @@ pub(crate) struct SpriteAnimation {
     transformation: TimedTransformation,
     center: Point<Pixels>,
     scale_factor: f32,
+    /// The transformation of the element the sprite is painted in.
+    base_transformation: TransformationMatrix,
     base_color: Hsla,
     sprite_index: usize,
 }
@@ -1118,9 +1129,16 @@ impl SpriteAnimation {
             transformation,
             center,
             scale_factor,
+            base_transformation: TransformationMatrix::unit(),
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
         }
+    }
+
+    /// Applies the animation's poses after `transformation`.
+    pub(crate) fn after(mut self, transformation: TransformationMatrix) -> Self {
+        self.base_transformation = transformation;
+        self
     }
 }
 
@@ -1161,6 +1179,7 @@ pub struct PolychromeSprite {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    pub transformation: TransformationMatrix,
 }
 
 impl From<PolychromeSprite> for Primitive {
@@ -1354,7 +1373,35 @@ mod tests {
             color: Hsla::default(),
             thickness: ScaledPixels(1.),
             wavy: false.into(),
+            transformation: TransformationMatrix::unit(),
         }
+    }
+
+    #[test]
+    fn primitives_are_culled_by_their_transformed_bounds() {
+        let moved = |x: f32| {
+            TransformationMatrix::unit().translate(point(ScaledPixels(x), ScaledPixels(0.)))
+        };
+        let mut scene = Scene::default();
+        // Moved into its content mask from outside it.
+        scene.insert_primitive(Quad {
+            content_mask: ContentMask { bounds: square(0.) },
+            transformation: moved(-20.),
+            ..quad(20.)
+        });
+        // Moved out of its content mask.
+        scene.insert_primitive(Quad {
+            transformation: moved(20.),
+            ..quad(0.)
+        });
+        scene.finish();
+
+        let kept = scene
+            .quads
+            .iter()
+            .map(|quad| quad.bounds)
+            .collect::<Vec<_>>();
+        assert_eq!(kept, [square(20.)]);
     }
 
     fn batch_labels(scene: &mut Scene) -> Vec<String> {

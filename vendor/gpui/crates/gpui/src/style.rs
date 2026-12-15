@@ -7,9 +7,10 @@ use std::{
 use crate::{
     AbsoluteLength, Background, BorderStyle, Bounds, ContentMask, Corners, CornersRefinement,
     CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font, FontFallbacks,
-    FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
-    PointRefinement, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle, TextAlign,
-    TextRun, UnderlineStyle, black, phi, point, px, rems, size,
+    FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, IsZero as _, Length, Pixels, Point,
+    PointRefinement, Radians, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle,
+    TextAlign, TextRun, TransformationMatrix, UnderlineStyle, black, phi, point, px, relative,
+    rems, size,
 };
 use gpui_util::{canonical_float_bits, collections::FxHashSet};
 use refineable::Refineable;
@@ -291,6 +292,25 @@ pub struct Style {
 
     /// The opacity of this element
     pub opacity: Option<f32>,
+
+    /// How far this element and its children are moved when painted, like the CSS `translate`
+    /// property. Fractions are of the element's own size. Layout and hit testing ignore it.
+    #[refineable]
+    pub translate: Point<DefiniteLength>,
+
+    /// How far this element and its children are rotated clockwise about the transform
+    /// origin when painted, like the CSS `rotate` property.
+    pub rotate: Radians,
+
+    /// How much this element and its children are scaled about the transform origin when
+    /// painted, like the CSS `scale` property.
+    #[refineable]
+    pub scale: Size<f32>,
+
+    /// The point this element rotates and scales about, like the CSS `transform-origin`
+    /// property. Fractions are of the element's own size. Defaults to its center.
+    #[refineable]
+    pub transform_origin: Point<DefiniteLength>,
 
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
@@ -625,6 +645,33 @@ impl Style {
         }
     }
 
+    /// The transformation, in device pixels, that this style's `translate`, `rotate` and
+    /// `scale` paint an element laid out at `bounds` with. They apply in that order, like
+    /// the CSS properties, with rotation and scale about the transform origin.
+    pub fn transformation(
+        &self,
+        bounds: Bounds<Pixels>,
+        rem_size: Pixels,
+        scale_factor: f32,
+    ) -> TransformationMatrix {
+        let resolve = |length: Point<DefiniteLength>| {
+            point(
+                length.x.to_pixels(bounds.size.width.into(), rem_size),
+                length.y.to_pixels(bounds.size.height.into(), rem_size),
+            )
+        };
+        let translate = resolve(self.translate);
+        if translate.is_zero() && self.rotate.0 == 0. && self.scale == size(1., 1.) {
+            return TransformationMatrix::unit();
+        }
+        let origin = bounds.origin + resolve(self.transform_origin);
+        TransformationMatrix::unit()
+            .translate((origin + translate).scale(scale_factor))
+            .rotate(self.rotate)
+            .scale(self.scale)
+            .translate(origin.scale(-scale_factor))
+    }
+
     /// Get the content mask for this element style, based on the given bounds.
     /// If the element does not hide its overflow, this will return `None`.
     pub fn overflow_mask(
@@ -718,6 +765,10 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            translate: Point::default(),
+            rotate: Radians::default(),
+            scale: size(1., 1.),
+            transform_origin: point(relative(0.5), relative(0.5)),
             grid_rows: None,
             grid_cols: None,
             grid_location: None,
@@ -1388,6 +1439,40 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn transformation_applies_translate_rotate_and_scale_about_the_origin() {
+        let bounds = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
+        let scale_factor = 2.;
+        let cases = [
+            // A quarter turn clockwise about the center takes the top left to the top right.
+            (
+                StyleRefinement::default().rotate(Radians(std::f32::consts::FRAC_PI_2)),
+                bounds.origin,
+                bounds.top_right(),
+            ),
+            // Scaled about the top left, then moved by half the element's width.
+            (
+                StyleRefinement::default()
+                    .scale(2.)
+                    .transform_origin(px(0.), px(0.))
+                    .translate(relative(0.5), px(0.)),
+                bounds.bottom_right(),
+                point(px(60.), px(50.)),
+            ),
+        ];
+        for (refinement, from, to) in cases {
+            let mut style = Style::default();
+            style.refine(&refinement);
+            let transformation = style.transformation(bounds, px(16.), scale_factor);
+            let moved = transformation.apply(from.scale(scale_factor).map(|value| px(value.0)));
+            let expected = to.scale(scale_factor);
+            assert!(
+                (moved.x.0 - expected.x.0).abs() < 1e-3 && (moved.y.0 - expected.y.0).abs() < 1e-3,
+                "{from:?} moved to {moved:?}, not {expected:?}"
+            );
+        }
     }
 
     #[test]

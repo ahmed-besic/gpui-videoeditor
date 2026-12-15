@@ -1,7 +1,8 @@
 use crate::{
     App, Bounds, DevicePixels, FontId, Half, Hsla, LineLayout, Pixels, PlacedLine, Point,
-    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign, UnderlineStyle,
-    Window, WindowTextSystem, WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
+    RenderGlyphParams, Result, SharedString, Size, StrikethroughStyle, TextAlign,
+    TransformationMatrix, UnderlineStyle, Window, WindowTextSystem, WrappedLineLayout, black, fill,
+    point, px, size, underline_y_offset,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -543,12 +544,16 @@ fn paint_line(
 ) -> Result<()> {
     window.invalidator.debug_assert_paint();
     let content_mask = window.content_mask();
-    if is_outside_content_mask(
-        line,
-        decoration_runs,
-        &content_mask.bounds,
-        window.text_system(),
-    ) {
+    // The mask is in window coordinates, which a transformed line isn't laid out in. The
+    // scene still culls its glyphs by their transformed bounds.
+    if window.element_transformation() == TransformationMatrix::unit()
+        && is_outside_content_mask(
+            line,
+            decoration_runs,
+            &content_mask.bounds,
+            window.text_system(),
+        )
+    {
         return Ok(());
     }
 

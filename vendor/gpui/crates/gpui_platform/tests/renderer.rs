@@ -54,6 +54,7 @@ fn gradient_midpoint(
         border_color: from,
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
+        ..Default::default()
     });
     scene.finish();
     let size = Size {
@@ -379,6 +380,7 @@ fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         border_color: color,
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
+        ..Default::default()
     }
 }
 
@@ -401,6 +403,7 @@ fn sprite_scene(tile: AtlasTile, side: f32) -> Scene {
         bounds,
         content_mask: ContentMask { bounds },
         corner_radii: Corners::default(),
+        transformation: TransformationMatrix::unit(),
     });
     scene.finish();
     scene

@@ -1458,6 +1458,7 @@ pub struct Window {
     rendered_entity_stack: Vec<EntityId>,
     element_offset_stack: Vec<Point<Pixels>>,
     element_opacity: f32,
+    element_transformation: TransformationMatrix,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2678,6 +2679,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            element_transformation: TransformationMatrix::unit(),
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -3809,7 +3811,8 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
         let underline = self.underline(origin, width, style);
-        if exclusions.is_empty() {
+        // Exclusions clip in device space, which a transformed underline isn't in.
+        if exclusions.is_empty() || !self.is_untransformed() {
             self.next_frame.scene.insert_primitive(underline);
             return;
         }
@@ -3868,6 +3871,7 @@ impl Window {
                 .opacity(self.element_opacity()),
             thickness: self.snap_stroke(style.thickness),
             wavy: style.wavy.into(),
+            transformation: self.element_transformation,
         }
     }
 
@@ -4862,7 +4866,9 @@ impl Window {
     ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(mask) = mask {
-            let mask = mask.intersect(&self.content_mask());
+            let mask = self
+                .transform_content_mask(mask)
+                .intersect(&self.content_mask());
             self.content_mask_stack.push(mask);
             let result = f(self);
             self.content_mask_stack.pop();
@@ -4920,6 +4926,67 @@ impl Window {
         let result = f(self);
         self.element_opacity = previous_opacity;
         result
+    }
+
+    /// Runs `f` with `transformation`, in device pixels, applied to everything it paints,
+    /// after the transformation already in effect.
+    ///
+    /// Content masks stay axis-aligned in window coordinates: a mask set within `f` clips
+    /// to the bounds of its transformed box. Hit testing ignores the transformation.
+    ///
+    /// This method should only be called during the prepaint or paint phase of element
+    /// drawing, the same in both so that cached views can tell when it changes.
+    pub fn with_transformation<R>(
+        &mut self,
+        transformation: TransformationMatrix,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        if transformation == TransformationMatrix::unit() {
+            return f(self);
+        }
+        let previous = self.element_transformation;
+        self.element_transformation = previous.compose(transformation);
+        let result = f(self);
+        self.element_transformation = previous;
+        result
+    }
+
+    /// The transformation, in device pixels, applied to what elements paint. See
+    /// [`Self::with_transformation`].
+    pub fn element_transformation(&self) -> TransformationMatrix {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        self.element_transformation
+    }
+
+    #[inline]
+    fn is_untransformed(&self) -> bool {
+        self.element_transformation == TransformationMatrix::unit()
+    }
+
+    /// How much the transformation scales what is painted, rounded to an eighth so that
+    /// animating it reuses rasterized glyphs.
+    fn glyph_raster_scale(&self) -> f32 {
+        if self.is_untransformed() {
+            return 1.;
+        }
+        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
+        let scale = (xx * yy - xy * yx).abs().sqrt();
+        ((scale * 8.).round() / 8.).clamp(0.125, 8.)
+    }
+
+    /// The window-space bounds of `mask` once transformed.
+    fn transform_content_mask(&self, mask: ContentMask<Pixels>) -> ContentMask<Pixels> {
+        if self.is_untransformed() {
+            return mask;
+        }
+        let scale_factor = self.scale_factor();
+        let bounds = self
+            .element_transformation
+            .transform_bounds(mask.bounds.scale(scale_factor));
+        ContentMask {
+            bounds: bounds.map(|value| px(value.0 / scale_factor)),
+        }
     }
 
     /// Perform prepaint on child elements in a "retryable" manner, so that any side effects
@@ -5277,6 +5344,7 @@ impl Window {
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
                 pad: 0,
+                transformation: self.element_transformation,
             });
         }
     }
@@ -5322,6 +5390,7 @@ impl Window {
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: true.into(),
                 pad: 0,
+                transformation: self.element_transformation,
             });
         }
     }
@@ -5396,6 +5465,8 @@ impl Window {
             corner_radii,
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
+            transformation: self.element_transformation,
+            pad: [0; 2],
         };
         self.insert_quad(quad);
     }
@@ -5410,7 +5481,9 @@ impl Window {
 
         let is_rectangle =
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
-        if has_background && is_rectangle {
+        // The strips below are cut with content masks, which are in device space, so a
+        // transformed quad is drawn whole.
+        if (has_background && is_rectangle) || !self.is_untransformed() {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -5500,6 +5573,11 @@ impl Window {
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         let color: Background = color.into();
+        let path = if self.is_untransformed() {
+            path
+        } else {
+            path.transformed(self.element_transformation, scale_factor)
+        };
         self.next_frame.scene.insert_primitive(PaintedPath::new(
             path,
             scale_factor,
@@ -5549,6 +5627,7 @@ impl Window {
             thickness: self.snap_stroke(style.thickness),
             color: style.color.unwrap_or_default().opacity(opacity),
             wavy: false.into(),
+            transformation: self.element_transformation,
         });
     }
 
@@ -5597,7 +5676,9 @@ impl Window {
     ) -> PreparedGlyphRun {
         if state.resolved_font != Some((font_id, font_size)) {
             state.resolved_font = Some((font_id, font_size));
+            // Subpixel coverage is only right on the device pixel grid it was rendered for.
             state.subpixel_rendering = self.can_use_subpixel_rendering
+                && self.is_untransformed()
                 && match self.text_rendering_mode.get() {
                     TextRenderingMode::PlatformDefault => self
                         .text_system()
@@ -5626,7 +5707,10 @@ impl Window {
         origin: Point<Pixels>,
         glyph_id: GlyphId,
     ) -> Result<()> {
-        let scale_factor = self.scale_factor;
+        // A glyph is rasterized at the size its transformation shows it at, so it stays sharp,
+        // and placed in the transformation's local space.
+        let raster_scale = self.glyph_raster_scale();
+        let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = origin.scale(scale_factor);
 
         let quantized_origin = Point::new(
@@ -5658,7 +5742,8 @@ impl Window {
             let bounds = Bounds {
                 origin: integer_origin + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
-            };
+            }
+            .map(|value| ScaledPixels(value.0 / raster_scale));
 
             if state.subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
@@ -5668,7 +5753,7 @@ impl Window {
                     content_mask: state.content_mask,
                     color: state.color,
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.element_transformation,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5678,7 +5763,7 @@ impl Window {
                     content_mask: state.content_mask,
                     color: state.color,
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.element_transformation,
                 });
             }
         }
@@ -5746,6 +5831,7 @@ impl Window {
                 content_mask: state.content_mask,
                 tile,
                 opacity: self.element_opacity,
+                transformation: self.element_transformation,
             });
         }
         Ok(())
@@ -5827,13 +5913,13 @@ impl Window {
             content_mask,
             color: color.opacity(element_opacity),
             tile,
-            transformation,
+            transformation: self.element_transformation.compose(transformation),
         };
         match animation {
             Some(animation) => self
                 .next_frame
                 .scene
-                .insert_animated_sprite(sprite, animation),
+                .insert_animated_sprite(sprite, animation.after(self.element_transformation)),
             None => self.next_frame.scene.insert_primitive(sprite),
         }
 
@@ -5946,6 +6032,7 @@ impl Window {
             corner_radii,
             tile: sub_tile,
             opacity,
+            transformation: self.element_transformation,
         });
         Ok(())
     }
