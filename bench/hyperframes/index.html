@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <style>
+      @font-face { font-family: "IBM Plex Sans"; font-weight: 400; src: url("assets/fonts/IBMPlexSans-Regular.ttf"); }
+      @font-face { font-family: "IBM Plex Sans"; font-weight: 600; src: url("assets/fonts/IBMPlexSans-SemiBold.ttf"); }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+      /* Match GPUI's defaults: line-height phi, whitespace kept, IBM Plex Sans. */
+      #root { position: relative; width: 100%; height: 100%; font-family: "IBM Plex Sans"; line-height: 1.618; white-space: pre; }
+      svg { position: absolute; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="10" data-width="1920" data-height="1080"
+      data-no-timeline data-layout-allow-overflow data-layout-allow-overlap></div>
+    <!-- The same bench/scene.js GVE renders. Its frame(t) tree is mirrored onto the DOM on every
+         hf-seek (HyperFrames' plain-JS seek protocol); the DOM is built once and only styles change. -->
+    <script type="module">
+      import frame, { meta } from "./scene.js";
+
+      const root = document.getElementById("root");
+      const SVG = "http://www.w3.org/2000/svg";
+      const px = (v) => (v === undefined ? "" : `${v}px`);
+
+      function create(node) {
+        if (node.type === "path") {
+          const svg = document.createElementNS(SVG, "svg");
+          svg.append(document.createElementNS(SVG, "path"));
+          return svg;
+        }
+        const el = document.createElement("div");
+        if (node.type === "text") el.textContent = node.children.join("");
+        else el.append(...node.children.map(create));
+        return el;
+      }
+
+      function apply(node, el) {
+        const p = node.props;
+        if (node.type === "path") {
+          el.setAttribute("width", p.w);
+          el.setAttribute("height", p.h);
+          el.setAttribute("viewBox", `0 0 ${p.w} ${p.h}`);
+          el.style.left = px(p.x);
+          el.style.top = px(p.y);
+          el.style.transform = `rotate(${p.rotate ?? 0}deg)`;
+          el.firstChild.setAttribute("d", p.d);
+          el.firstChild.setAttribute("fill", p.fill);
+          return;
+        }
+        if (node.type === "text") {
+          el.style.fontSize = px(p.size);
+          el.style.color = p.color ?? "";
+          el.style.fontWeight = p.weight ?? "";
+          return;
+        }
+        const s = el.style;
+        s.position = p.x !== undefined || p.y !== undefined ? "absolute" : "";
+        s.left = px(p.x);
+        s.top = px(p.y);
+        s.width = px(p.w);
+        s.height = px(p.h);
+        s.display = p.flex ? "flex" : "";
+        s.flexDirection = p.flex === "col" ? "column" : p.flex ?? "";
+        s.gap = px(p.gap);
+        s.padding = px(p.p);
+        s.background = p.bg ?? "";
+        s.borderRadius = px(p.radius);
+        s.opacity = p.opacity ?? "";
+        node.children.forEach((child, i) => apply(child, el.children[i]));
+      }
+
+      const args = (t) => ({ t, fps: meta.fps, width: meta.width, height: meta.height });
+      const first = frame(args(0));
+      root.append(create(first));
+      const renderAt = (t) => apply(frame(args(t)), root.firstChild);
+      window.addEventListener("hf-seek", (e) => renderAt(e.detail.time));
+      renderAt(0);
+    </script>
+  </body>
+</html>
