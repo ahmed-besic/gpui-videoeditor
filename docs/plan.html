@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GVE Build Plan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, wide tables scroll in place; milestones read as a timeline ruler. AMOLED single dark theme. */
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --surface: #0b0c10;
+  --line: #1c1e26;
+  --fg: #e8e9ee;
+  --muted: #8b8fa0;
+  --accent: #8ab4ff;
+  --has: #5fd4b0;
+  --patch: #f0b860;
+  --build: #8ab4ff;
+  --later: #6b6f80;
+  --kill: #ff7a7a;
+  --font-display: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 48px 96px;
+}
+main { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: clamp(30px, 6vw, 44px); font-weight: 700; line-height: 1.1; }
+h2 { font-size: 22px; font-weight: 600; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+a { color: var(--accent); }
+code, pre, .mono { font-family: var(--font-mono); font-size: 13px; }
+code { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+.eyebrow { font: 500 12px/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lede { color: var(--muted); font-size: 17px; }
+.muted { color: var(--muted); }
+ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 72ch; }
+li::marker { color: var(--muted); }
+
+header { display: flex; flex-direction: column; gap: 14px; }
+.status { display: inline-flex; gap: 8px; align-items: center; font: 500 12px var(--font-mono); color: var(--patch); }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--patch); }
+
+/* timecode ruler: real frame ticks at 60fps */
+.ruler { height: 18px; border-bottom: 1px solid var(--line);
+  background-image: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 10px),
+                    repeating-linear-gradient(90deg, var(--muted) 0 1px, transparent 1px 60px);
+  background-size: 100% 6px, 100% 12px; background-repeat: no-repeat; background-position: bottom, bottom; opacity: .7; }
+
+.bet { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.bet div { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bet b { font-family: var(--font-display); font-size: 15px; }
+.bet span { color: var(--muted); font-size: 14px; }
+
+pre { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; line-height: 1.55; }
+.k { color: #c792ea; } .s { color: #a5d6a7; } .c { color: var(--later); } .f { color: var(--accent); } .n { color: var(--patch); }
+
+/* architecture flow */
+.flow { display: flex; flex-direction: column; gap: 10px; }
+.lane { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.node { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 8px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+.node small { color: var(--muted); font-size: 12px; }
+.node.gpui { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.arrow { color: var(--muted); font-family: var(--font-mono); }
+.lane-label { font: 500 11px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); width: 100%; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--muted); }
+.chip { display: inline-flex; align-items: center; gap: 6px; font: 500 11px/1 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; padding: 4px 7px; border-radius: 4px; white-space: nowrap; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.has { color: var(--has); background: color-mix(in srgb, var(--has) 12%, transparent); }
+.patch { color: var(--patch); background: color-mix(in srgb, var(--patch) 12%, transparent); }
+.build { color: var(--build); background: color-mix(in srgb, var(--build) 12%, transparent); }
+.later { color: var(--later); background: color-mix(in srgb, var(--later) 16%, transparent); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+th { font: 500 11px var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); background: var(--surface); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; white-space: nowrap; }
+td.cmd { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; font-weight: 400; color: var(--accent); }
+td .chip { margin: 2px 4px 2px 0; }
+
+.milestones { display: flex; flex-direction: column; }
+.ms { display: grid; grid-template-columns: 64px 1fr; gap: 16px; padding: 18px 0; border-top: 1px solid var(--line); }
+.ms:first-child { border-top: 0; }
+.ms .id { font: 600 20px var(--font-mono); color: var(--accent); }
+.ms.spike .id { color: var(--patch); }
+.ms > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.exit { font-size: 14px; color: var(--muted); }
+.exit b { color: var(--fg); font-weight: 600; }
+.kill { color: var(--kill); }
+
+.risks { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+.risk { border-left: 2px solid var(--patch); padding: 4px 0 4px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.risk span { color: var(--muted); font-size: 14px; }
+
+.decisions { counter-reset: d; display: flex; flex-direction: column; gap: 12px; }
+.decision { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.decision span { color: var(--muted); font-size: 14px; }
+
+footer { color: var(--muted); font-size: 13px; }
+@media (max-width: 520px) { .ms { grid-template-columns: 1fr; gap: 6px; } }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <span class="eyebrow">gpui-videoeditor · build plan v1</span>
+  <h1>GVE: agent-written videos, rendered natively by GPUI</h1>
+  <p class="lede">Agents write a video as a TSX function of time. One GPUI binary previews it live and renders it frame by frame to MP4. No Chrome, no Node, no <code>cargo build</code> in the agent loop.</p>
+  <span class="status">Draft. Waiting for Ahmed's feedback before any code.</span>
+  <div class="ruler" aria-hidden="true"></div>
+</header>
+
+<section>
+  <h2>The bet</h2>
+  <div class="bet">
+    <div><b>A video is <code>frame(t)</code></b><span>A pure function. Seeking to any frame is a single call, with no timeline state to keep in sync.</span></div>
+    <div><b>Agents write TSX + Tailwind</b><span>Agents already know it well. QuickJS and oxc are embedded in the binary, so edits hot-reload in milliseconds.</span></div>
+    <div><b>Scripts return data</b><span>The script returns a plain node tree. Rust turns it into GPUI elements, and only the bridge knows about the language.</span></div>
+    <div><b>Files are the truth</b><span>Agents edit files. The CLI gives them eyes (frames, sheets, inspect). There's no MCP editing API.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>What an agent writes</h2>
+  <p class="muted">One file, one default export. Timing comes from <code>t</code> and <code>&lt;Sequence&gt;</code>; nothing animates on its own.</p>
+<pre><span class="k">import</span> { Sequence, interpolate, spring, Captions } <span class="k">from</span> <span class="s">"gve"</span>
+<span class="k">import</span> words <span class="k">from</span> <span class="s">"./voiceover.words.json"</span>
+
+<span class="k">export const</span> meta = { width: <span class="n">1920</span>, height: <span class="n">1080</span>, fps: <span class="n">60</span>, duration: <span class="n">12</span> }
+
+<span class="k">export default function</span> <span class="f">Video</span>({ t }) {
+  <span class="k">return</span> (
+    &lt;div class=<span class="s">"size-full bg-black text-white font-[Inter]"</span>&gt;
+      &lt;audio src=<span class="s">"music.mp3"</span> volume={t &lt; <span class="n">2</span> ? <span class="n">0.8</span> : <span class="n">0.25</span>} /&gt;   <span class="c">// sampled every frame = ducking</span>
+      &lt;audio src=<span class="s">"voiceover.wav"</span> from={<span class="n">2</span>} /&gt;
+      &lt;Sequence from={<span class="n">0</span>} duration={<span class="n">3</span>}&gt;{(t) =&gt; &lt;Title t={t} /&gt;}&lt;/Sequence&gt;
+      &lt;Sequence from={<span class="n">2.5</span>} duration={<span class="n">9.5</span>}&gt;{(t) =&gt; (
+        &lt;div class=<span class="s">"absolute inset-0"</span>&gt;
+          &lt;video src=<span class="s">"demo.mp4"</span> trimStart={<span class="n">4</span>} class=<span class="s">"size-full object-cover"</span> /&gt;
+          &lt;Captions words={words} t={t} look=<span class="s">"karaoke"</span> class=<span class="s">"absolute bottom-24 inset-x-0"</span> /&gt;
+        &lt;/div&gt;
+      )}&lt;/Sequence&gt;
+    &lt;/div&gt;
+  )
+}
+
+<span class="k">function</span> <span class="f">Title</span>({ t }) {
+  <span class="k">const</span> s = <span class="f">spring</span>(t, { damping: <span class="n">14</span> })
+  <span class="k">return</span> &lt;h1 class=<span class="s">"m-auto text-8xl font-bold"</span>
+             style={{ opacity: <span class="f">interpolate</span>(t, [<span class="n">0</span>, <span class="n">0.4</span>], [<span class="n">0</span>, <span class="n">1</span>]), scale: <span class="n">0.9</span> + <span class="n">0.1</span> * s, rotate: (<span class="n">1</span> - s) * <span class="n">-4</span> }}&gt;
+           Ship faster&lt;/h1&gt;
+}</pre>
+</section>
+
+<section>
+  <h2>Architecture</h2>
+  <div class="flow">
+    <div class="lane">
+      <span class="lane-label">Author</span>
+      <div class="node">scene.tsx<small>written by the agent</small></div><span class="arrow">→</span>
+      <div class="node">oxc<small>TSX → JS, source maps</small></div><span class="arrow">→</span>
+      <div class="node">QuickJS<small>runs <code>frame(t)</code></small></div><span class="arrow">→</span>
+      <div class="node">node tree<small>plain data</small></div>
+    </div>
+    <div class="lane">
+      <span class="lane-label">Bridge (Rust)</span>
+      <div class="node">Tailwind parser<small>class → StyleRefinement</small></div><span class="arrow">→</span>
+      <div class="node gpui">GPUI elements<small>div, text, img, svg, path, video frame</small></div><span class="arrow">→</span>
+      <div class="node gpui">GPUI Scene<small>taffy layout, text system</small></div>
+    </div>
+    <div class="lane">
+      <span class="lane-label">Out</span>
+      <div class="node gpui">Studio window<small>live preview, scrub, play</small></div>
+      <span class="arrow">or</span>
+      <div class="node gpui">headless wgpu<small>fake clock, BGRA readback</small></div><span class="arrow">→</span>
+      <div class="node">ffmpeg<small>encode + mux mixed audio</small></div>
+    </div>
+  </div>
+  <p class="muted">Media lives beside the scene. Video and audio are decoded by an <code>ffmpeg</code> subprocess (nothing linked). Audio nodes are collected every frame and mixed in Rust into one WAV, then muxed. Everything ships as one Cargo crate and one binary, <code>gve</code>, with the CLI and Studio as subcommands. The <code>gve</code> JS library is embedded in the binary.</p>
+</section>
+
+<section>
+  <h2>Feature set</h2>
+  <div class="legend">
+    <span><span class="chip has">GPUI has it</span></span>
+    <span><span class="chip patch">Patch GPUI</span></span>
+    <span><span class="chip build">We build</span></span>
+    <span><span class="chip later">Later</span></span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Area</th><th>What the agent gets</th><th>Source</th></tr></thead>
+      <tbody>
+        <tr><td>Layout &amp; style</td><td>Flex, grid, absolute positioning, padding, gap, rounded corners, borders, box shadows, linear gradients, opacity, overflow clip. Tailwind subset with arbitrary values, plus a <code>style</code> prop.</td><td><span class="chip has">has</span><span class="chip build">parser</span></td></tr>
+        <tr><td>Text</td><td>Project fonts (bundled, never system), weight, italic, size, line height, alignment, truncation, per-word color runs. <code>measureText()</code> to fit and wrap. Letter-spacing.</td><td><span class="chip has">has</span><span class="chip patch">tracking</span></td></tr>
+        <tr><td>Images &amp; vectors</td><td>PNG, JPG, WebP, GIF. Full-color SVG through resvg. <code>&lt;path d&gt;</code> with fill and stroke, and draw-on (trimmed paths).</td><td><span class="chip has">has</span><span class="chip build">trim</span></td></tr>
+        <tr><td>Motion</td><td>Translate, rotate and scale with a transform origin on <em>every</em> element, including text and images. Group opacity. Motion blur by averaging subframes.</td><td><span class="chip patch">transforms</span><span class="chip build">blur</span></td></tr>
+        <tr><td>Animation library</td><td><code>interpolate</code>, <code>spring</code>, cubic-bezier and named easings, <code>stagger</code>, <code>seeded random</code>, <code>noise</code>. Pure JS, deterministic.</td><td><span class="chip build">JS</span></td></tr>
+        <tr><td>Time structure</td><td><code>&lt;Sequence&gt;</code>, <code>&lt;Series&gt;</code> (back to back), <code>&lt;Loop&gt;</code>. Transitions: fade, slide, push, wipe, zoom. Sequences always leave a marker in the tree, so the timeline is visible at any <code>t</code>.</td><td><span class="chip build">JS</span></td></tr>
+        <tr><td>Video clips</td><td><code>&lt;video&gt;</code> with trim, speed, loop, volume and object-fit. Frame-accurate decode, scaled at decode time. Frames are uploaded as images and freed with <code>drop_image</code>.</td><td><span class="chip build">ffmpeg</span></td></tr>
+        <tr><td>Audio</td><td>Music, voiceover, SFX and clip audio. Volume as any function of <code>t</code> (fades, ducking). Mixed with sample accuracy. Studio plays it back in sync.</td><td><span class="chip build">mixer</span></td></tr>
+        <tr><td>Captions</td><td>Word-timestamp JSON, SRT or VTT into <code>&lt;Captions&gt;</code> with looks: karaoke, pop-in, line-by-line, highlight box.</td><td><span class="chip build">JS</span></td></tr>
+        <tr><td>Data &amp; charts</td><td>Import JSON and CSV. DOM-free npm ESM packages (d3-scale, d3-shape → <code>path d</code>). Chart components in the starter kit.</td><td><span class="chip build">resolver</span></td></tr>
+        <tr><td>Output</td><td>MP4 (H.264/H.265). Transparent overlays as ProRes 4444 or WebM VP9 with alpha. PNG sequence, GIF, single stills. Any size and fps, including vertical.</td><td><span class="chip build">ffmpeg</span></td></tr>
+        <tr><td>Not in v1</td><td>Blur and color filters, blend modes, non-rectangular masks, custom WGSL shaders and shader transitions, 3D, Lottie, maps, TTS, transcription, cloud render.</td><td><span class="chip later">later</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>The agent loop: CLI</h2>
+  <p class="muted">Every command takes <code>--json</code>. Every error points to <code>scene.tsx:line:col</code> through oxc source maps. A new project includes <code>AGENTS.md</code> (the contract and the loop) and <code>gve.d.ts</code> (types for every element, prop and helper).</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Command</th><th>Why the agent needs it</th></tr></thead>
+      <tbody>
+        <tr><td class="cmd">gve new &lt;dir&gt;</td><td>Scaffold with a template, fonts, AGENTS.md and types.</td></tr>
+        <tr><td class="cmd">gve frame --t 2.5</td><td>One PNG at an exact time, to look at.</td></tr>
+        <tr><td class="cmd">gve sheet --every 1s</td><td>Contact sheet: many timestamped frames in one image, so one read shows the whole video.</td></tr>
+        <tr><td class="cmd">gve inspect --t 2.5</td><td>Laid-out boxes as JSON: id, bounds, text, and whether it's clipped or off-frame. Lets the agent check positions without looking.</td></tr>
+        <tr><td class="cmd">gve check</td><td>Evaluates sampled frames and reports runtime errors, unknown classes or props, missing assets or fonts, text overflow, off-frame elements, audio past the end, and nondeterminism (<code>Math.random</code> and <code>Date</code> are replaced).</td></tr>
+        <tr><td class="cmd">gve render -o out.mp4</td><td>Full render. <code>--workers N</code>, <code>--range</code>, <code>--format</code>, <code>--motion-blur</code>.</td></tr>
+        <tr><td class="cmd">gve probe &lt;media&gt;</td><td>Duration, size, fps and audio info, for timing cuts against real media.</td></tr>
+        <tr><td class="cmd">gve studio</td><td>Opens the GPUI preview app. That's for you, not the agent.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>Studio</h2>
+  <ul>
+    <li>Canvas at true resolution, scaled to fit, with safe-area guides.</li>
+    <li>Hot reload on save: recompile, re-run and repaint the current frame. A syntax error shows an overlay with the source location and keeps the last good frame.</li>
+    <li>Real-time playback with audio, scrubbing, frame stepping, and a loop region.</li>
+    <li>Timeline tracks built from Sequences, clips and audio in the tree, so it always matches the code.</li>
+    <li>Read-only in v1: the file is the only source of truth, and the agent or you edit it.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Rendering and determinism</h2>
+  <ul>
+    <li>Each worker runs a <code>HeadlessAppContext</code> with the wgpu headless renderer. The clock is fake and advances exactly <code>1/fps</code> per frame.</li>
+    <li>Seeded random, frozen <code>Date</code>, bundled fonts only, no network access from scripts.</li>
+    <li>Parallel render: split the frame range into N chunks, encode each chunk, then concat. This is safe because <code>frame(t)</code> is pure.</li>
+    <li>Raw BGRA goes straight to <code>ffmpeg -f rawvideo</code>, with no PNG step.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>GPUI fork patches</h2>
+  <p class="muted">Pinned git dependency on a fork. Keep the patches few and upstreamable:</p>
+  <ul>
+    <li><b>Transforms on all primitives:</b> add a matrix to Quad, Shadow, Path, PolychromeSprite and Underline, and plumb it through text painting. The wgpu shader already has <code>to_device_position_transformed</code>. Rounded corners keep working by computing them in local space.</li>
+    <li><b>Headless outside tests:</b> expose <code>HeadlessAppContext</code> without the <code>test-support</code> feature.</li>
+    <li><b>Reuse the readback buffer:</b> today every frame allocates a new one.</li>
+    <li><b>Letter-spacing</b> in <code>TextStyle</code>.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Milestones</h2>
+  <p class="muted">Each one ends green and shippable. Nothing after M0 starts until M0 says go.</p>
+  <div class="milestones">
+    <div class="ms spike"><span class="id">M0</span><div>
+      <h3>Spike: go or no-go</h3>
+      <p>Headless binary with rquickjs. A <code>scene.js</code> with divs, text, Tailwind classes and one rotating path. 300 frames at 1080p piped to ffmpeg. Measured with 1 and 4 workers against HyperFrames rendering the same scene.</p>
+      <p class="exit"><b>Exit:</b> fps, peak RSS and output frames compared side by side. <span class="kill">Kill if</span> it can't beat Chrome on speed and RAM on this VM.</p>
+    </div></div>
+    <div class="ms"><span class="id">M1</span><div>
+      <h3>Engine core</h3>
+      <p>JSX runtime, node tree bridge, Tailwind subset, text and fonts, images, SVG, paths. <code>gve frame</code> and single-worker <code>gve render</code>.</p>
+      <p class="exit"><b>Exit:</b> golden frames match, and the same frame rendered twice is byte-identical.</p>
+    </div></div>
+    <div class="ms"><span class="id">M2</span><div>
+      <h3>Motion</h3>
+      <p>Transform patch, animation library, Sequence, Series, Loop, transitions, motion blur.</p>
+      <p class="exit"><b>Exit:</b> a rotating card plus kinetic typography demo renders cleanly.</p>
+    </div></div>
+    <div class="ms"><span class="id">M3</span><div>
+      <h3>Media</h3>
+      <p>Video clips, audio mixer and mux, captions, transparent output formats.</p>
+      <p class="exit"><b>Exit:</b> a demo with footage, captions and ducked music passes an A/V sync check.</p>
+    </div></div>
+    <div class="ms"><span class="id">M4</span><div>
+      <h3>Agent loop</h3>
+      <p><code>check</code>, <code>inspect</code>, <code>sheet</code>, <code>probe</code>, source-mapped errors, <code>gve.d.ts</code>, AGENTS.md, templates.</p>
+      <p class="exit"><b>Exit:</b> a fresh agent, given only the docs, makes a good 30-second explainer from a one-line prompt.</p>
+    </div></div>
+    <div class="ms"><span class="id">M5</span><div>
+      <h3>Studio</h3>
+      <p>GPUI app: canvas, hot reload, error overlay, scrubbing, playback with audio, timeline.</p>
+      <p class="exit"><b>Exit:</b> a save repaints the paused frame with no visible lag, and playback stays in real time with sound.</p>
+    </div></div>
+    <div class="ms"><span class="id">M6</span><div>
+      <h3>Scale and starter kit</h3>
+      <p>Parallel workers and concat, npm ESM imports, starter components: title cards, lower thirds, caption looks, charts, transitions.</p>
+      <p class="exit"><b>Exit:</b> render speed for a 60-second 1080p video reported against HyperFrames.</p>
+    </div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Tests</h2>
+  <p class="muted">Few and sharp: a small set of golden frames with a tolerance; determinism (serial output equals parallel output); a table-driven Tailwind parser test; audio mix sample accuracy; A/V sync on one fixture.</p>
+</section>
+
+<section>
+  <h2>Risks</h2>
+  <div class="risks">
+    <div class="risk"><b>Software wgpu speed</b><span>This VM has a virtio GPU, so rendering falls back to lavapipe. M0 measures it before anything else gets built.</span></div>
+    <div class="risk"><b>Clipping under rotation</b><span>Content masks are axis-aligned. Overflow-hidden inside a rotated parent will clip wrong. v1 documents this as a rule.</span></div>
+    <div class="risk"><b>Video seeking in Studio</b><span>Exact seeks through an ffmpeg subprocess are slow. Needs a decoder per clip and a small frame cache.</span></div>
+    <div class="risk"><b>GPUI churn</b><span>Pinned revision and a small patch set. Rebase on purpose, not by accident.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Decisions for you</h2>
+  <div class="decisions">
+    <div class="decision"><b>Name</b><span>"GVE" and <code>gve</code> are working names. Keep them or rename.</span></div>
+    <div class="decision"><b>Where the GPUI fork lives</b><span>A GitHub fork under your account, or vendored into this repo.</span></div>
+    <div class="decision"><b>Benchmark hardware</b><span>This VM only (software GPU), or also a machine with a real GPU.</span></div>
+    <div class="decision"><b>The "not in v1" list</b><span>Confirm that filters, shaders, 3D, Lottie, maps and TTS wait until after v1.</span></div>
+  </div>
+</section>
+
+<footer>Sources checked in code: zed-industries/gpui (v0.3.0, Dec 2026) and heygen-com/hyperframes. Plan by Claude, with Neon's proposal as the base.</footer>
+</main>
+</body>
+</html>
