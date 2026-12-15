@@ -1,19 +1,14 @@
-//! Headless GPUI rendering: reusable readback ring, SIMD BGRA->YUV420p conversion,
-//! zero-copy duplicate-frame skipping, and in-process multi-worker rendering into one ordered stream.
+//! Headless GPUI rendering: single-worker loop with reusable GPU readback buffer,
+//! zero-copy AVX2 BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
 
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
-    fmt::Write as _,
-    fs::File,
+    fs::{self, File},
     io::{self, BufWriter, Write},
     ops::Range,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -35,6 +30,9 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
     include_bytes!("../../../vendor/gpui/assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
 ];
+
+/// Recycled frame buffers shared between the render thread and async writer thread.
+const WRITE_QUEUE_BUFFERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -78,7 +76,7 @@ impl OutputFormat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PixelPipe {
+enum PixelPipe {
     Yuv420p,
     Bgra,
 }
@@ -87,31 +85,24 @@ pub enum PixelPipe {
 pub struct RenderConfig {
     pub quality: Quality,
     pub format: OutputFormat,
-    pub workers: u32,
-    pub pixel_pipe: PixelPipe,
-    pub pipelined_readback: bool,
-    pub x264_threads: Option<u32>,
 }
 
 impl RenderConfig {
-    pub fn effective_pipe(&self) -> PixelPipe {
+    fn pixel_pipe(self) -> PixelPipe {
         match (self.format, self.quality) {
             (OutputFormat::Raw, _) | (_, Quality::Lossless) => PixelPipe::Bgra,
-            (OutputFormat::Mp4, _) => self.pixel_pipe,
+            (OutputFormat::Mp4, _) => PixelPipe::Yuv420p,
         }
     }
+}
 
-    pub fn effective_x264_threads(&self) -> u32 {
-        if let Some(t) = self.x264_threads {
-            return t;
-        }
-        // x264 defaults to 1.5x logical cores, allocating extra lookahead frame buffers
-        // (~70-80 MB) and contending with llvmpipe. Cap at 4 (or cores-1 on larger hosts).
-        let cores = thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4);
-        cores.saturating_sub(1).clamp(2, 6)
-    }
+fn x264_threads() -> u32 {
+    // x264 defaults to 1.5x logical cores, allocating extra lookahead buffers (~70-80 MB)
+    // and contending with llvmpipe. Use cores - 1, clamped to 2..=6 (4 on a 5-core host).
+    let cores = thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+    cores.saturating_sub(1).clamp(2, 6)
 }
 
 /// The root view: whatever tree the current frame produced.
@@ -140,93 +131,37 @@ pub struct Renderer {
 #[derive(Default, Clone, Copy)]
 pub struct Timings {
     pub frames: u32,
-    pub reused_frames: u32,
     pub js: Duration,
     pub layout_paint: Duration,
-    pub gpu_submit: Duration,
     pub gpu_readback: Duration,
     pub color_convert: Duration,
     pub pipe_write: Duration,
 }
 
 impl Timings {
-    fn accumulate(&mut self, other: &Timings) {
-        self.frames += other.frames;
-        self.reused_frames += other.reused_frames;
-        self.js += other.js;
-        self.layout_paint += other.layout_paint;
-        self.gpu_submit += other.gpu_submit;
-        self.gpu_readback += other.gpu_readback;
-        self.color_convert += other.color_convert;
-        self.pipe_write += other.pipe_write;
-    }
-
     pub fn report(&self, total: Duration) {
         let n = self.frames.max(1);
         let per = |d: Duration| d.as_secs_f64() * 1000. / f64::from(n);
-        if self.reused_frames > 0 {
-            eprintln!(
-                "frames={} (reused={}) total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu_submit={:.2} readback={:.2} convert={:.2} pipe_write={:.2}",
-                self.frames,
-                self.reused_frames,
-                total.as_secs_f64(),
-                f64::from(self.frames) / total.as_secs_f64(),
-                per(self.js),
-                per(self.layout_paint),
-                per(self.gpu_submit),
-                per(self.gpu_readback),
-                per(self.color_convert),
-                per(self.pipe_write),
-            );
-        } else {
-            eprintln!(
-                "frames={} total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu_submit={:.2} readback={:.2} convert={:.2} pipe_write={:.2}",
-                self.frames,
-                total.as_secs_f64(),
-                f64::from(self.frames) / total.as_secs_f64(),
-                per(self.js),
-                per(self.layout_paint),
-                per(self.gpu_submit),
-                per(self.gpu_readback),
-                per(self.color_convert),
-                per(self.pipe_write),
-            );
-        }
+        eprintln!(
+            "frames={} total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu+readback={:.2} convert={:.2} pipe_write={:.2}",
+            self.frames,
+            total.as_secs_f64(),
+            f64::from(self.frames) / total.as_secs_f64(),
+            per(self.js),
+            per(self.layout_paint),
+            per(self.gpu_readback),
+            per(self.color_convert),
+            per(self.pipe_write),
+        );
     }
-}
-
-/// Exact structural key for a `Node` tree, formatted into a reused `String` with zero allocations
-/// after warmup. Used to detect identical consecutive frames deterministically.
-fn write_tree_key(tree: &Node, key: &mut String) {
-    key.clear();
-    let _ = write!(key, "{tree:?}");
-}
-
-struct InflightFrame {
-    index: u32,
-    buf: PooledFrame,
-    key: String,
 }
 
 impl Renderer {
     pub fn new(scene: Scene) -> Result<Self> {
-        Self::new_with_isolation(scene, false)
-    }
-
-    pub fn new_isolated(scene: Scene) -> Result<Self> {
-        Self::new_with_isolation(scene, true)
-    }
-
-    fn new_with_isolation(scene: Scene, isolated: bool) -> Result<Self> {
         // Bundled fonts only, so output doesn't depend on the machine's fonts.
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(FONT));
-        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
-            let renderer = if isolated {
-                WgpuHeadlessRenderer::new_isolated()?
-            } else {
-                WgpuHeadlessRenderer::new()?
-            };
-            Ok(Some(Box::new(renderer)))
+        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+            Ok(Some(Box::new(WgpuHeadlessRenderer::new()?)))
         });
         cx.text_system()
             .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect())?;
@@ -274,32 +209,18 @@ impl Renderer {
         Ok(())
     }
 
-    fn eval_js(&mut self, index: u32) -> Result<Node> {
+    fn render_frame_into(&mut self, index: u32, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
         let t = f64::from(index) / f64::from(self.scene.meta.fps);
         let start = Instant::now();
         let tree = self.scene.frame(t)?;
-        self.timings.js += start.elapsed();
-        Ok(tree)
-    }
+        let after_js = Instant::now();
 
-    fn draw_and_submit(&mut self, tree: Node) -> Result<()> {
-        let start = Instant::now();
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
 
-        self.cx.submit_screenshot(self.window)?;
-        let after_submit = Instant::now();
-
-        self.timings.layout_paint += after_draw - start;
-        self.timings.gpu_submit += after_submit - after_draw;
-        Ok(())
-    }
-
-    fn finish_frame_into(&mut self, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
-        let start = Instant::now();
         let mut convert_dur = Duration::ZERO;
         self.cx
-            .finish_screenshot_with(self.window, |mapped, width, height, stride, is_rgba| {
+            .capture_screenshot_with(self.window, |mapped, width, height, stride, is_rgba| {
                 let c_start = Instant::now();
                 match pipe {
                     PixelPipe::Yuv420p => {
@@ -312,268 +233,83 @@ impl Renderer {
                 convert_dur = c_start.elapsed();
                 Ok(())
             })?;
-        let total = start.elapsed();
-        self.timings.frames += 1;
-        self.timings.color_convert += convert_dur;
-        self.timings.gpu_readback += total.saturating_sub(convert_dur);
-        Ok(())
-    }
+        let after_readback = Instant::now();
 
-    /// Runs this renderer's worker loop, pulling frames from `next_frame` up to `end`,
-    /// reusing identical consecutive frames with zero copies, and optionally pipelining GPU
-    /// submission with readback.
-    #[allow(clippy::too_many_arguments)]
-    fn run_worker_loop(
-        &mut self,
-        next_frame: &AtomicU32,
-        end: u32,
-        cancel: &AtomicBool,
-        pipe: PixelPipe,
-        pipelined: bool,
-        pool: &Arc<BufferPool>,
-        done_tx: &mpsc::Sender<(u32, Arc<PooledFrame>)>,
-    ) -> Result<()> {
-        let claim_frame = || -> Option<u32> {
-            let idx = next_frame.fetch_add(1, Ordering::Relaxed);
-            (idx < end).then_some(idx)
-        };
-
-        // Cache of the most recently completed frame on this worker for zero-copy static holds.
-        let mut last_frame: Option<(String, Arc<PooledFrame>)> = None;
-        let mut key_scratch = String::with_capacity(4096);
-
-        if !pipelined {
-            while !cancel.load(Ordering::Relaxed) {
-                let Some(idx) = claim_frame() else {
-                    break;
-                };
-                let tree = self.eval_js(idx)?;
-                write_tree_key(&tree, &mut key_scratch);
-                if let Some((prev_key, prev_frame)) = &last_frame
-                    && *prev_key == key_scratch
-                {
-                    self.timings.frames += 1;
-                    self.timings.reused_frames += 1;
-                    if done_tx.send((idx, Arc::clone(prev_frame))).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                // Release our reference to the previous frame BEFORE blocking on pool.take()
-                // so a worker never holds a buffer while waiting for another.
-                drop(last_frame.take());
-                let Some(mut buf) = BufferPool::take(pool) else {
-                    break;
-                };
-                self.draw_and_submit(tree)?;
-                self.finish_frame_into(pipe, &mut buf.data)?;
-                let shared = Arc::new(buf);
-                if done_tx.send((idx, Arc::clone(&shared))).is_err() {
-                    break;
-                }
-                let mut saved_key = String::new();
-                std::mem::swap(&mut saved_key, &mut key_scratch);
-                last_frame = Some((saved_key, shared));
-            }
-            return Ok(());
-        }
-
-        // Deadlock-free double-buffered readback:
-        // Only speculate on frame N+1 with non-blocking try_take() so the worker
-        // holding the oldest frame can never block waiting for a second buffer.
-        let mut inflight: Option<InflightFrame> = None;
-        let mut next_key_scratch = String::with_capacity(4096);
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            if inflight.is_none() {
-                let Some(idx) = claim_frame() else {
-                    break;
-                };
-                let tree = self.eval_js(idx)?;
-                write_tree_key(&tree, &mut key_scratch);
-                if let Some((prev_key, prev_frame)) = &last_frame
-                    && *prev_key == key_scratch
-                {
-                    self.timings.frames += 1;
-                    self.timings.reused_frames += 1;
-                    if done_tx.send((idx, Arc::clone(prev_frame))).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                drop(last_frame.take());
-                let Some(buf) = BufferPool::take(pool) else {
-                    break;
-                };
-                self.draw_and_submit(tree)?;
-                let mut frame_key = String::new();
-                std::mem::swap(&mut frame_key, &mut key_scratch);
-                inflight = Some(InflightFrame {
-                    index: idx,
-                    buf,
-                    key: frame_key,
-                });
-            }
-
-            // Try to overlap JS+layout+GPU submit for the next frame while the
-            // current frame finishes rasterizing on the GPU.
-            let mut next_inflight: Option<InflightFrame> = None;
-            let mut deferred_reuse: Option<u32> = None;
-            if let Some(next_buf) = BufferPool::try_take(pool) {
-                if let Some(next_idx) = claim_frame() {
-                    let next_tree = self.eval_js(next_idx)?;
-                    write_tree_key(&next_tree, &mut next_key_scratch);
-                    if inflight
-                        .as_ref()
-                        .is_some_and(|curr| curr.key == next_key_scratch)
-                    {
-                        // Frame N+1 is identical to frame N currently on the GPU:
-                        // return the unused buffer and reuse frame N's output once ready.
-                        drop(next_buf);
-                        deferred_reuse = Some(next_idx);
-                    } else {
-                        self.draw_and_submit(next_tree)?;
-                        let mut frame_key = String::new();
-                        std::mem::swap(&mut frame_key, &mut next_key_scratch);
-                        next_inflight = Some(InflightFrame {
-                            index: next_idx,
-                            buf: next_buf,
-                            key: frame_key,
-                        });
-                    }
-                }
-            }
-
-            let mut curr = inflight.take().unwrap();
-            self.finish_frame_into(pipe, &mut curr.buf.data)?;
-            let shared = Arc::new(curr.buf);
-            if done_tx.send((curr.index, Arc::clone(&shared))).is_err() {
-                if next_inflight.is_some() {
-                    let _ = self
-                        .cx
-                        .finish_screenshot_with(self.window, |_, _, _, _, _| Ok(()));
-                }
-                break;
-            }
-            if let Some(reuse_idx) = deferred_reuse {
-                self.timings.frames += 1;
-                self.timings.reused_frames += 1;
-                if done_tx.send((reuse_idx, Arc::clone(&shared))).is_err() {
-                    break;
-                }
-            }
-            last_frame = Some((curr.key, shared));
-            inflight = next_inflight;
-        }
-
-        if let Some(mut curr) = inflight {
-            self.finish_frame_into(pipe, &mut curr.buf.data)?;
-            let _ = done_tx.send((curr.index, Arc::new(curr.buf)));
-        }
+        let timings = &mut self.timings;
+        timings.frames += 1;
+        timings.js += after_js - start;
+        timings.layout_paint += after_draw - after_js;
+        timings.color_convert += convert_dur;
+        timings.gpu_readback += (after_readback - after_draw).saturating_sub(convert_dur);
         Ok(())
     }
 }
 
-struct PoolState {
-    buffers: Vec<Vec<u8>>,
-    closed: bool,
+enum WriterMsg {
+    Frame(Vec<u8>),
+    Finish,
 }
 
-/// Bounded, non-blocking-capable pool of recycled frame buffers.
-struct BufferPool {
-    state: Mutex<PoolState>,
-    ready: Condvar,
-}
-
-struct PooledFrame {
-    data: Vec<u8>,
-    pool: Arc<BufferPool>,
-}
-
-impl Drop for PooledFrame {
-    fn drop(&mut self) {
-        let data = std::mem::take(&mut self.data);
-        if !data.is_empty() {
-            self.pool.put(data);
-        }
-    }
-}
-
-impl BufferPool {
-    fn new(count: usize, buf_len: usize) -> Arc<Self> {
-        let buffers = (0..count).map(|_| vec![0u8; buf_len]).collect();
-        Arc::new(Self {
-            state: Mutex::new(PoolState {
-                buffers,
-                closed: false,
-            }),
-            ready: Condvar::new(),
-        })
-    }
-
-    fn take(pool: &Arc<Self>) -> Option<PooledFrame> {
-        let mut guard = pool.state.lock().ok()?;
-        loop {
-            if let Some(data) = guard.buffers.pop() {
-                return Some(PooledFrame {
-                    data,
-                    pool: Arc::clone(pool),
-                });
-            }
-            if guard.closed {
-                return None;
-            }
-            guard = pool.ready.wait(guard).ok()?;
-        }
-    }
-
-    fn try_take(pool: &Arc<Self>) -> Option<PooledFrame> {
-        let data = pool.state.lock().ok()?.buffers.pop()?;
-        Some(PooledFrame {
-            data,
-            pool: Arc::clone(pool),
-        })
-    }
-
-    fn put(&self, buf: Vec<u8>) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.buffers.push(buf);
-            self.ready.notify_one();
-        }
-    }
-
-    fn close(&self) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.closed = true;
-            self.ready.notify_all();
-        }
-    }
-}
-
-enum FrameSink {
+enum SinkOutput {
     Ffmpeg {
         child: Child,
         stdin: Option<ChildStdin>,
     },
-    RawFile(BufWriter<File>),
+    RawFile(Option<BufWriter<File>>),
     RawStdout(BufWriter<io::Stdout>),
+    Closed,
+}
+
+/// Output sink that writes file targets to a sibling temporary file and atomically renames on
+/// success. Any failure or early drop kills ffmpeg and deletes the partial temp file.
+struct FrameSink {
+    output: SinkOutput,
+    temp_path: Option<PathBuf>,
+    final_path: PathBuf,
+}
+
+fn temp_output_path(out: &Path) -> Option<PathBuf> {
+    if out == Path::new("-") {
+        return None;
+    }
+    if out.exists() && !out.is_file() {
+        // Don't rename over device nodes (e.g. /dev/null) or FIFOs.
+        return None;
+    }
+    let parent = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let pid = std::process::id();
+    let name = match (out.file_stem(), out.extension()) {
+        (Some(stem), Some(ext)) => format!(
+            ".{}.{pid}.gve-tmp.{}",
+            stem.to_string_lossy(),
+            ext.to_string_lossy()
+        ),
+        _ => {
+            let file_name = out.file_name()?.to_string_lossy();
+            format!(".{file_name}.{pid}.gve-tmp")
+        }
+    };
+    Some(parent.join(name))
 }
 
 impl FrameSink {
     fn open(meta: Meta, config: RenderConfig, out: &str) -> Result<Self> {
-        let pipe = config.effective_pipe();
-        match config.format {
+        let final_path = PathBuf::from(out);
+        let temp_path = temp_output_path(&final_path);
+        let target_path = temp_path.as_deref().unwrap_or(final_path.as_path());
+        let pipe = config.pixel_pipe();
+
+        let output = match config.format {
             OutputFormat::Raw => {
                 if out == "-" {
-                    Ok(Self::RawStdout(BufWriter::with_capacity(
-                        1024 * 1024,
-                        io::stdout(),
-                    )))
+                    SinkOutput::RawStdout(BufWriter::with_capacity(1024 * 1024, io::stdout()))
                 } else {
-                    let file = File::create(out).with_context(|| format!("creating {out}"))?;
-                    Ok(Self::RawFile(BufWriter::with_capacity(1024 * 1024, file)))
+                    let file = File::create(target_path)
+                        .with_context(|| format!("creating {}", target_path.display()))?;
+                    SinkOutput::RawFile(Some(BufWriter::with_capacity(1024 * 1024, file)))
                 }
             }
             OutputFormat::Mp4 => {
@@ -612,43 +348,110 @@ impl FrameSink {
                         cmd.args(["-pix_fmt", "bgr24"]);
                     }
                 }
-                cmd.args(["-threads", &config.effective_x264_threads().to_string()]);
-                cmd.arg(out).stdin(Stdio::piped());
+                cmd.args(["-threads", &x264_threads().to_string()]);
+                cmd.arg(target_path).stdin(Stdio::piped());
 
                 let mut child = cmd.spawn().context("spawning ffmpeg")?;
                 let stdin = child.stdin.take().context("ffmpeg stdin")?;
-                Ok(Self::Ffmpeg {
+                SinkOutput::Ffmpeg {
                     child,
                     stdin: Some(stdin),
-                })
+                }
             }
-        }
+        };
+
+        Ok(Self {
+            output,
+            temp_path,
+            final_path,
+        })
     }
 
     fn write_frame(&mut self, bytes: &[u8]) -> Result<()> {
-        match self {
-            Self::Ffmpeg { stdin, .. } => stdin
+        match &mut self.output {
+            SinkOutput::Ffmpeg { stdin, .. } => stdin
                 .as_mut()
                 .context("ffmpeg stdin closed")?
                 .write_all(bytes)
                 .context("writing to ffmpeg"),
-            Self::RawFile(w) => w.write_all(bytes).context("writing raw frame"),
-            Self::RawStdout(w) => w.write_all(bytes).context("writing raw frame to stdout"),
+            SinkOutput::RawFile(w) => w
+                .as_mut()
+                .context("raw output closed")?
+                .write_all(bytes)
+                .context("writing raw frame"),
+            SinkOutput::RawStdout(w) => w.write_all(bytes).context("writing raw frame to stdout"),
+            SinkOutput::Closed => bail!("frame sink already closed"),
         }
     }
 
     fn finish(mut self) -> Result<()> {
-        match &mut self {
-            Self::Ffmpeg { child, stdin } => {
-                drop(stdin.take());
+        let close_result = match std::mem::replace(&mut self.output, SinkOutput::Closed) {
+            SinkOutput::Ffmpeg { mut child, stdin } => {
+                drop(stdin);
                 let status = child.wait().context("waiting for ffmpeg")?;
                 if !status.success() {
-                    bail!("ffmpeg failed: {status}");
+                    Err(anyhow!("ffmpeg failed: {status}"))
+                } else {
+                    Ok(())
                 }
-                Ok(())
             }
-            Self::RawFile(w) => w.flush().context("flushing raw output"),
-            Self::RawStdout(w) => w.flush().context("flushing raw stdout"),
+            SinkOutput::RawFile(mut w) => {
+                let res = w
+                    .as_mut()
+                    .context("raw output closed")
+                    .and_then(|writer| writer.flush().context("flushing raw output"));
+                drop(w);
+                res
+            }
+            SinkOutput::RawStdout(mut w) => w.flush().context("flushing raw stdout"),
+            SinkOutput::Closed => Ok(()),
+        };
+
+        if let Err(err) = close_result {
+            self.remove_temp();
+            return Err(err);
+        }
+
+        if let Some(temp) = self.temp_path.take() {
+            if let Err(err) = fs::rename(&temp, &self.final_path).with_context(|| {
+                format!(
+                    "renaming {} to {}",
+                    temp.display(),
+                    self.final_path.display()
+                )
+            }) {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn abort(&mut self) {
+        match std::mem::replace(&mut self.output, SinkOutput::Closed) {
+            SinkOutput::Ffmpeg { mut child, stdin } => {
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            SinkOutput::RawFile(w) => drop(w),
+            SinkOutput::RawStdout(w) => drop(w),
+            SinkOutput::Closed => {}
+        }
+        self.remove_temp();
+    }
+
+    fn remove_temp(&mut self) {
+        if let Some(temp) = self.temp_path.take() {
+            let _ = fs::remove_file(&temp);
+        }
+    }
+}
+
+impl Drop for FrameSink {
+    fn drop(&mut self) {
+        if !matches!(self.output, SinkOutput::Closed) || self.temp_path.is_some() {
+            self.abort();
         }
     }
 }
@@ -662,180 +465,84 @@ fn frame_byte_len(meta: Meta, pipe: PixelPipe) -> usize {
     }
 }
 
-/// Renders `range` (or all frames if `None`) using `config.workers` in-process renderers
-/// into a single ordered output stream.
+pub fn validate_range(range: Option<(u32, u32)>, total_frames: u32) -> Result<Range<u32>> {
+    let (a, b) = range.unwrap_or((0, total_frames));
+    if a >= b {
+        bail!("invalid frame range {a}..{b}: start must be less than end");
+    }
+    if b > total_frames {
+        bail!("invalid frame range {a}..{b}: end exceeds scene frame count ({total_frames})");
+    }
+    Ok(a..b)
+}
+
+/// Renders `range` (or all frames if `None`) on a single headless renderer and streams converted
+/// frames asynchronously to ffmpeg or a raw file/stdout.
 pub fn render_video(
     scene_path: &str,
-    range: Option<Range<u32>>,
+    range: Option<(u32, u32)>,
     out: &str,
     config: RenderConfig,
 ) -> Result<Timings> {
-    let initial_scene = Scene::load(scene_path)?;
-    let meta = initial_scene.meta;
-    let frames = range.unwrap_or(0..meta.total_frames());
-    let pipe = config.effective_pipe();
-    let workers = config.workers.max(1).min((frames.end - frames.start).max(1));
+    let scene = Scene::load(scene_path)?;
+    let meta = scene.meta;
+    let frames = validate_range(range, meta.total_frames())?;
+    let pipe = config.pixel_pipe();
     let buf_len = frame_byte_len(meta, pipe);
 
-    // Pre-allocate a bounded pool of recycled frame buffers shared across workers.
-    // Extra slot per worker accommodates the zero-copy `last_frame` reference.
-    let pool_size = (workers as usize) * 3 + 2;
-    let pool = BufferPool::new(pool_size, buf_len);
-    let writer_pool = Arc::clone(&pool);
-    let (done_tx, done_rx) = mpsc::channel::<(u32, Arc<PooledFrame>)>();
+    let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
+    for _ in 0..WRITE_QUEUE_BUFFERS {
+        let _ = free_tx.send(vec![0u8; buf_len]);
+    }
+    let (done_tx, done_rx) = mpsc::channel::<WriterMsg>();
 
     let mut sink = FrameSink::open(meta, config, out)?;
-    let start_frame = frames.start;
-    let end_frame = frames.end;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let writer_cancel = Arc::clone(&cancel);
-
     let writer_handle = thread::Builder::new()
         .name("gve-writer".into())
         .spawn(move || -> Result<Duration> {
-            let mut expected = start_frame;
-            let mut reorder: BTreeMap<u32, Arc<PooledFrame>> = BTreeMap::new();
             let mut pipe_write = Duration::ZERO;
-            let mut write_err: Option<anyhow::Error> = None;
-
-            while let Ok((idx, frame)) = done_rx.recv() {
-                if write_err.is_some() {
-                    drop(frame);
-                    continue;
-                }
-                if idx == expected {
-                    let t0 = Instant::now();
-                    if let Err(e) = sink.write_frame(&frame.data) {
-                        writer_cancel.store(true, Ordering::Relaxed);
-                        writer_pool.close();
-                        write_err = Some(e);
-                    }
-                    pipe_write += t0.elapsed();
-                    drop(frame);
-                    expected += 1;
-
-                    while let Some(next_frame) = reorder.remove(&expected) {
+            let mut finished_cleanly = false;
+            while let Ok(msg) = done_rx.recv() {
+                match msg {
+                    WriterMsg::Frame(buf) => {
                         let t0 = Instant::now();
-                        if let Err(e) = sink.write_frame(&next_frame.data) {
-                            writer_cancel.store(true, Ordering::Relaxed);
-                            writer_pool.close();
-                            write_err = Some(e);
-                            drop(next_frame);
-                            break;
+                        if let Err(err) = sink.write_frame(&buf) {
+                            sink.abort();
+                            return Err(err);
                         }
                         pipe_write += t0.elapsed();
-                        drop(next_frame);
-                        expected += 1;
+                        let _ = free_tx.send(buf);
                     }
-                } else {
-                    reorder.insert(idx, frame);
+                    WriterMsg::Finish => {
+                        finished_cleanly = true;
+                        break;
+                    }
                 }
             }
-
-            drop(reorder);
-            writer_pool.close();
-            let finish_res = sink.finish();
-            if let Some(e) = write_err {
-                return Err(e);
+            if !finished_cleanly {
+                sink.abort();
+                return Ok(pipe_write);
             }
-            finish_res?;
-            if expected != end_frame {
-                bail!("incomplete render: wrote up to frame {expected}, expected {end_frame}");
-            }
+            sink.finish()?;
             Ok(pipe_write)
         })
         .context("spawning writer thread")?;
 
-    let next_frame = Arc::new(AtomicU32::new(start_frame));
-    let mut total_timings = Timings::default();
-
-    let render_result: Result<()> = if workers == 1 {
-        let mut renderer = Renderer::new(initial_scene)?;
-        let res = renderer.run_worker_loop(
-            &next_frame,
-            end_frame,
-            &cancel,
-            pipe,
-            config.pipelined_readback,
-            &pool,
-            &done_tx,
-        );
-        total_timings.accumulate(&renderer.timings);
-        res
-    } else {
-        // Reuse `initial_scene` on worker 0 to avoid loading QuickJS twice.
-        let scene_path = scene_path.to_owned();
-        let mut handles = Vec::with_capacity((workers - 1) as usize);
-        for worker_id in 1..workers {
-            let path = scene_path.clone();
-            let next_frame = Arc::clone(&next_frame);
-            let cancel = Arc::clone(&cancel);
-            let pool = Arc::clone(&pool);
-            let done_tx = done_tx.clone();
-            handles.push(
-                thread::Builder::new()
-                    .name(format!("gve-render-{worker_id}"))
-                    .spawn(move || -> Result<Timings> {
-                        let scene = Scene::load(&path)?;
-                        let mut renderer = Renderer::new_isolated(scene)?;
-                        renderer.run_worker_loop(
-                            &next_frame,
-                            end_frame,
-                            &cancel,
-                            pipe,
-                            config.pipelined_readback,
-                            &pool,
-                            &done_tx,
-                        )?;
-                        Ok(renderer.timings)
-                    })
-                    .context("spawning render worker")?,
-            );
-        }
-
-        // Run worker 0 on the calling thread while workers 1..N run in parallel.
-        let mut first_err: Option<anyhow::Error> = None;
-        match Renderer::new_isolated(initial_scene).and_then(|mut renderer| {
-            renderer.run_worker_loop(
-                &next_frame,
-                end_frame,
-                &cancel,
-                pipe,
-                config.pipelined_readback,
-                &pool,
-                &done_tx,
-            )?;
-            Ok(renderer.timings)
-        }) {
-            Ok(t) => total_timings.accumulate(&t),
-            Err(e) => {
-                cancel.store(true, Ordering::Relaxed);
-                pool.close();
-                first_err = Some(e);
+    let mut renderer = Renderer::new(scene)?;
+    let render_result: Result<()> = (|| {
+        for index in frames {
+            let Ok(mut buf) = free_rx.recv() else {
+                // Writer exited early (likely a pipe error); break so we surface its error.
+                break;
+            };
+            renderer.render_frame_into(index, pipe, &mut buf)?;
+            if done_tx.send(WriterMsg::Frame(buf)).is_err() {
+                break;
             }
         }
-
-        for handle in handles {
-            match handle
-                .join()
-                .map_err(|_| anyhow!("render worker panicked"))?
-            {
-                Ok(t) => total_timings.accumulate(&t),
-                Err(e) => {
-                    cancel.store(true, Ordering::Relaxed);
-                    pool.close();
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            Err(e)
-        } else {
-            Ok(())
-        }
-    };
+        let _ = done_tx.send(WriterMsg::Finish);
+        Ok(())
+    })();
 
     drop(done_tx);
     let writer_res = writer_handle
@@ -843,8 +550,8 @@ pub fn render_video(
         .map_err(|_| anyhow!("writer thread panicked"))?;
 
     render_result?;
-    total_timings.pipe_write = writer_res?;
-    Ok(total_timings)
+    renderer.timings.pipe_write = writer_res?;
+    Ok(renderer.timings)
 }
 
 fn copy_bgra_unpadded(
@@ -1331,5 +1038,25 @@ mod tests {
                 "mismatch for {w}x{h} pad={pad} is_rgba={is_rgba}"
             );
         }
+    }
+
+    #[test]
+    fn validate_range_rejects_invalid_bounds() {
+        assert_eq!(validate_range(None, 300).unwrap(), 0..300);
+        assert_eq!(validate_range(Some((10, 20)), 300).unwrap(), 10..20);
+        assert!(validate_range(Some((20, 20)), 300).is_err());
+        assert!(validate_range(Some((25, 10)), 300).is_err());
+        assert!(validate_range(Some((0, 301)), 300).is_err());
+        assert!(validate_range(None, 0).is_err());
+    }
+
+    #[test]
+    fn temp_output_path_preserves_extension_and_skips_special_paths() {
+        assert_eq!(temp_output_path(Path::new("-")), None);
+        assert_eq!(temp_output_path(Path::new("/dev/null")), None);
+        let tmp = temp_output_path(Path::new("out/video.mp4")).unwrap();
+        assert_eq!(tmp.parent(), Some(Path::new("out")));
+        assert_eq!(tmp.extension().and_then(|e| e.to_str()), Some("mp4"));
+        assert!(tmp.file_name().unwrap().to_string_lossy().starts_with(".video."));
     }
 }
