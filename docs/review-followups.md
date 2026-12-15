@@ -1,0 +1,21 @@
+# Review follow-ups (lead-tracked)
+
+## From M0 review (all reproduced by the reviewer unless noted)
+Fix after Neon's perf branch merges (it owns render.rs/main.rs right now):
+- [ ] A failed worker leaves the other workers running (main.rs ~91-98). Kill and wait on all children on error.
+- [ ] A failed render leaves a valid-looking partial MP4 and has already overwritten the old output (render.rs ~134). Write to a temp path, rename on success.
+- [ ] `--range` isn't validated: reversed ranges, ranges past the end, u32 wrap in parallel splitting (main.rs ~43-66).
+- [ ] An apostrophe in the output path breaks the concat list (main.rs ~75-80). Escape `'` per the ffmpeg concat syntax.
+- [ ] `GPUI_FONTS_GAMMA` / `*_ENHANCED_CONTRAST` env vars change pixels. Clear them at startup.
+
+For the bridge rewrite (B3):
+- [ ] `Root::render` does `tree.take()`, so a second draw is blank. Keep the tree.
+- [ ] Images don't settle: draw → `run_until_parked` → redraw until nothing is pending, before capture.
+- [ ] Add fonts through `cx.update(|cx| cx.text_system().add_fonts(..))` (the window's text system), before the first draw.
+- [ ] `render_frame` should take a `Node`; main/the caller connects JS → renderer.
+
+For the bridge / GPUI patch:
+- [ ] Gradient angles: `bg-linear-to-br` should follow CSS's box-dependent angle (≈150.6° on 1920×1080). GPUI's shader also scales the direction by aspect ratio, so `bg-linear-[135deg]` renders at ≈119° on 16:9. Resolve CSS angle → GPUI angle in the bridge once bounds are known, or fix it in the shader.
+
+Covered by B1 (JS runtime):
+- [x] Seeded Math.random, frozen Date (in B1's brief); fractional fps (sent to B1).

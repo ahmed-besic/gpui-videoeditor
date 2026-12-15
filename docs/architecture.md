@@ -30,7 +30,7 @@ Common props on every element: `class?: string` (Tailwind), `style?: Record<stri
 | `svg` | `markup` | An inline `<svg>` subtree is serialized to SVG markup by the JS runtime and rasterized by resvg. Cached by markup hash. |
 | `video` | `src`, `time` (seconds into the media file, already computed in JS from trim and speed), `volume`, `muted` | Rust decodes the frame at `time`. |
 | `audio` | `src`, `time`, `rate`, `volume`, `key` | Emitted every frame it's audible; the mixer stitches per-frame slices. Not drawn. |
-| `sequence` | `name`, `from`, `duration` (absolute seconds) | Always emitted, even when inactive (then with no children), so the timeline is visible at any t. Lays out as `absolute inset-0` unless `class` says otherwise. |
+| `sequence` | `name`, `from`, `duration` (absolute seconds) | Top-level sequences are always emitted, even when inactive (then with no children), so the timeline is visible at any t. Nested sequences are emitted only while their parent is active, with their window clipped to the parent's. Lays out as `absolute inset-0` unless `class` says otherwise. |
 
 Rust owns the type in `crates/gve/src/tree.rs`. Unknown types or props are errors.
 
@@ -58,7 +58,12 @@ pub struct Parsed {
 | `main.rs` | CLI |
 | `../../js/` (repo `js/`) | The `gve` JS library (TypeScript, transpiled at load by the embedded oxc; no JS build step). Tests run with `node --test` (Node strips types). |
 
+## One renderer everywhere (Linux and macOS)
+- Frames are always rendered by GPUI's **wgpu headless renderer**: Vulkan (llvmpipe here) on Linux, Metal through wgpu on macOS. Our GPUI patches (transforms, letter-spacing) only need wgpu shaders.
+- Studio does **not** draw the video with the window's native renderer. It shows the exact frame the export path produces (rendered offscreen with wgpu, displayed as an image). Preview pixels = export pixels, and GPUI's Metal renderer never needs patching.
+- `meta.fps` is a number and may be fractional (29.97, 23.976). Frame `i` is at `t = i / fps`.
+
 ## Build rules
-- One shared target dir (repo `/target`), `CARGO_BUILD_JOBS=4`. The machine has 8 GB RAM and a software GPU (llvmpipe).
+- Every cargo command goes through `scripts/cargo-gate` and uses `--release` (one profile, one GPUI compile; the disk is small). One shared target dir (repo `/target`). The machine has 8 GB RAM and a software GPU (llvmpipe).
 - Fonts: bundled or project `fonts/` only, never system fonts.
 - GPUI is vendored in `vendor/gpui`. Patches land as separate commits there.
