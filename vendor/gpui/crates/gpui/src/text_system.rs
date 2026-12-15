@@ -938,12 +938,14 @@ impl WindowTextSystem {
 
     /// Shape a multi line string of text, at the given font_size, for painting to the screen.
     /// Subsets of the text can be styled independently with the `runs` parameter.
+    /// `letter_spacing` is added after every character, and counts toward wrapping.
     /// If `wrap_width` is provided, the line breaks will be adjusted to fit within the given width.
     /// `line_clamp` counts both hard and soft rows. The last row can overflow horizontally.
     pub fn shape_text(
         &self,
         text: SharedString,
         font_size: Pixels,
+        letter_spacing: Pixels,
         runs: &[TextRun],
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
@@ -1010,9 +1012,14 @@ impl WindowTextSystem {
                 run_start += run_len_within_line;
             }
 
-            let layout = self
-                .line_layout_cache
-                .layout_wrapped_line(&line_text, font_size, &font_runs, wrap_width, remaining);
+            let layout = self.line_layout_cache.layout_wrapped_line(
+                &line_text,
+                font_size,
+                letter_spacing,
+                &font_runs,
+                wrap_width,
+                remaining,
+            );
             remaining = remaining.map(|rows| rows - layout.row_count());
 
             lines.push(WrappedLine {

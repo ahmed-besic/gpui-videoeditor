@@ -3,9 +3,9 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Font, FontFeatures, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement,
-    ParentElement as _, SharedString, Styled as _, StyledText, UnderlineStyle, div, font, px, rgb,
-    size,
+    AnyElement, DefiniteLength, Font, FontFeatures, FontStyle, FontWeight, HighlightStyle, Hsla,
+    IntoElement, ParentElement as _, SharedString, Styled as _, StyledText, UnderlineStyle, div,
+    font, px, relative, rgb, size,
 };
 
 use crate::{
@@ -789,4 +789,51 @@ fn code_highlights(palette: &Palette) -> Vec<(Range<usize>, HighlightStyle)> {
         ),
         (27..29, color(syntax.number)),
     ]
+}
+
+pub(crate) fn letter_spacing() -> SceneSpec {
+    SceneSpec::new(
+        "letter_spacing",
+        "IBM Plex Sans at 20 px in boxes that fit their text, with the letter spacing of the \
+         row: none, 8 px, and 0.2 em, which is 4 px. Every character, spaces included, is \
+         followed by the extra space, so the 8 px line is 8 px per character wider and its box \
+         ends 8 px after the last letter. Below, one paragraph wraps in 220 px boxes: with \
+         2 px spacing its lines break earlier, and no line overflows its box.",
+        size(px(760.), px(360.)),
+        |palette, _, cx| {
+            let palette = *palette;
+            element_view(cx, move |_, _| {
+                let fitted = |spacing: DefiniteLength| {
+                    div()
+                        .flex_none()
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(20.))
+                        .letter_spacing(spacing)
+                        .child("Kinetic type 123")
+                };
+                let wrapped = |spacing: f32| {
+                    div()
+                        .w(px(220.))
+                        .flex_none()
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(16.))
+                        .letter_spacing(px(spacing))
+                        .child("Motion graphics need text that tracks out as it animates in.")
+                };
+                scene_root(&palette, "letter_spacing")
+                    .font_family(UI_FONT)
+                    .text_color(palette.text)
+                    .child(labeled_row(&palette, "0", fitted(px(0.).into())))
+                    .child(labeled_row(&palette, "8 px", fitted(px(8.).into())))
+                    .child(labeled_row(&palette, "0.2 em", fitted(relative(0.2))))
+                    .child(labeled_row(
+                        &palette,
+                        "wrap: 0 / 2 px",
+                        div().flex().gap_4().child(wrapped(0.)).child(wrapped(2.)),
+                    ))
+            })
+        },
+    )
 }

@@ -614,6 +614,7 @@ pub(crate) struct TextMeasure {
     runs: Vec<TextRun>,
     text_style: TextStyle,
     font_size: Pixels,
+    letter_spacing: Pixels,
     line_height: Pixels,
     scale_factor: f32,
     font_generation: usize,
@@ -626,6 +627,7 @@ impl TextMeasure {
     fn reuse_measurement(&mut self, previous: &mut TextMeasure) -> bool {
         if self.text != previous.text
             || self.font_size != previous.font_size
+            || self.letter_spacing != previous.letter_spacing
             || self.line_height != previous.line_height
             || self.scale_factor != previous.scale_factor
             || self.font_generation != previous.font_generation
@@ -674,11 +676,13 @@ impl TextMeasure {
             runs,
             text_style,
             font_size,
+            letter_spacing,
             line_height,
             element_state,
             ..
         } = self;
         let font_size = *font_size;
+        let letter_spacing = *letter_spacing;
         let line_height = *line_height;
         let available_width = match available_space.width {
             crate::AvailableSpace::Definite(width) => Some(width),
@@ -760,7 +764,7 @@ impl TextMeasure {
                 )
             } else if let Some(unclipped) = window
                 .text_system()
-                .shape_text(text.clone(), font_size, &runs, None, None)
+                .shape_text(text.clone(), font_size, letter_spacing, &runs, None, None)
                 .log_err()
                 && unclipped
                     .iter()
@@ -791,6 +795,7 @@ impl TextMeasure {
             .shape_text(
                 text,
                 font_size,
+                letter_spacing,
                 &runs,
                 wrap_width,            // Wrap if we know the width.
                 text_style.line_clamp, // Limit the number of lines if line_clamp is set.
@@ -877,6 +882,9 @@ impl TextLayout {
     ) -> TextMeasure {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let letter_spacing = text_style
+            .letter_spacing
+            .to_pixels(font_size.into(), window.rem_size());
         let line_height = window.pixel_snap(
             text_style
                 .line_height
@@ -893,6 +901,7 @@ impl TextLayout {
             runs,
             text_style,
             font_size,
+            letter_spacing,
             line_height,
             scale_factor: window.scale_factor(),
             font_generation: window.text_system().font_generation(),

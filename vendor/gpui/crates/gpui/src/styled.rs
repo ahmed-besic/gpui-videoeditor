@@ -742,6 +742,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets the space added after every character of this element and its children. Fractions
+    /// are of the font size, like `em`.
+    /// [Docs](https://tailwindcss.com/docs/letter-spacing)
+    fn letter_spacing(mut self, letter_spacing: impl Into<DefiniteLength>) -> Self {
+        self.text_style().letter_spacing = Some(letter_spacing.into());
+        self
+    }
+
     /// Sets the line height of this element and its children.
     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
         self.text_style().line_height = Some(line_height.into());

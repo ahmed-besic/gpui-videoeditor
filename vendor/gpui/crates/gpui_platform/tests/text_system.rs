@@ -348,7 +348,7 @@ fn shape_text_with_mixed_direction_paragraphs() -> Result<()> {
         ..Default::default()
     }];
 
-    let lines = window_text_system.shape_text(text, px(14.), &runs, None, None)?;
+    let lines = window_text_system.shape_text(text, px(14.), px(0.), &runs, None, None)?;
 
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[1].len(), "\u{05d0}\u{001c}A".len());
@@ -373,15 +373,22 @@ fn proportional_wrapping_and_end_truncation_agree() -> Result<()> {
     }];
     let mut wrapper = text_system.line_wrapper(font, size);
 
-    let shaped = window_text_system.shape_text(text.clone(), size, &runs, Some(width), None)?;
+    let shaped =
+        window_text_system.shape_text(text.clone(), size, px(0.), &runs, Some(width), None)?;
     assert_eq!(shaped[0].row_count(), 3);
 
     let (truncated, truncated_runs) =
         wrapper.truncate_wrapped_line(text.clone(), width, 2, "…", &runs, TruncateFrom::End);
     assert_ne!(truncated, text);
     assert!(truncated.ends_with('…'));
-    let shaped =
-        window_text_system.shape_text(truncated, size, &truncated_runs, Some(width), None)?;
+    let shaped = window_text_system.shape_text(
+        truncated,
+        size,
+        px(0.),
+        &truncated_runs,
+        Some(width),
+        None,
+    )?;
     assert_eq!(shaped[0].row_count(), 2);
 
     let breaks = wrapper
@@ -489,7 +496,7 @@ fn wrapped_arabic_stays_inside_its_rows() -> Result<()> {
         ..Default::default()
     }];
     let width = px(200.);
-    let lines = system.shape_text(text.into(), px(16.), &runs, Some(width), None)?;
+    let lines = system.shape_text(text.into(), px(16.), px(0.), &runs, Some(width), None)?;
     let line = &lines[0];
     assert_visual_cluster_order(&line.unwrapped_layout);
     assert!(line.row_count() > 1);
@@ -993,8 +1000,14 @@ fn unicode_shaping_preserves_byte_offsets_and_graphemes() -> Result<()> {
                     ..Default::default()
                 }]
             };
-            let lines =
-                system.shape_text(text.clone().into(), px(16.), &runs, Some(px(1.)), None)?;
+            let lines = system.shape_text(
+                text.clone().into(),
+                px(16.),
+                px(0.),
+                &runs,
+                Some(px(1.)),
+                None,
+            )?;
             let [line] = lines.as_slice() else {
                 panic!("expected one hard line for {text:?}")
             };

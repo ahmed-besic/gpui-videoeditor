@@ -846,7 +846,7 @@ mod tests {
             let text = parts.concat();
             let runs = generate_test_runs(&[text.len()]);
             let width = px(6.) * columns;
-            let shaped = system.shape_text(text.clone().into(), px(10.), &runs, Some(width), None).unwrap();
+            let shaped = system.shape_text(text.clone().into(), px(10.), px(0.), &runs, Some(width), None).unwrap();
             let expected = shaped[0].source_breaks().collect::<Vec<_>>();
             let fragments = parts.iter().map(|s| LineFragment::text(s)).collect::<Vec<_>>();
             for fragments in [&fragments[..], &[LineFragment::text(&text)]] {
@@ -864,11 +864,18 @@ mod tests {
             let runs = generate_test_runs(&[text.len()]);
             for width in [None, Some(px(6.)), Some(px(12.)), Some(px(18.))] {
                 let all = system
-                    .shape_text(text.clone().into(), px(10.), &runs, width, None)
+                    .shape_text(text.clone().into(), px(10.), px(0.), &runs, width, None)
                     .unwrap();
                 for limit in 0..=3 {
                     let lines = system
-                        .shape_text(text.clone().into(), px(10.), &runs, width, Some(limit))
+                        .shape_text(
+                            text.clone().into(),
+                            px(10.),
+                            px(0.),
+                            &runs,
+                            width,
+                            Some(limit),
+                        )
                         .unwrap();
                     let expected = all
                         .iter()
@@ -895,7 +902,7 @@ mod tests {
                 let width = px(6.) * columns;
                 let rows = |value, styles: &[TextRun]| {
                     system
-                        .shape_text(value, px(10.), styles, Some(width), None)
+                        .shape_text(value, px(10.), px(0.), styles, Some(width), None)
                         .unwrap()
                         .iter()
                         .map(|line| line.row_count())
@@ -1779,6 +1786,7 @@ mod tests {
                 .shape_text(
                     text,
                     px(16.),
+                    px(0.),
                     &[
                         normal.with_len(4),
                         bold.with_len(5),

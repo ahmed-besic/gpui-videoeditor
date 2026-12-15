@@ -72,6 +72,7 @@ pub fn catalog() -> Vec<SceneSpec> {
         text::text_wrap(),
         text::text_decorations(),
         text::text_scripts(),
+        text::letter_spacing(),
         composite::kitchen_sink().with_variants(INTERFACE),
         composite::layout().with_variants(LIGHT_INTERFACE),
         composite::lists_scrolled().with_variants(LIGHT_INTERFACE),
