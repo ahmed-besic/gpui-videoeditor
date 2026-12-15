@@ -991,7 +991,11 @@ impl WindowTextSystem {
                     true
                 };
 
-                let font_id = self.resolve_font(&run.font);
+                let font_id = if letter_spacing == Pixels::ZERO {
+                    self.resolve_font(&run.font)
+                } else {
+                    self.resolve_font(&without_optional_ligatures(&run.font))
+                };
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
                     && !decoration_changed
@@ -1147,6 +1151,27 @@ impl WindowTextSystem {
 struct FontIdWithSize {
     font_id: FontId,
     font_size: Pixels,
+}
+
+/// `font` without its optional ligatures, which CSS doesn't form in letter-spaced text so that
+/// every character gets its space. Required ligatures, such as `rlig`, stay.
+fn without_optional_ligatures(font: &Font) -> Font {
+    const OPTIONAL_LIGATURES: [FontFeatureTag; 3] = [
+        FontFeatureTag::expect_valid(*b"liga"),
+        FontFeatureTag::expect_valid(*b"clig"),
+        FontFeatureTag::expect_valid(*b"dlig"),
+    ];
+    let features = font
+        .features
+        .tag_value_list()
+        .iter()
+        .copied()
+        .filter(|(tag, _)| !OPTIONAL_LIGATURES.contains(tag))
+        .chain(OPTIONAL_LIGATURES.map(|tag| (tag, 0)));
+    Font {
+        features: FontFeatures::new(features),
+        ..font.clone()
+    }
 }
 
 /// A handle into the text system, which can be used to compute the wrapped layout of text

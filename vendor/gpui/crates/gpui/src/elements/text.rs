@@ -739,6 +739,7 @@ impl TextMeasure {
             (SharedString::default(), Cow::Borrowed(&[][..]))
         } else if let Some(hard_line_end) = hard_line_end {
             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
+            line_wrapper.letter_spacing = letter_spacing;
             let (text, runs) = line_wrapper.truncate_at_hard_break(
                 text,
                 hard_line_end,
@@ -751,6 +752,7 @@ impl TextMeasure {
             // Taking a wrapper from the pool locks it twice and moves its
             // character width cache around, so only do it when truncating.
             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
+            line_wrapper.letter_spacing = letter_spacing;
             if let Some(max_lines) = text_style.line_clamp
                 && let Some(wrap_width) = wrap_width
             {

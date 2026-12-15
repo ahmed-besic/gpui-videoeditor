@@ -798,8 +798,10 @@ pub(crate) fn letter_spacing() -> SceneSpec {
          row: none, 8 px, and 0.2 em, which is 4 px. Every character, spaces included, is \
          followed by the extra space, so the 8 px line is 8 px per character wider and its box \
          ends 8 px after the last letter. Below, one paragraph wraps in 220 px boxes: with \
-         2 px spacing its lines break earlier, and no line overflows its box.",
-        size(px(760.), px(360.)),
+         2 px spacing its lines break earlier, and no line overflows its box. The truncated \
+         line ends in an ellipsis inside its box. Spaced \"office\" spaces its \"ffi\" \
+         letters apart rather than joining them in a ligature.",
+        size(px(760.), px(460.)),
         |palette, _, cx| {
             let palette = *palette;
             element_view(cx, move |_, _| {
@@ -832,6 +834,24 @@ pub(crate) fn letter_spacing() -> SceneSpec {
                         &palette,
                         "wrap: 0 / 2 px",
                         div().flex().gap_4().child(wrapped(0.)).child(wrapped(2.)),
+                    ))
+                    .child(labeled_row(
+                        &palette,
+                        "truncate: 0.1 em",
+                        wrapped(0.)
+                            .w(px(160.))
+                            .truncate()
+                            .letter_spacing(relative(0.1)),
+                    ))
+                    .child(labeled_row(
+                        &palette,
+                        "ligatures: 0 / 4 px",
+                        div()
+                            .flex()
+                            .gap_4()
+                            .text_size(px(20.))
+                            .child(div().child("office"))
+                            .child(div().letter_spacing(px(4.)).child("office")),
                     ))
             })
         },

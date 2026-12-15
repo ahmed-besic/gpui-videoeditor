@@ -357,6 +357,47 @@ fn shape_text_with_mixed_direction_paragraphs() -> Result<()> {
 }
 
 #[test]
+fn letter_spacing_turns_off_optional_ligatures() -> Result<()> {
+    let platform_text_system = gpui_platform::current_text_system();
+    platform_text_system.add_fonts(vec![Cow::Borrowed(FEATURES_FONT)])?;
+    let window_text_system = WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system)));
+    // "c" has a required ligature, "f" and "g" contextual and standard ones, and "i" a
+    // discretionary one, which is requested.
+    let glyph_ids = |features: &[(&str, u32)], letter_spacing: Pixels| -> Result<Vec<GlyphId>> {
+        let text: SharedString = "cfgi".into();
+        let features = features
+            .iter()
+            .map(|(tag, value)| Ok((tag.parse()?, *value)))
+            .collect::<Result<Vec<_>>>()?;
+        let runs = [TextRun {
+            len: text.len(),
+            font: Font {
+                features: FontFeatures::new(features),
+                ..font("GpuiTestFeatures")
+            },
+            ..Default::default()
+        }];
+        let lines =
+            window_text_system.shape_text(text, px(16.), letter_spacing, &runs, None, None)?;
+        Ok(lines[0]
+            .unwrapped_layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+            .collect())
+    };
+
+    let spaced = glyph_ids(&[("dlig", 1)], px(2.))?;
+
+    assert_ne!(spaced, glyph_ids(&[("dlig", 1)], px(0.))?);
+    assert_eq!(
+        spaced,
+        glyph_ids(&[("dlig", 0), ("liga", 0), ("clig", 0)], px(0.))?
+    );
+    Ok(())
+}
+
+#[test]
 fn proportional_wrapping_and_end_truncation_agree() -> Result<()> {
     use gpui::{IndentAdjustment, LineFragment, TruncateFrom};
 

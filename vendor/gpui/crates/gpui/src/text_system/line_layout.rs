@@ -2359,7 +2359,8 @@ mod tests {
 
     #[test]
     fn letter_spacing_follows_every_character_and_widens_the_line() {
-        // "fi" as one ligature glyph, then "x" and a combining mark shaped where "x" is.
+        // A required ligature of two characters, then "x" and a combining mark shaped where
+        // "x" is. Optional ligatures aren't formed in spaced text.
         let mut layout = make_layout(vec![
             glyph_at(0., 0),
             glyph_at(10., 2),
