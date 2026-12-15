@@ -1390,6 +1390,22 @@ impl WgpuRendererCore {
         clear_color: wgpu::Color,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
+        let encoder =
+            self.render_frame_encoder(scene, target_view, size, clear_color, queries)?;
+        self.resources()
+            .queue
+            .submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
+
+    fn render_frame_encoder(
+        &mut self,
+        scene: &Scene,
+        target_view: &wgpu::TextureView,
+        size: Size<DevicePixels>,
+        clear_color: wgpu::Color,
+        queries: Option<&mut (dyn FrameQueries + 'static)>,
+    ) -> Result<wgpu::CommandEncoder> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
             "invalid render target size: {size:?}"
@@ -1430,7 +1446,7 @@ impl WgpuRendererCore {
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
-    ) -> Result<()> {
+    ) -> Result<wgpu::CommandEncoder> {
         let mut instance_offset = 0;
         let instance_bindings = self
             .write_instances(scene, &mut instance_offset)
@@ -1618,10 +1634,7 @@ impl WgpuRendererCore {
             }
         }
 
-        self.resources()
-            .queue
-            .submit(std::iter::once(encoder.finish()));
-        Ok(())
+        Ok(encoder)
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -2332,10 +2345,40 @@ impl HeadlessRenderTarget {
 }
 
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+const HEADLESS_READBACK_RING_LEN: usize = 2;
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+struct HeadlessReadbackSlot {
+    buffer: wgpu::Buffer,
+    in_flight: bool,
+}
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+struct PendingHeadlessReadback {
+    slot: usize,
+    submission: wgpu::SubmissionIndex,
+    receiver: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+}
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+struct HeadlessReadbackRing {
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+    slots: Vec<HeadlessReadbackSlot>,
+    next_slot: usize,
+    pending: std::collections::VecDeque<PendingHeadlessReadback>,
+}
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub struct WgpuHeadlessRenderer {
     context: WgpuContext,
     core: WgpuRendererCore,
     render_target: Option<HeadlessRenderTarget>,
+    readback_ring: Option<HeadlessReadbackRing>,
     observed_error_generation: u64,
     /// `None` when the device supports neither timestamp nor pipeline statistics queries.
     #[cfg(feature = "bench-support")]
@@ -2558,6 +2601,17 @@ impl QueryPool {
 impl WgpuHeadlessRenderer {
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
+        Ok(Self::from_context(context, target_format))
+    }
+
+    /// Creates a headless renderer with its own dedicated GPU device and queue rather than
+    /// sharing the process-wide cached headless context. Useful for parallel worker threads.
+    pub fn new_isolated() -> anyhow::Result<Self> {
+        let (context, target_format) = WgpuContext::create_headless()?;
+        Ok(Self::from_context(context, target_format))
+    }
+
+    fn from_context(context: WgpuContext, target_format: wgpu::TextureFormat) -> Self {
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
@@ -2571,14 +2625,77 @@ impl WgpuHeadlessRenderer {
             wgpu::CompositeAlphaMode::Opaque,
         );
 
-        Ok(Self {
+        Self {
             context,
             core,
             render_target: None,
+            readback_ring: None,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
             gpu_frame_profiler,
-        })
+        }
+    }
+
+    fn ensure_readback_ring(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
+        if self
+            .readback_ring
+            .as_ref()
+            .is_some_and(|ring| ring.width == width && ring.height == height)
+        {
+            return Ok(());
+        }
+        // Drain any in-flight readbacks from the old size before replacing the buffers.
+        while self
+            .readback_ring
+            .as_ref()
+            .is_some_and(|ring| !ring.pending.is_empty())
+        {
+            self.finish_readback_with(&mut |_, _, _, _, _| Ok(()))?;
+        }
+
+        let bytes_per_row = width
+            .checked_mul(4)
+            .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
+        let padded_bytes_per_row = bytes_per_row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or_else(|| anyhow::anyhow!("Headless padded row size overflowed"))?;
+        let buffer_size = u64::from(padded_bytes_per_row)
+            .checked_mul(u64::from(height))
+            .ok_or_else(|| anyhow::anyhow!("Headless readback buffer size overflowed"))?;
+        anyhow::ensure!(
+            buffer_size <= self.core.resources.device.limits().max_buffer_size,
+            "Headless readback buffer size {buffer_size} exceeds maximum buffer size {}",
+            self.core.resources.device.limits().max_buffer_size
+        );
+
+        let slots = (0..HEADLESS_READBACK_RING_LEN)
+            .map(|index| {
+                let buffer =
+                    self.core
+                        .resources
+                        .device
+                        .create_buffer(&wgpu::BufferDescriptor {
+                            label: Some(&format!("headless_readback_buffer_{index}")),
+                            size: buffer_size,
+                            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                            mapped_at_creation: false,
+                        });
+                HeadlessReadbackSlot {
+                    buffer,
+                    in_flight: false,
+                }
+            })
+            .collect();
+
+        self.readback_ring = Some(HeadlessReadbackRing {
+            width,
+            height,
+            padded_bytes_per_row,
+            slots,
+            next_slot: 0,
+            pending: std::collections::VecDeque::with_capacity(HEADLESS_READBACK_RING_LEN),
+        });
+        Ok(())
     }
 
     fn ensure_render_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<()> {
@@ -2682,46 +2799,56 @@ impl WgpuHeadlessRenderer {
         Ok(())
     }
 
-    /// Copies the current render target back to the CPU. Dimensions come from the
-    /// target texture itself, so the copy can never disagree with what was rendered.
-    fn read_image(&mut self) -> anyhow::Result<gpui::BgraImage> {
+    /// Renders `scene` and copies the render target into the next reusable readback buffer
+    /// in a single queue submission, then starts mapping it asynchronously without blocking.
+    fn submit_readback(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<()> {
+        self.check_gpu_errors()?;
+        self.ensure_render_target(size)?;
+        let (width, height, view) = {
+            let target = self
+                .render_target
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
+            (
+                target.texture.width(),
+                target.texture.height(),
+                target.view.clone(),
+            )
+        };
+        self.ensure_readback_ring(width, height)?;
+
+        let slot_index = {
+            let ring = self
+                .readback_ring
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Headless readback ring was not created"))?;
+            let index = ring.next_slot;
+            anyhow::ensure!(
+                !ring.slots[index].in_flight,
+                "Headless readback ring full: drain with finish_readback_with before submitting more frames"
+            );
+            index
+        };
+
+        let mut encoder =
+            self.core
+                .render_frame_encoder(scene, &view, size, wgpu::Color::BLACK, None)?;
+
         let target = self
             .render_target
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let width = target.texture.width();
-        let height = target.texture.height();
-        let bytes_per_row = width
-            .checked_mul(4)
-            .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
-        let padded_bytes_per_row = bytes_per_row
-            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            .ok_or_else(|| anyhow::anyhow!("Headless padded row size overflowed"))?;
-        let buffer_size = u64::from(padded_bytes_per_row)
-            .checked_mul(u64::from(height))
-            .ok_or_else(|| anyhow::anyhow!("Headless readback buffer size overflowed"))?;
-        anyhow::ensure!(
-            buffer_size <= self.core.resources.device.limits().max_buffer_size,
-            "Headless readback buffer size {buffer_size} exceeds maximum buffer size {}",
-            self.core.resources.device.limits().max_buffer_size
-        );
-        let readback_buffer = self
-            .core
-            .resources
-            .device
-            .create_buffer(&wgpu::BufferDescriptor {
-                label: Some("headless_readback_buffer"),
-                size: buffer_size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-        let mut encoder =
-            self.core
-                .resources
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("headless_readback_encoder"),
-                });
+        let ring = self
+            .readback_ring
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Headless readback ring was not created"))?;
+        let padded_bytes_per_row = ring.padded_bytes_per_row;
+        let slot = &mut ring.slots[slot_index];
+
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -2730,7 +2857,7 @@ impl WgpuHeadlessRenderer {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &readback_buffer,
+                buffer: &slot.buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bytes_per_row),
@@ -2750,47 +2877,86 @@ impl WgpuHeadlessRenderer {
             .submit(std::iter::once(encoder.finish()))
             .context("headless readback submission did not start")?;
         let (sender, receiver) = std::sync::mpsc::channel();
-        readback_buffer
+        slot.buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 if sender.send(result).is_err() {
                     log::error!("Headless readback receiver was dropped before mapping completed");
                 }
             });
-        self.core
+        slot.in_flight = true;
+        ring.next_slot = (slot_index + 1) % ring.slots.len();
+        ring.pending.push_back(PendingHeadlessReadback {
+            slot: slot_index,
+            submission,
+            receiver,
+            width,
+            height,
+            padded_bytes_per_row,
+        });
+        Ok(())
+    }
+
+    /// Waits for the oldest pending readback and invokes `callback` with the mapped buffer
+    /// `(bytes, width, height, padded_bytes_per_row, is_rgba)` without extra copies.
+    fn finish_readback_with(
+        &mut self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let pending = self
+            .readback_ring
+            .as_mut()
+            .and_then(|ring| ring.pending.pop_front())
+            .ok_or_else(|| anyhow::anyhow!("No pending headless readback to finish"))?;
+
+        let map_result = self
+            .core
             .resources
             .device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: Some(pending.submission),
                 timeout: Some(std::time::Duration::from_secs(30)),
             })
-            .map_err(|error| anyhow::anyhow!("Failed to wait for headless rendering: {error}"))?;
-        receiver
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
-            .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
-        self.check_gpu_errors()?;
+            .map_err(|error| anyhow::anyhow!("Failed to wait for headless rendering: {error}"))
+            .and_then(|_| {
+                pending
+                    .receiver
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .map_err(|error| {
+                        anyhow::anyhow!("Failed to receive headless mapping result: {error}")
+                    })?
+                    .map_err(|error| {
+                        anyhow::anyhow!("Failed to map headless readback buffer: {error}")
+                    })
+            });
 
-        let mapped_data = readback_buffer.slice(..).get_mapped_range()?;
-        let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
-            .map_err(|_| anyhow::anyhow!("Headless image size exceeds addressable memory"))?;
-        let mut pixels = Vec::with_capacity(pixel_capacity);
-        for row in mapped_data
-            .chunks_exact(padded_bytes_per_row as usize)
-            .take(height as usize)
-        {
-            pixels.extend_from_slice(&row[..bytes_per_row as usize]);
-        }
-        drop(mapped_data);
-        readback_buffer.unmap();
-
-        if self.core.target_format == wgpu::TextureFormat::Rgba8Unorm {
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
+        if let Err(error) = map_result {
+            if let Some(ring) = &mut self.readback_ring {
+                ring.slots[pending.slot].in_flight = false;
             }
+            return Err(error);
         }
 
-        gpui::BgraImage::from_bgra(width, height, pixels)
+        let is_rgba = self.core.target_format == wgpu::TextureFormat::Rgba8Unorm;
+        let gpu_error = self.check_gpu_errors();
+        let ring = self
+            .readback_ring
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Headless readback ring was not created"))?;
+        let slot = &mut ring.slots[pending.slot];
+        let result = gpu_error.and_then(|()| {
+            let mapped_data = slot.buffer.slice(..).get_mapped_range()?;
+            callback(
+                &mapped_data,
+                pending.width,
+                pending.height,
+                pending.padded_bytes_per_row,
+                is_rgba,
+            )
+        });
+        slot.buffer.unmap();
+        slot.in_flight = false;
+        result
     }
 }
 
@@ -2801,8 +2967,49 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> anyhow::Result<gpui::BgraImage> {
-        self.render(scene, size, false)?;
-        self.read_image()
+        self.submit_readback(scene, size)?;
+        let mut out = None;
+        self.finish_readback_with(&mut |mapped_data, width, height, padded_bytes_per_row, is_rgba| {
+            let bytes_per_row = width
+                .checked_mul(4)
+                .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
+            let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
+                .map_err(|_| anyhow::anyhow!("Headless image size exceeds addressable memory"))?;
+            let mut pixels = Vec::with_capacity(pixel_capacity);
+            if padded_bytes_per_row == bytes_per_row {
+                pixels.extend_from_slice(&mapped_data[..pixel_capacity]);
+            } else {
+                for row in mapped_data
+                    .chunks_exact(padded_bytes_per_row as usize)
+                    .take(height as usize)
+                {
+                    pixels.extend_from_slice(&row[..bytes_per_row as usize]);
+                }
+            }
+            if is_rgba {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+            }
+            out = Some(gpui::BgraImage::from_bgra(width, height, pixels)?);
+            Ok(())
+        })?;
+        out.ok_or_else(|| anyhow::anyhow!("Headless readback produced no image"))
+    }
+
+    fn submit_scene_readback(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<()> {
+        self.submit_readback(scene, size)
+    }
+
+    fn finish_readback_with(
+        &mut self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.finish_readback_with(callback)
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {

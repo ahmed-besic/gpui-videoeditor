@@ -819,6 +819,32 @@ impl PlatformWindow for TestWindow {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn submit_scene_readback(&self, scene: &Scene) -> anyhow::Result<()> {
+        let scale_factor = self.scale_factor();
+        let mut state = self.0.lock();
+        let size = state.bounds.size;
+        if let Some(renderer) = &mut state.renderer {
+            let device_size: Size<DevicePixels> = size.to_device_pixels(scale_factor);
+            renderer.submit_scene_readback(scene, device_size)
+        } else {
+            anyhow::bail!("submit_scene_readback not available: no HeadlessRenderer configured")
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn finish_readback_with(
+        &self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        if let Some(renderer) = &mut state.renderer {
+            renderer.finish_readback_with(callback)
+        } else {
+            anyhow::bail!("finish_readback_with not available: no HeadlessRenderer configured")
+        }
+    }
+
     fn as_test(&mut self) -> Option<&mut TestWindow> {
         Some(self)
     }

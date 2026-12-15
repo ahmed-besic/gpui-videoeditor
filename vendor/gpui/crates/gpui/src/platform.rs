@@ -1569,6 +1569,24 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_image(&self, _scene: &Scene) -> Result<crate::BgraImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
+
+    /// Submits the scene for rendering and queues an asynchronous GPU-to-CPU readback
+    /// without waiting for GPU completion. Pair with [`Self::finish_readback_with`].
+    #[cfg(any(test, feature = "test-support"))]
+    fn submit_scene_readback(&self, _scene: &Scene) -> Result<()> {
+        anyhow::bail!("submit_scene_readback not implemented for this platform")
+    }
+
+    /// Waits for the oldest pending readback submitted by [`Self::submit_scene_readback`]
+    /// and passes the mapped pixel slice `(bytes, width, height, bytes_per_row, is_rgba)`
+    /// directly to `callback` without copying into an intermediate buffer.
+    #[cfg(any(test, feature = "test-support"))]
+    fn finish_readback_with(
+        &self,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("finish_readback_with not implemented for this platform")
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.
@@ -1580,6 +1598,20 @@ pub trait PlatformHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> Result<crate::BgraImage>;
+
+    /// Render a scene and enqueue an async readback into a reusable staging buffer without waiting.
+    fn submit_scene_readback(&mut self, _scene: &Scene, _size: Size<DevicePixels>) -> Result<()> {
+        anyhow::bail!("submit_scene_readback not implemented for this renderer")
+    }
+
+    /// Wait for the oldest queued readback and invoke `callback` with the mapped buffer
+    /// `(bytes, width, height, bytes_per_row, is_rgba)`.
+    fn finish_readback_with(
+        &mut self,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("finish_readback_with not implemented for this renderer")
+    }
 
     /// Render a scene to an offscreen target without reading the result back.
     ///
