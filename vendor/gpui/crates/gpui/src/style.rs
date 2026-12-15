@@ -293,6 +293,10 @@ pub struct Style {
     /// The opacity of this element
     pub opacity: Option<f32>,
 
+    /// Blurs what is behind this element within its rounded box, like CSS
+    /// `backdrop-filter: blur()`: the Gaussian's standard deviation. Zero for none.
+    pub backdrop_blur: Pixels,
+
     /// How far this element and its children are moved when painted, like the CSS `translate`
     /// property. Fractions are of the element's own size. Layout and hit testing ignore it.
     #[refineable]
@@ -770,6 +774,7 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            backdrop_blur: Pixels::ZERO,
             translate: Point::default(),
             rotate: Radians::default(),
             scale: size(1., 1.),

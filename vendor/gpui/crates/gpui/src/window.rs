@@ -8,12 +8,12 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
     Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
-    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background,
-    BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode,
-    CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter,
-    FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
-    HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext,
-    KeyDownEvent, KeyEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
+    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, BackdropBlur,
+    Background, BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context, Corners,
+    CursorHideMode, CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId,
+    EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId,
+    GpuSpecs, HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+    KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId,
     PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems,
@@ -5441,6 +5441,43 @@ impl Window {
                 transformation: self.primitive_transformation(),
             });
         }
+    }
+
+    /// Blurs what is already painted under `bounds`, within its rounded corners, like CSS
+    /// `backdrop-filter: blur()`. `radius` is the Gaussian's standard deviation, the length
+    /// CSS `blur()` takes. Paint it before the element's background, which then tints the blur.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        radius: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+        if radius <= Pixels::ZERO {
+            return;
+        }
+        let bounds = bounds + self.paint_offset();
+        let snapped_bounds = self.snap_bounds(bounds);
+        let corner_radii = self.snap_corner_radii(corner_radii, bounds.size, snapped_bounds.size);
+        self.next_frame.scene.insert_primitive(BackdropBlur {
+            order: 0,
+            blur_radius: self.blur_radius(radius),
+            bounds: snapped_bounds,
+            corner_radii,
+            content_mask: self.snapped_content_mask(),
+            transformation: self.primitive_transformation(),
+            opacity: self.element_opacity(),
+        });
+    }
+
+    /// A blur's standard deviation in device pixels, which scales with the transformation like
+    /// what it blurs (by the square root of its area scale, when it stretches unevenly).
+    fn blur_radius(&self, radius: Pixels) -> ScaledPixels {
+        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
+        let scale = (xx * yy - xy * yx).abs().sqrt();
+        ScaledPixels(radius.0 * self.scale_factor() * scale)
     }
 
     fn largest_border_interior(quad: &Quad) -> Bounds<ScaledPixels> {

@@ -37,6 +37,7 @@ impl Style {
             .clamp_radii_for_quad_size(bounds.size);
 
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        window.paint_backdrop_blur(bounds, corner_radii, self.backdrop_blur);
 
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
