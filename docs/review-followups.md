@@ -31,3 +31,6 @@ Covered by B1 (JS runtime):
 
 ## From the media review
 - [ ] `playbackRate` is constant per clip (decision: changing it mid-clip would need integrating rate over time, which breaks "pure function of t"). Document it in the jsx-runtime doc comment for <video>/<audio>, and have `gve check` warn when a media key's rate changes between frames.
+
+## For the integration fix round (assets.rs)
+- [ ] Bundle IBM Plex Sans Light (300) and Medium (500) (+ italics if small); `font-medium` is common in Tailwind and currently renders as Regular silently. Warn once when a requested weight/style isn't available for the family and say which one is used.

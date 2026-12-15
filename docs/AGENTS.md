@@ -1,0 +1,288 @@
+# Writing videos with GVE
+
+Read this before writing a GVE video. A video is one TSX file: a component that is a **pure function of time**, styled with Tailwind classes. The `gve` binary renders it frame by frame to MP4 with a native GPU renderer (no browser).
+
+## The contract
+
+- `scene.tsx` exports `meta` and a default component. The component runs **once per frame**, in any order, maybe in parallel processes.
+- **Seconds everywhere**: `meta.duration`, `useTime()`, `<Sequence from duration>`, `delay`, `trimStart`. Frames only exist for `useFrame()` and `meta.fps`. The one exception: `gve render --range A..B` takes frame numbers.
+- **No state.** Derive everything from time. `useState`, `useEffect` and `useRef` throw. Don't mutate module-level variables while rendering (module-level constants are fine).
+- **Deterministic.** `Math.random()` is seeded per frame (use `random(seed)` for values that must stay put across frames). `Date.now()` is 0. There's no network or filesystem access from scripts.
+- Fonts come only from the binary or from the project's `fonts/` folder (`font-[Inter]`). Bundled: IBM Plex Sans (`font-sans`, the default) in weights 300/400/500/600/700, IBM Plex Serif (`font-serif`) and Lilex (`font-mono`) in 400/700, with italics where they exist. A weight that isn't there falls back to the nearest one, with a warning.
+
+```tsx
+import { interpolate, useTime } from "gve"
+
+export const meta = { width: 1920, height: 1080, fps: 30, duration: 4 }
+
+export default function Video() {
+  const t = useTime() // seconds since the start
+  const opacity = interpolate(t, [0, 1], [0, 1], { extrapolateRight: "clamp" })
+  return (
+    <div class="size-full flex items-center justify-center bg-slate-950 text-white">
+      <h1 class="text-8xl font-bold" style={{ opacity, y: (1 - opacity) * 40 }}>Hello</h1>
+    </div>
+  )
+}
+```
+
+The default export also receives `{ t, frame, fps, width, height }` as props. `useVideo()` returns `meta`.
+
+## Project layout
+
+```
+my-video/
+  scene.tsx        the video (any name; pass it to gve)
+  fonts/           optional .ttf/.otf files, used by family name: font-[Inter]
+  logo.svg, clip.mp4, music.mp3, words.json, data.csv …   assets, next to the scene
+```
+
+Media and image `src` paths are relative to the project folder; imports are relative to the importing file. Nothing outside the project folder can be read. Imports: `"gve"`, `"gve/kit"`, relative `.tsx/.ts/.jsx/.js` files, `.json` (parsed), and `.csv/.srt/.vtt/.txt/.md` (as a string).
+
+## The work loop
+
+1. Write `scene.tsx` (or copy a template, below).
+2. Look: `gve frame scene.tsx --t 2.5 -o /tmp/f.png`, then open the PNG. Check at least the start, the middle of each scene, and every transition.
+3. Fix spacing, contrast, overflow, timing. Repeat.
+4. Render: `gve render scene.tsx -o out.mp4` (`--quality draft` for quick previews, `--range A..B` for frames A to B, `--format mov-prores4444|webm-vp9-alpha|png-seq|gif` for alpha; `gve frame --transparent` for a transparent PNG).
+
+`gve render` ends with one line of timings, averaged per frame: `frames=… total=…s (… fps) | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms for the two together at 1080p.
+
+## Elements
+
+| Element | Notes |
+|---|---|
+| `div` and every block tag (`p`, `h1`…`h6`, `section`, `ul`, `li`, …) | Rendered as `div`. |
+| `span`, `b`/`strong`, `i`/`em`, `code` | Inline text runs inside a text block: color, weight, italic, decoration, background, family. |
+| `img src` | PNG, JPG, WebP, GIF, SVG. `object-cover`/`object-contain`. |
+| `svg` (inline) | Any SVG markup (`path`, `circle`, `linearGradient`, `pattern`, `text`, …), rasterized as one image. Size it with `class`. `currentColor` is the text color. React-style attribute names (`strokeWidth`) or raw ones (`viewBox`). |
+| `video src` | `trimStart`, `playbackRate`, `volume`, `muted`, `class` (`object-cover`). |
+| `audio src` | `trimStart`, `playbackRate`, `volume`. Plays while its sequence is active. Not drawn. |
+
+Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) are errors.
+
+`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`. Animate with `style`; lay out with `class`.
+
+## Styling: Tailwind v4, the useful subset
+
+Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*`, `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`. Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
+
+Gotchas:
+- **Block = flex column.** A `div` without `flex`/`grid` stacks its children top to bottom and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` (or `grid`) on the same element.
+- **Paint order is document order.** No `z-index`: later siblings paint on top. Put backgrounds first.
+- **No variants** (`hover:`, `md:`, `dark:`), no CSS transitions or `animate-*`: animate with `t`.
+- **Gradients have two stops** (`from-*`, `to-*`, no `via-*`), linear only.
+- **Clips are rectangles.** `overflow-hidden` clips to the box, ignoring rounded corners and rotation.
+- **Animated numbers**: use `tabular-nums` and a fixed decimal count (`formatAs` from `gve/kit`), or use `<Counter>`, which does both and keeps its width. Otherwise digits change width every frame and the row around them jiggles.
+- **Spaces collapse** like HTML. Use ` ` (non-breaking space) to keep runs of spaces.
+- `img`, `svg` and `video` keep their aspect ratio like in a browser: insets alone don't stretch them. Set `w-*` and `h-*` (with `object-cover`) to fill a box.
+- In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
+- A span inside a line of text only takes text styles; to move words independently, make each word a flex item (see `splitWords`, `KineticText`).
+- No filters, blur, blend modes, text shadows or non-rectangular masks in v1.
+
+Unsupported classes and style keys never crash: each prints a warning that says what to use instead.
+
+## Time structure
+
+All from `"gve"`. Inside any of them, `useTime()` restarts at 0.
+
+| API | What it does |
+|---|---|
+| `<Sequence from={2} duration={3}>` | Shows its children from 2 s to 5 s. Children may be a function `(t) => …`. Lays out as a full-frame layer (`absolute inset-0`); put positioned content inside it. |
+| `<Series>` + `<Series.Sequence duration offset>` | Back-to-back sequences; a negative `offset` overlaps the previous one. |
+| `<Loop duration={1.5} times={3}>` | Repeats its children. |
+| `<TransitionSeries>` | Like `Series`, with `<TransitionSeries.Transition presentation timing />` between sequences. Each transition overlaps its neighbours, so it shortens the total by its duration. |
+| `<Transition in={…} out={…}>` | One element that transitions in when its sequence starts and out when it ends. |
+
+Presentations: `fade()`, `slide({ direction: "from-left" | "from-right" | "from-top" | "from-bottom", mode: "push" | "cover" })`, `wipe({ direction })`, `zoom({ from, to })`, `flip({ direction })`. Timings: `linearTiming({ duration, easing })`, `springTiming({ config, duration })`. These match Remotion's semantics: `fade()` only fades the entering scene in; `slide()` pushes the exiting scene out.
+
+**Scenes over a shared background** (transparent scenes on one `<Background>`): use `fade({ shouldFadeOutExitingScene: true })` and `slide` in push mode, or give each scene its own opaque background. Otherwise `fade()` and `slide({ mode: "cover" })` show both scenes at once, then cut.
+
+```tsx
+import { Easing, fade, linearTiming, slide, TransitionSeries } from "gve"
+
+export const meta = { width: 1280, height: 720, fps: 30, duration: 5.5 }
+
+const timing = linearTiming({ duration: 0.5, easing: Easing.inOut(Easing.cubic) })
+
+export default function Video() {
+  return (
+    <div class="size-full bg-slate-950 text-white text-7xl font-bold">
+      <TransitionSeries>
+        <TransitionSeries.Sequence duration={2} class="flex items-center justify-center">One</TransitionSeries.Sequence>
+        <TransitionSeries.Transition presentation={slide({ direction: "from-right" })} timing={timing} />
+        <TransitionSeries.Sequence duration={2} class="flex items-center justify-center">Two</TransitionSeries.Sequence>
+        <TransitionSeries.Transition presentation={fade({ shouldFadeOutExitingScene: true })} timing={timing} />
+        <TransitionSeries.Sequence duration={2.5} class="flex items-center justify-center">Three</TransitionSeries.Sequence>
+      </TransitionSeries>
+    </div>
+  )
+}
+```
+
+## Animation helpers
+
+All pure, from `"gve"`:
+- `interpolate(t, [0, 1], [0, 100], { easing, extrapolateLeft, extrapolateRight })`: piecewise linear; extrapolation `"extend"` (default), `"clamp"`, `"identity"`, `"wrap"`. **Clamp** when the value must stop.
+- `interpolateColors(t, [0, 2], ["#ff0055", "#0055ff"])`.
+- `spring({ t, delay, from, to, config: { damping, stiffness, mass, overshootClamping } })`: closed form, starts at rest at `delay` seconds.
+- `Easing.linear | quad | cubic | sine | expo | circ | back(s) | elastic(b) | bounce | bezier(x1, y1, x2, y2)`, wrapped by `Easing.in/out/inOut(...)`.
+- `stagger(index, each, start)`: `start + index * each` seconds.
+- `random(seed)`, `noise2D(seed, x, y)`, `noise3D(seed, x, y, z)`: deterministic.
+- Text: `splitWords(text, (word, i) => props)`, `splitChars(text, (char, i) => props)`, `typewriter(text, t, { cps })`. CSV: `parseCSV(text, { numbers: true })`.
+
+```tsx
+import { Easing, interpolate, noise2D, splitWords, spring, useTime } from "gve"
+
+export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+
+export default function Video() {
+  const t = useTime()
+  const pop = spring({ t, delay: 0.2, config: { damping: 12 } })
+  const drift = noise2D("card", t * 0.5, 0) * 20
+  return (
+    <div class="size-full flex flex-col items-center justify-center gap-12 bg-slate-950 text-white">
+      <div class="size-40 rounded-3xl bg-sky-400" style={{ scale: pop, y: drift }} />
+      <div class="flex flex-wrap text-6xl font-bold">
+        {splitWords("Every frame from t", (_, i) => {
+          const p = interpolate(t, [0.5 + i * 0.12, 0.9 + i * 0.12], [0, 1], { easing: Easing.out(Easing.cubic), extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+          return { style: { opacity: p, y: (1 - p) * 30 } }
+        })}
+      </div>
+    </div>
+  )
+}
+```
+
+## Captions
+
+`<Captions words={words} look="karaoke" />` from `"gve"`. `words` is `{ text, start, end }[]` in seconds relative to the enclosing sequence (a transcriber's word timestamps; or `cuesToWords(parseSRT(srt))` / `parseVTT`). Looks: `karaoke` (current word colored), `pop`, `line`, `box` (current word on a pill), `typewriter`. Pages split at `maxChars` (default 32), `maxWords` and pauses longer than `maxGap` (default 0.6 s). Defaults: big bold white text centered near the bottom; override with `class` (`bottom-[20%] text-5xl gap-x-3`) and `highlightClass`. Keep `words` a module-level constant (pages are cached per array).
+
+```tsx
+import { Captions, cuesToWords } from "gve"
+
+export const meta = { width: 1080, height: 1920, fps: 30, duration: 4 }
+
+const words = cuesToWords([
+  { start: 0.2, end: 1.6, text: "Captions come from" },
+  { start: 1.9, end: 3.6, text: "word timestamps." },
+])
+
+export default function Video() {
+  return (
+    <div class="size-full bg-indigo-950">
+      <Captions words={words} look="box" maxGap={0.25} class="bottom-[25%] text-7xl" highlightClass="bg-fuchsia-600" />
+    </div>
+  )
+}
+```
+
+## Media
+
+- `<video src="clip.mp4" trimStart={4} playbackRate={1} volume={0.8} class="size-full object-cover" />`: the frame shown is `trimStart + t * playbackRate`, where `t` is the enclosing sequence's time. Put the clip in a `<Sequence>` to place it on the timeline. Its audio is mixed in unless `muted`.
+- `<audio src="music.mp3" volume={…} />` plays while its sequence is active.
+- **`playbackRate` is constant per clip.** For a speed change, cut into two sequences with matching `trimStart`.
+- **`volume` is sampled every frame**, so any function of `t` works: fades, ducking under a voiceover.
+- Give two copies of the same file in one sequence different `key`s.
+
+```tsx
+import { interpolate, Sequence, useTime } from "gve"
+
+export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+
+const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const
+
+export default function Video() {
+  const t = useTime()
+  // Music at 0.8, ducked to 0.2 while the clip (and its sound) plays.
+  const music = interpolate(t, [0, 0.2, 0.4, 2.5, 2.8], [0.8, 0.8, 0.2, 0.2, 0.8], clamp)
+  return (
+    <div class="size-full bg-slate-900">
+      <audio src="tone.wav" volume={music} />
+      <Sequence from={0.2} duration={2.5}>
+        <video src="clip.mp4" trimStart={0.5} class="absolute left-[10%] top-[10%] w-[80%] h-[80%] rounded-2xl object-cover" />
+      </Sequence>
+    </div>
+  )
+}
+```
+
+## The kit: `gve/kit`
+
+Ready-made components built from the same API. Each reads time from its enclosing sequence, takes `delay` (seconds) where it animates in, and takes `class` to override its defaults (dark theme, sized for 1080p).
+
+| Component | Key props |
+|---|---|
+| `TitleCard` | `title`, `subtitle?`, `eyebrow?`, `delay?`, `titleClass?`, `subtitleClass?`. Full-frame; lines rise in one after another. |
+| `LowerThird` | `name`, `role?`, `accentClass?`. Wipes in when its sequence starts, out when it ends. |
+| `KineticText` | `text`, `by: "word" \| "letter"`, `effect: "rise" \| "fade" \| "pop"`, `stagger?`, `delay?`. Wraps like text; align with `justify-start`. |
+| `LogoReveal` | `src?` or children (inline `<svg>`), `title?`, `logoClass?`, `delay?`. |
+| `Callout` | `x`, `y`, `width`, `height` (px in the positioned parent), `label?`, `side: "top" \| "bottom"`, `color?`, `delay?`. A box draws itself around a region, then a tag appears. |
+| `BarChart` | `data: { label, value }[]`, `format?`, `max?`, `highlight?` (index), `barClass?`, `highlightClass?`, `duration?`, `stagger?`, `tickCount?`. Fills its parent's width; height via `class` (`h-[600px]`). |
+| `LineChart` | `data`, `width?`, `height?` (plot px), `min?`, `max?`, `color?`, `area?`, `format?`, `duration?`, `callout?: { index, label, color? }`. Draws left to right with a value tag on its head; `callout` circles one point once drawn. |
+| `Counter` | `value`, `from?`, `duration?`, `easing?`, `mode: "count" \| "roll"`, plus `NumberFormat`: `decimals`, `prefix`, `suffix`, `separator`, `compact` (`1.2M`). `count` changes digits smoothly; `roll` is an odometer whose digits roll (down when `from > value`). Both keep the final width and decimals, so nothing around them moves. |
+| `ProgressBar` | `value?` (0–1) or fills over `duration?` (default: the whole video) from `delay?`; `barClass?`. |
+| `CodeBlock` | `code`, `lang: "ts" \| "js" \| "json" \| "bash"`, `title?`, `typewriter?: boolean \| cps`, `lineNumbers?`. |
+| `Background` | `preset: "gradient" \| "grid" \| "dots"`, `colors?: [hex, hex]`, `accent?`, `cell?`, `speed?`. Put it first. |
+
+Helpers: `formatNumber(n, format)`, `formatAs(n, target, format)` (with `target`'s unit and decimals, for counting), `axisLabels(ticks, format)`, `ticks(min, max, count)` (nice axis values), `scaleLinear(domain, range)`, `tokenize(code, lang)`.
+
+```tsx
+import { Sequence } from "gve"
+import { Background, BarChart, Counter, LowerThird, TitleCard } from "gve/kit"
+
+export const meta = { width: 1920, height: 1080, fps: 30, duration: 8 }
+
+export default function Video() {
+  return (
+    <div class="size-full text-white">
+      <Background preset="grid" />
+      <Sequence duration={3}>
+        <TitleCard eyebrow="Q4 report" title="A record quarter" subtitle="Sample data" />
+      </Sequence>
+      <Sequence from={1} duration={2}>
+        <LowerThird name="Ada Lovelace" role="Head of Data" />
+      </Sequence>
+      <Sequence from={3} class="flex flex-col gap-10 p-24">
+        <div class="flex gap-24">
+          <Counter value={2_400_000} prefix="$" compact class="text-9xl text-emerald-400" />
+          <Counter value={12_345} mode="roll" duration={2} class="text-9xl" />
+        </div>
+        <BarChart data={[{ label: "Q1", value: 1.2 }, { label: "Q2", value: 1.6 }, { label: "Q3", value: 1.9 }, { label: "Q4", value: 2.4 }]} format={{ prefix: "$", suffix: "M", decimals: 1 }} highlight={3} delay={0.5} class="h-[520px]" />
+      </Sequence>
+    </div>
+  )
+}
+```
+
+## Templates
+
+Copy a folder from `templates/`, then edit. Each renders as is.
+
+| Template | Format | What's in it |
+|---|---|---|
+| `explainer` | 16:9, 19 s | Title → three points with icons → bar chart → outro; karaoke captions from `words.json`. |
+| `vertical-short` | 9:16, 13 s | Popping hook, three quick beats, CTA, boxed captions, progress bar; safe margins for platform UI. |
+| `product-launch` | 16:9, 16 s | Logo reveal → feature slides (callout, chart, code) → CTA. |
+| `data-story` | 16:9, 16 s | Charts and totals computed from `data.csv`, a callout on the peak. |
+
+## Errors and warnings
+
+- **Errors stop the frame** and point at your source: `TypeError: cannot read property 'map' of undefined at Video (scene.tsx:6:84)`, followed by the line with a caret. Syntax errors look the same. Fix the line it names.
+- **Warnings don't stop anything.** Each names the element and the input: `warning: div[0] > div[2]: z-10: z-index isn't supported; later siblings paint on top`. The path counts element children from the root (`#id` if the element has one, so add `id`s to find things quickly). Treat every warning as a bug: the frame isn't what you wrote.
+- A frame renders the same every time. If something looks wrong only sometimes, look for module-level state.
+
+## Performance
+
+- Thousands of nodes per frame are slow (each one is laid out and painted). Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>`, and move it with `style={{ x, y }}`.
+- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes every frame is rasterized every frame. Animate an SVG's position, opacity or clip box (a wrapping `div` with `overflow-hidden`) rather than its attributes when you can.
+- Images and video frames are cheap; very large text blocks are not.
+
+## Coming from Remotion
+
+- **Seconds, not frames.** `useTime()` instead of `useCurrentFrame()`; `from`, `duration`, `delay` are seconds. `spring({ t })` takes seconds.
+- `class` and Tailwind instead of CSS-in-JS; the `style` keys are `x`, `y`, `scale`, `rotate` (not `transform`).
+- `<Sequence>`, `<Series>`, `<Loop>`, `<TransitionSeries>`, `interpolate`, `spring`, `Easing`, `fade`, `slide`, `wipe` behave like Remotion's (slide pushes, `fade()` only fades in).
+- `<video>`/`<audio>` instead of `<OffthreadVideo>`/`<Audio>`; `trimStart` in seconds; volume as a value computed from `t`, not a callback.
+- No `useState`, `useEffect`, `delayRender`, `staticFile` or `<Img>`: there is nothing to wait for; paths are project-relative.
+- `<AbsoluteFill>` exists: `absolute inset-0 flex flex-col`, plus your classes.

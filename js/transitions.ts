@@ -102,11 +102,19 @@ const DIRECTIONS = {
 } as const satisfies Record<SlideDirection, readonly ["x" | "y", number]>;
 
 /**
- * The entering scene fades in over the exiting one.
- * @example <TransitionSeries.Transition presentation={fade()} timing={linearTiming({ duration: 0.5 })} />
+ * The entering scene fades in over the exiting one, as in Remotion. That's a crossfade only when
+ * scenes paint their own opaque background. For scenes over a shared background, pass
+ * `shouldFadeOutExitingScene: true` so the exiting scene fades out as the entering one fades in
+ * (otherwise both show at once, then the exiting one cuts away).
+ * @example
+ * <TransitionSeries.Transition presentation={fade()} timing={linearTiming({ duration: 0.5 })} />
+ * <TransitionSeries.Transition presentation={fade({ shouldFadeOutExitingScene: true })} timing={linearTiming({ duration: 0.5 })} />
  */
-export function fade(): TransitionPresentation {
-  return (p, phase) => (phase === "entering" ? { style: { opacity: p } } : {});
+export function fade({ shouldFadeOutExitingScene = false }: { shouldFadeOutExitingScene?: boolean } = {}): TransitionPresentation {
+  return (p, phase) => {
+    if (phase === "entering") return { style: { opacity: p } };
+    return shouldFadeOutExitingScene ? { style: { opacity: 1 - p } } : {};
+  };
 }
 
 /**

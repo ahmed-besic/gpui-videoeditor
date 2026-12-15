@@ -243,7 +243,19 @@ fn declarations_are_valid_typescript_for_gve_and_its_jsx_runtime() {
         "export function interpolate(",
         "declare module \"*.srt\" {\n  const text: string;\n  export default text;\n}",
         "declare module \"*.md\" {",
+        "declare module \"gve/kit\" {",
+        "export function Counter(",
     ] {
         assert!(dts.contains(needle), "missing {needle} in:\n{dts}");
+    }
+    // Internal files are merged into the public module that reaches them, never declared alone.
+    for internal in [
+        "\"gve/time\"",
+        "\"gve/titles\"",
+        "\"gve/shared\"",
+        ".ts\";",
+        ".tsx\";",
+    ] {
+        assert!(!dts.contains(internal), "{internal} leaked into:\n{dts}");
     }
 }

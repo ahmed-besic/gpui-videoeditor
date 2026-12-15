@@ -70,6 +70,7 @@ test("presentations at progress 0, 0.5 and 1", () => {
   const cases: [string, TransitionPresentation, "entering" | "exiting", [unknown, unknown, unknown]][] = [
     ["fade in", fade(), "entering", [{ style: { opacity: 0 } }, { style: { opacity: 0.5 } }, { style: { opacity: 1 } }]],
     ["fade out", fade(), "exiting", [{}, {}, {}]],
+    ["fade out the exiting scene", fade({ shouldFadeOutExitingScene: true }), "exiting", [{ style: { opacity: 1 } }, { style: { opacity: 0.5 } }, { style: { opacity: 0 } }]],
     ["slide in", slide(), "entering", [{ style: { x: "-100%" } }, { style: { x: "-50%" } }, { style: { x: "0%" } }]],
     ["slide from bottom", slide({ direction: "from-bottom" }), "entering", [{ style: { y: "100%" } }, { style: { y: "50%" } }, { style: { y: "0%" } }]],
     ["slide pushes out", slide({ direction: "from-right" }), "exiting", [{ style: { x: "0%" } }, { style: { x: "-50%" } }, { style: { x: "-100%" } }]],
