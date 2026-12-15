@@ -2150,11 +2150,10 @@ impl WgpuRendererCore {
             )
         });
         let [first, rest @ ..] = corners;
-        let transformed = rest
-            .iter()
-            .fold(Bounds::new(first, Size::default()), |bounds, corner| {
-                bounds.join(&Bounds::new(*corner, Size::default()))
-            });
+        let (min, max) = rest.iter().fold((first, first), |(min, max), corner| {
+            (min.min(corner), max.max(corner))
+        });
+        let transformed = Bounds::from_corners(min, max);
         let Some([left, top, right, bottom]) = pixel_region(transformed, size) else {
             return Ok(None);
         };

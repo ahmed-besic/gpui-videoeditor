@@ -45,11 +45,15 @@ fn load_region(texel: vec2<i32>) -> vec4<f32> {
     return textureLoad(t_sprite, b_blur_pass.src_origin + p, 0);
 }
 
+// Averages 2x2 texels with one bilinear sample at their shared corner. At an odd edge, the
+// corner is pulled back to the last texel's center: a mirrored read, or close to it.
 @fragment
 fn fs_blur_downsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let texel = 2 * vec2<i32>(floor(position.xy));
-    return 0.25 * (load_region(texel) + load_region(texel + vec2<i32>(1, 0))
-        + load_region(texel + vec2<i32>(0, 1)) + load_region(texel + vec2<i32>(1, 1)));
+    let size = vec2<f32>(b_blur_pass.src_size);
+    let corner = min(2.0 * floor(position.xy) + 1.0, size - 0.5);
+    let origin = vec2<f32>(b_blur_pass.src_origin);
+    let texture_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    return textureSampleLevel(t_sprite, s_sprite, (origin + corner) / texture_size, 0.0);
 }
 
 @fragment
@@ -105,11 +109,6 @@ fn vs_blur_composite(@builtin(vertex_index) vertex_id: u32) -> BlurCompositeVary
     return out;
 }
 
-fn load_blurred(texel: vec2<i32>) -> vec4<f32> {
-    let last = vec2<i32>(b_blur_composite.region_size) - 1;
-    return textureLoad(t_sprite, clamp(texel, vec2<i32>(0), last), 0);
-}
-
 @fragment
 fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
     if (is_clipped(input.clip_distances)) {
@@ -122,12 +121,9 @@ fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
         vec4_to_corners(corner_radii));
     let coverage = saturate(0.5 - distance) * composite.opacity;
 
-    // Bilinear, between the centers of the texels around this pixel's center.
-    let texel = (input.position.xy - composite.region_origin) / composite.level_scale - 0.5;
-    let base = vec2<i32>(floor(texel));
-    let fraction = texel - floor(texel);
-    let top = mix(load_blurred(base), load_blurred(base + vec2<i32>(1, 0)), fraction.x);
-    let bottom = mix(load_blurred(base + vec2<i32>(0, 1)), load_blurred(base + vec2<i32>(1, 1)),
-        fraction.x);
-    return mix(top, bottom, fraction.y) * coverage;
+    // Bilinear, within the centers of the image's outermost texels.
+    let texel = (input.position.xy - composite.region_origin) / composite.level_scale;
+    let clamped = clamp(texel, vec2<f32>(0.5), composite.region_size - 0.5);
+    let texture_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    return textureSampleLevel(t_sprite, s_sprite, clamped / texture_size, 0.0) * coverage;
 }
