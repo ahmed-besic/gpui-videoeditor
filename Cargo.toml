@@ -4,4 +4,4 @@ members = ["crates/gve"]
 exclude = ["vendor"]
 
 [profile.release]
-debug = "limited"
+debug = "line-tables-only"
