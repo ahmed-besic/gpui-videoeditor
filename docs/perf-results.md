@@ -40,7 +40,7 @@ We replaced this with a single reusable `HeadlessReadbackBuffer`, combined the r
 ### 2. Zero-Copy AVX2 BGRA→YUV420p + Async Writer Thread (`crates/gve`)
 Profiling `ffmpeg` alone on 300 1080p frames showed `swscale` BGRA→YUV420p plus the 2.5 GB BGRA pipe cost **1.14 s wall, 3.12 CPU-s, and 154 MB RSS** inside `ffmpeg` (`enc_bgra_med23`: 6.50 s / 19.96 CPU-s / 804 MB RSS vs `enc_yuv_med23`: 5.36 s / 16.84 CPU-s / 650 MB RSS).
 
-Converting directly from the mapped readback buffer into a 3-buffer recycled YUV420p pool via an AVX2 16-pixel BT.601 limited-range kernel (1.1–1.4 ms/frame, with scalar fallback) cut pipe volume 2.67x (2.5 GB → 933 MB) and removed single-threaded `swscale`. An async 1P1C writer thread overlaps pipe writes with rendering. Held at M0's `medium crf 23`, this alone cut wall time from **7.08 s → 5.90 s (-1.18 s)**, CPU from **27.1 → 24.5 s**, and PSS by **115 MB**.
+Converting directly from the mapped readback buffer into a 3-buffer recycled YUV420p pool via an AVX2 16-pixel BT.709 limited-range kernel (1.1–1.4 ms/frame, with scalar fallback) cut pipe volume 2.67x (2.5 GB → 933 MB) and removed single-threaded `swscale`. Both the raw YUV input and libx264 output are tagged with `-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv` so ffmpeg inserts no conversion and writes full H.264 VUI + MP4 `colr` metadata. An async 1P1C writer thread overlaps pipe writes with rendering. Held at M0's `medium crf 23`, this alone cut wall time from **7.08 s → 5.90 s (-1.18 s)**, CPU from **27.1 → 24.5 s**, and PSS by **115 MB**.
 
 ### 3. x264 Quality-per-CPU Pareto Tuning + Thread Cap
 Sweeping x264 presets × CRF from raw YUV420p against `out/lossless.mkv`:
@@ -61,6 +61,20 @@ Switching default `standard` to `superfast` CRF 21 cut encode CPU by **65%** (15
 - **Atomic temp output:** File outputs write to a sibling hidden temp file (`.<stem>.<pid>.gve-tmp.<ext>`) and atomically `fs::rename` on success; on any render/write/ffmpeg failure, `ffmpeg` is killed and the temp file is deleted without touching any pre-existing output file.
 - **Deterministic font environment:** `GPUI_FONTS_GAMMA`, `GPUI_FONTS_GRAYSCALE_ENHANCED_CONTRAST`, and `GPUI_FONTS_SUBPIXEL_ENHANCED_CONTRAST` are cleared at startup before GPUI initializes.
 - **Range validation:** `--range A..B` rejects reversed/empty ranges (`a >= b`) and ranges past the scene frame count (`b > total_frames`).
+
+### 5. BT.709 Colorimetry & `bench/scene.tsx` Verification (M1 runtime)
+Switching the AVX2/scalar converter to ITU-R BT.709 limited-range (`Y = ((47*R + 157*G + 16*B + 128) >> 8) + 16`, `U = ((-26*R - 86*G + 112*B + 128) >> 8) + 128`, `V = ((112*R - 102*G - 10*B + 128) >> 8) + 128`) and tagging both raw YUV input and libx264 output (`bt709`/`bt709`/`bt709`/`tv`) eliminated the HD BT.601→BT.709 player colour shift with zero speed regression:
+
+- **Solid swatch round-trip** (rendered to MP4, decoded back to RGB24 via ffmpeg honoring tags):
+  - `(32, 192, 64)` → `(32, 191, 64)` (max diff `1`)
+  - `(255, 0, 0)` → `(254, 0, 0)` (max diff `1`)
+  - `(0, 0, 255)` → `(0, 0, 254)` (max diff `1`)
+  - `(128, 128, 128)` → `(128, 128, 128)` (max diff `0`)
+- **`bench/scene.tsx` quality vs lossless RGB (`libx264rgb -crf 0`):**
+  - `standard` (3.7 MB): RGB24 **34.49 dB / 0.9851**, YUV420p **44.36 dB / 0.9965**
+  - `draft` (7.4 MB): RGB24 **34.98 dB / 0.9875**, YUV420p **45.40 dB / 0.9980**
+  - `high` (3.7 MB): RGB24 **34.79 dB / 0.9871**, YUV420p **44.85 dB / 0.9976**
+- **`bench/scene.tsx` speed (3 warm runs, default `standard`):** median **4.54 s** [4.40, 4.54, 4.56] (66.1 fps wall, 67.3–69.0 fps internal), **12.9 CPU-s**, **394 MB PSS** (`convert=1.28–1.44 ms/frame`, unchanged).
 
 ## What We Tried and Removed (or Rejected)
 

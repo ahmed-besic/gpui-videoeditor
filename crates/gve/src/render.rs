@@ -320,6 +320,17 @@ impl FrameSink {
                     PixelPipe::Yuv420p => "yuv420p",
                     PixelPipe::Bgra => "bgra",
                 };
+                let is_yuv = !matches!(config.quality, Quality::Lossless);
+                let bt709_tags = [
+                    "-colorspace",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_range",
+                    "tv",
+                ];
                 let mut cmd = Command::new("ffmpeg");
                 cmd.args([
                     "-y",
@@ -331,7 +342,13 @@ impl FrameSink {
                     in_pix_fmt,
                 ])
                 .args(["-s", &format!("{}x{}", meta.width, meta.height)])
-                .args(["-r", &meta.fps.to_string(), "-i", "-"]);
+                .args(["-r", &meta.fps.to_string()]);
+                if is_yuv {
+                    // Tag raw YUV input as BT.709 tv-range so ffmpeg does not insert a
+                    // BT.601->BT.709 swscale conversion and propagates all VUI/colr tags.
+                    cmd.args(bt709_tags);
+                }
+                cmd.args(["-i", "-"]);
 
                 match config.quality {
                     Quality::Draft => {
@@ -350,6 +367,9 @@ impl FrameSink {
                         cmd.args(["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0"]);
                         cmd.args(["-pix_fmt", "bgr24"]);
                     }
+                }
+                if is_yuv {
+                    cmd.args(bt709_tags);
                 }
                 cmd.args(["-threads", &x264_threads().to_string()]);
                 cmd.arg(target_path).stdin(Stdio::piped());
@@ -595,8 +615,8 @@ fn copy_bgra_unpadded(
     }
 }
 
-/// Converts BGRA (or RGBA when `is_rgba`) directly to ITU-R BT.601 limited-range YUV420p.
-/// Matches FFmpeg's default `swscale` `bgra -> yuv420p` matrix.
+/// Converts BGRA (or RGBA when `is_rgba`) directly to ITU-R BT.709 limited-range YUV420p.
+/// Matches the BT.709 `tv`-range tags written to the H.264 / MP4 output.
 pub fn bgra_to_yuv420p(
     src: &[u8],
     width: u32,
@@ -628,15 +648,19 @@ pub fn bgra_to_yuv420p(
     bgra_to_yuv420p_scalar(src, w, h, stride, is_rgba, y_plane, u_plane, v_plane);
 }
 
+// ITU-R BT.709 limited-range (Kr=0.2126, Kg=0.7152, Kb=0.0722) /256 integer matrix:
+//   Y = (( 47*R + 157*G +  16*B + 128) >> 8) + 16   (sum = 220 -> [16, 235], max = 56228 <= u16::MAX)
+//   U = ((-26*R -  86*G + 112*B + 128) >> 8) + 128  (sum =   0 -> [16, 240], [-28432, 28688] in i16)
+//   V = ((112*R - 102*G -  10*B + 128) >> 8) + 128  (sum =   0 -> [16, 240], [-28432, 28688] in i16)
 #[inline(always)]
 fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
-    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
 }
 
 #[inline(always)]
 fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
-    let u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-    let v = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    let u = (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128) as u8;
+    let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
     (u, v)
 }
 
@@ -766,18 +790,18 @@ unsafe fn bgra_to_yuv420p_avx2(
     let shuf_b_lo = unsafe { channel_mask_lo(b_off) };
     let shuf_b_hi = unsafe { channel_mask_hi(b_off) };
 
-    let c_yr = _mm256_set1_epi16(66);
-    let c_yg = _mm256_set1_epi16(129);
-    let c_yb = _mm256_set1_epi16(25);
+    let c_yr = _mm256_set1_epi16(47);
+    let c_yg = _mm256_set1_epi16(157);
+    let c_yb = _mm256_set1_epi16(16);
     let c_128_256 = _mm256_set1_epi16(128);
     let c_16_256 = _mm256_set1_epi16(16);
 
-    let c_ur = _mm_set1_epi16(-38);
-    let c_ug = _mm_set1_epi16(-74);
+    let c_ur = _mm_set1_epi16(-26);
+    let c_ug = _mm_set1_epi16(-86);
     let c_ub = _mm_set1_epi16(112);
     let c_vr = _mm_set1_epi16(112);
-    let c_vg = _mm_set1_epi16(-94);
-    let c_vb = _mm_set1_epi16(-18);
+    let c_vg = _mm_set1_epi16(-102);
+    let c_vb = _mm_set1_epi16(-10);
     let c_128_128 = _mm_set1_epi16(128);
     let c_2_128 = _mm_set1_epi16(2);
 
@@ -828,7 +852,7 @@ unsafe fn bgra_to_yuv420p_avx2(
         dst: *mut u8,
     ) {
         unsafe {
-            // Max sum = (66+129+25)*255 + 128 = 56228 <= 65535 (exact in u16).
+            // Max sum = (47+157+16)*255 + 128 = 56228 <= 65535 (exact in u16).
             let y = _mm256_add_epi16(
                 _mm256_add_epi16(_mm256_mullo_epi16(r, c_yr), _mm256_mullo_epi16(g, c_yg)),
                 _mm256_add_epi16(_mm256_mullo_epi16(b, c_yb), c_128),
@@ -1051,6 +1075,28 @@ mod tests {
                 actual, expected,
                 "mismatch for {w}x{h} pad={pad} is_rgba={is_rgba}"
             );
+        }
+    }
+
+    #[test]
+    fn bgra_to_yuv420p_bt709_known_swatches() {
+        let swatches = [
+            ((0u8, 0u8, 0u8), (16u8, 128u8, 128u8)),
+            ((255, 255, 255), (235, 128, 128)),
+            ((128, 128, 128), (126, 128, 128)),
+            ((32, 192, 64), (144, 88, 63)),
+        ];
+        for ((r, g, b), (ey, eu, ev)) in swatches {
+            // 16x2 BGRA block exercises the AVX2 path as well as scalar fallback.
+            let mut src = Vec::with_capacity(16 * 2 * 4);
+            for _ in 0..32 {
+                src.extend_from_slice(&[b, g, r, 255]);
+            }
+            let mut yuv = Vec::new();
+            bgra_to_yuv420p(&src, 16, 2, 16 * 4, false, &mut yuv);
+            assert!(yuv[..32].iter().all(|&y| y == ey), "Y mismatch for ({r},{g},{b})");
+            assert!(yuv[32..40].iter().all(|&u| u == eu), "U mismatch for ({r},{g},{b})");
+            assert!(yuv[40..48].iter().all(|&v| v == ev), "V mismatch for ({r},{g},{b})");
         }
     }
 
