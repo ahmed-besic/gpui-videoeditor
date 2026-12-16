@@ -9,7 +9,7 @@ mod transpile;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     rc::Rc,
@@ -115,6 +115,7 @@ impl Scene {
             root,
             real_root,
             loaded: RefCell::default(),
+            watched: RefCell::default(),
             error: RefCell::default(),
         }));
         let runtime = Runtime::new()?;
@@ -196,6 +197,11 @@ impl Scene {
             context,
             _runtime: runtime,
         })
+    }
+
+    /// Project files (outside `node_modules`) imported or required while loading this scene.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
+        self.modules.0.watched.borrow().iter().cloned().collect()
     }
 
     /// Renders the scene at `t` seconds into its node tree.
@@ -459,6 +465,8 @@ struct ModuleSet {
     real_root: PathBuf,
     /// The files modules were loaded from, for mapping errors back to their sources.
     loaded: RefCell<HashMap<String, Arc<File>>>,
+    /// Project files (outside `node_modules`) read by this scene, for Studio's fast watch poll.
+    watched: RefCell<HashSet<PathBuf>>,
     /// The first resolve/load failure, reported as is (QuickJS only sees a generic error).
     error: RefCell<Option<String>>,
 }
@@ -601,6 +609,9 @@ impl Modules {
             |_| path.to_path_buf(),
             |relative| self.0.real_root.join(relative),
         );
+        if !in_package {
+            self.0.watched.borrow_mut().insert(real.clone());
+        }
         let common_js = |source: String| {
             // A `#!` line becomes a comment, keeping line numbers.
             let source = match source.strip_prefix("#!") {

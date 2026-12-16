@@ -45,7 +45,7 @@ actions!(
 );
 
 /// How often the window picks up rendered frames and advances the playhead.
-const TICK: Duration = Duration::from_millis(8);
+const TICK: Duration = Duration::from_millis(16);
 const TRACK_ROW: f32 = 18.;
 const RULER: f32 = 10.;
 const QUIT: &str = if cfg!(target_os = "macos") {

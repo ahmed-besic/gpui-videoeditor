@@ -48,14 +48,15 @@ const BUNDLED: &[&[u8]] = &[
     include_bytes!("../../../vendor/gpui/assets/fonts/lilex/Lilex-BoldItalic.ttf"),
 ];
 
-/// The bundled fonts, then every `.ttf`/`.otf` in the project's `fonts/` folder (by name).
-/// A file that isn't a font is skipped with a warning (GPUI would ignore it silently).
-pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
+/// The bundled fonts, then every `.ttf`/`.otf` in the project's `fonts/` folder (by name),
+/// along with the paths of those project font files.
+pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<PathBuf>)> {
     let mut fonts: Vec<_> = BUNDLED.iter().map(|f| Cow::Borrowed(*f)).collect();
+    let mut loaded_paths = Vec::new();
     let dir = project.join("fonts");
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(fonts),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((fonts, loaded_paths)),
         Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
     };
     let mut paths = entries
@@ -70,14 +71,23 @@ pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
     for path in paths {
         let font = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         match ttf_parser::Face::parse(&font, 0) {
-            Ok(_) => fonts.push(Cow::Owned(font)),
+            Ok(_) => {
+                loaded_paths.push(path);
+                fonts.push(Cow::Owned(font));
+            }
             Err(e) => eprintln!(
                 "warning: {}: not a usable font ({e}); skipped",
                 path.display()
             ),
         }
     }
-    Ok(fonts)
+    Ok((fonts, loaded_paths))
+}
+
+/// The bundled fonts, then every `.ttf`/`.otf` in the project's `fonts/` folder (by name).
+/// A file that isn't a font is skipped with a warning (GPUI would ignore it silently).
+pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
+    Ok(fonts_with_paths(project)?.0)
 }
 
 /// A decoded image or a parsed SVG, ready to paint.
@@ -185,6 +195,8 @@ pub struct Assets {
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
     /// a shared media key); it must not be captured.
     failure: Option<String>,
+    /// Project files (fonts, images, SVGs, media) this renderer has read, for Studio's fast watch.
+    watched: HashSet<PathBuf>,
     /// Parsed Tailwind class strings, reused across frames.
     classes: HashMap<String, Rc<crate::style::Parsed>>,
     /// Diagnostics already reported; each is reported once per run.
@@ -239,7 +251,13 @@ fn cached<K: Hash + Eq, T: Clone>(
 }
 
 impl Assets {
-    pub fn new(root: PathBuf, families: Vec<String>, faces: Vec<Face>, canvas: Size<f32>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        families: Vec<String>,
+        faces: Vec<Face>,
+        canvas: Size<f32>,
+        font_paths: Vec<PathBuf>,
+    ) -> Self {
         Self {
             root,
             families,
@@ -254,10 +272,16 @@ impl Assets {
             decoders: HashMap::new(),
             media_keys: HashSet::new(),
             failure: None,
+            watched: font_paths.into_iter().collect(),
             classes: HashMap::new(),
             reported: HashSet::new(),
             collected: None,
         }
+    }
+
+    /// Project files (fonts, images, SVGs, media) read by this renderer.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
+        self.watched.iter().cloned().collect()
     }
 
     /// Registers an in-memory raster image under `key` (resolved before disk lookup in `file`).
@@ -389,6 +413,7 @@ impl Assets {
             return Ok(Media::Raster(image.clone()));
         }
         let path = self.path(src)?;
+        self.watched.insert(path.clone());
         let frame = self.frame;
         let svgs = &mut self.svgs;
         cached(&mut self.files, frame, path.clone(), || {
@@ -408,6 +433,7 @@ impl Assets {
     /// A project media file's streams, probed once.
     pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
         let path = self.path(src)?;
+        self.watched.insert(path.clone());
         cached(&mut self.probes, self.frame, path.clone(), || {
             media::probe(&path).map_err(|e| format!("{e:#}"))
         })

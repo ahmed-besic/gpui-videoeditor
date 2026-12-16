@@ -398,7 +398,7 @@ impl Renderer {
         } else {
             HeadlessAppContext::new(text_system)
         };
-        let fonts = assets::fonts(project)?;
+        let (fonts, font_paths) = assets::fonts_with_paths(project)?;
         let faces = assets::faces(&fonts);
         // The app's text system is the one windows use; register before the first draw.
         let families = cx.update(|cx| -> Result<_> {
@@ -406,7 +406,15 @@ impl Renderer {
             Ok(cx.text_system().all_font_names())
         })?;
         let canvas = size(meta.width as f32, meta.height as f32);
-        cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families, faces, canvas)));
+        cx.update(|cx| {
+            cx.set_global(Assets::new(
+                project.to_path_buf(),
+                families,
+                faces,
+                canvas,
+                font_paths,
+            ))
+        });
         let window_size = canvas.map(px);
         let window = cx.open_window(window_size, |_, cx| {
             cx.new(|_| Root {
@@ -484,6 +492,11 @@ impl Renderer {
     pub fn insert_raster(&mut self, key: String, image: Arc<gpui::RenderImage>) {
         self.cx
             .update(|cx| cx.global_mut::<Assets>().insert_raster(key, image));
+    }
+
+    /// Project files (fonts, images, SVGs, media) this renderer has read.
+    pub fn watched_files(&mut self) -> Vec<PathBuf> {
+        self.cx.update(|cx| cx.global::<Assets>().watched_files())
     }
 
     /// Lays `tree` out and paints it without reading pixels back, recording every element's and

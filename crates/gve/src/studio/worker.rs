@@ -25,8 +25,10 @@ use crate::{
     tree::{Element, Kind, Node},
 };
 
-/// How often the project folder is checked for saved files.
-const POLL: Duration = Duration::from_millis(25);
+/// How often files the scene actually loaded are checked for saves.
+const FAST_POLL: Duration = Duration::from_millis(25);
+/// How often the rest of the project folder is scanned for added or removed files.
+const FULL_POLL: Duration = Duration::from_secs(1);
 
 /// A frame to render, rasterized at `scale` times the video size (1.0 is the export frame).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,8 +69,9 @@ pub struct RenderThread {
 pub fn spawn(scene: &Path) -> Result<RenderThread> {
     let (requests, inbox) = mpsc::channel();
     let (outbox, events) = mpsc::channel();
-    let path = scene.to_path_buf();
-    let project = render::project_dir(&scene.to_string_lossy()).to_path_buf();
+    let path = fs::canonicalize(scene).unwrap_or_else(|_| scene.to_path_buf());
+    let project_path = render::project_dir(&scene.to_string_lossy()).to_path_buf();
+    let project = fs::canonicalize(&project_path).unwrap_or(project_path);
     let thread = thread::Builder::new()
         .name("gve-studio-render".into())
         .spawn(move || {
@@ -121,13 +124,19 @@ struct Worker {
 impl Worker {
     fn run(&mut self, inbox: &Receiver<Want>) {
         let mut files = snapshot(&self.project);
-        let mut checked = Instant::now();
+        let mut watched = Watched::new();
+        watched.insert(self.path.clone(), stamp(&self.path));
+        let mut fast_checked = Instant::now();
+        let mut full_checked = Instant::now();
         self.guarded(|worker| {
             worker.reload(true);
             worker.render();
         });
+        self.sync_watched(&mut watched, &files);
         loop {
-            let wait = POLL.saturating_sub(checked.elapsed());
+            let wait = FAST_POLL
+                .saturating_sub(fast_checked.elapsed())
+                .min(FULL_POLL.saturating_sub(full_checked.elapsed()));
             let wanted = match inbox.recv_timeout(wait) {
                 // Only the latest frame matters: while playing, frames that are already late are
                 // skipped instead of queueing up.
@@ -138,12 +147,40 @@ impl Worker {
             // `Some(assets)`: files changed; `assets` if anything but a script did (an image, a
             // font), so the renderer's caches start over too.
             let mut reload = None;
-            if checked.elapsed() >= POLL {
-                checked = Instant::now();
+            if full_checked.elapsed() >= FULL_POLL {
+                full_checked = Instant::now();
+                fast_checked = full_checked;
                 let now = snapshot(&self.project);
                 if now != files {
                     reload = Some(changed(&files, &now).any(|path| !is_module(path)));
                     files = now;
+                    for (path, current) in watched.iter_mut() {
+                        *current = files.get(path).copied().or_else(|| stamp(path));
+                    }
+                }
+            } else if fast_checked.elapsed() >= FAST_POLL {
+                fast_checked = Instant::now();
+                let mut any_changed = false;
+                let mut asset_changed = false;
+                for (path, prev) in watched.iter_mut() {
+                    let cur = stamp(path);
+                    if cur != *prev {
+                        any_changed = true;
+                        asset_changed |= !is_module(path);
+                        *prev = cur;
+                        // Keep the full snapshot in sync so the next FULL_POLL doesn't re-reload.
+                        match cur {
+                            Some(s) => {
+                                files.insert(path.clone(), s);
+                            }
+                            None => {
+                                files.remove(path);
+                            }
+                        }
+                    }
+                }
+                if any_changed {
+                    reload = Some(asset_changed);
                 }
             }
             if let Some(want) = wanted {
@@ -160,8 +197,36 @@ impl Worker {
                     }
                     worker.render();
                 });
+                self.sync_watched(&mut watched, &files);
             }
         }
+    }
+
+    /// Updates `watched` to track the entry scene plus every module and asset currently loaded.
+    /// Keeps the previous set while a reload is broken so fixing an imported file still reloads fast.
+    fn sync_watched(&mut self, watched: &mut Watched, files: &Snapshot) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let mut next = Watched::new();
+        let mut add = |p: PathBuf| {
+            let p = fs::canonicalize(&p).unwrap_or(p);
+            let s = watched
+                .get(&p)
+                .copied()
+                .unwrap_or_else(|| files.get(&p).copied().or_else(|| stamp(&p)));
+            next.insert(p, s);
+        };
+        add(self.path.clone());
+        for p in scene.watched_files() {
+            add(p);
+        }
+        if let Some((renderer, _)) = &mut self.renderer {
+            for p in renderer.watched_files() {
+                add(p);
+            }
+        }
+        *watched = next;
     }
 
     /// Runs `work`, reporting a panic like any other failure. The scene and renderer may be
@@ -257,7 +322,14 @@ fn tracks(tree: &Node) -> Vec<Track> {
 }
 
 /// Modification time and size of every file in the project, by path.
-type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
+type Stamp = (Option<SystemTime>, u64);
+type Snapshot = BTreeMap<PathBuf, Stamp>;
+type Watched = BTreeMap<PathBuf, Option<Stamp>>;
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
 
 /// Paths added, changed or removed between two snapshots.
 fn changed<'a>(before: &'a Snapshot, after: &'a Snapshot) -> impl Iterator<Item = &'a PathBuf> {
