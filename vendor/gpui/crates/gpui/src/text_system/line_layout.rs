@@ -699,6 +699,12 @@ impl<'a> PlacedRow<'a> {
         self.origin.x + self.row.width()
     }
 
+    /// Where underlines, strikethroughs and span backgrounds end: past the spaces hanging at
+    /// the row's end, which alignment leaves out.
+    pub(super) fn decoration_end_x(self) -> Pixels {
+        self.end_x() + self.row.hang
+    }
+
     #[inline]
     fn index_for_x(self, x: Pixels) -> usize {
         for (_, glyphs) in self.row.runs().rev() {

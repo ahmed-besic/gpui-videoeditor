@@ -711,7 +711,7 @@ fn paint_line(
                 continue;
             }
 
-            let end = placed.end_x();
+            let end = placed.decoration_end_x();
             if let Some((start, style, range)) = current_underline {
                 let start = glyph_metrics.decoration_start(start, end);
                 paint_underline(
@@ -893,7 +893,7 @@ fn paint_line_background(
             }
 
             if let Some((start, background_color)) = current_background {
-                let end = placed.end_x();
+                let end = placed.decoration_end_x();
                 let start = glyph_metrics.decoration_start(start, end);
                 window.paint_quad(fill(
                     Bounds {
