@@ -62,7 +62,10 @@ struct Background {
     uint color_space;
     Hsla solid;
     float gradient_angle_or_pattern_height;
-    LinearColorStop colors[2];
+    // Stops past the last one repeat it. Multi-stop (4u) and radial (5u) gradients aren't drawn
+    // by this renderer; it uses the first two.
+    LinearColorStop colors[4];
+    float radial[4];
     uint pad;
 };
 
@@ -496,7 +499,6 @@ struct Quad {
     Corners corner_radii;
     Edges border_widths;
     TransformationMatrix transformation;
-    uint2 pad;
 };
 
 bool has_rounded_corners(Corners corner_radii) {

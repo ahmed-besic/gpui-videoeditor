@@ -1,3 +1,4 @@
+use crate::{Point, Size};
 use anyhow::{Context as _, bail};
 use gpui_util::canonical_float_bits;
 use schemars::{JsonSchema, json_schema};
@@ -750,7 +751,13 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    /// A linear gradient through more than two stops.
+    MultiStopLinearGradient = 4,
+    RadialGradient = 5,
 }
+
+/// The most color stops a gradient [`Background`] holds.
+pub const MAX_GRADIENT_STOPS: usize = 4;
 
 /// A color space for color interpolation.
 ///
@@ -776,7 +783,7 @@ impl Display for ColorSpace {
     }
 }
 
-/// A background color, which can be either a solid color or a linear gradient.
+/// A background color, which can be a solid color, a linear or radial gradient, or a pattern.
 #[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[repr(C)]
 pub struct Background {
@@ -784,7 +791,10 @@ pub struct Background {
     pub(crate) color_space: ColorSpace,
     pub(crate) solid: Hsla,
     pub(crate) gradient_angle_or_pattern_height: f32,
-    pub(crate) colors: [LinearColorStop; 2],
+    /// A gradient's stops; stops past the last one repeat it.
+    pub(crate) colors: [LinearColorStop; MAX_GRADIENT_STOPS],
+    /// A radial gradient's center (x, y) and radii (x, y), as fractions of the bounds' size.
+    pub(crate) radial: [f32; 4],
     /// Padding for alignment for repr(C) layout.
     pad: u32,
 }
@@ -798,6 +808,14 @@ impl std::fmt::Debug for Background {
                 "LinearGradient({}, {:?}, {:?})",
                 self.gradient_angle_or_pattern_height, self.colors[0], self.colors[1]
             ),
+            BackgroundTag::MultiStopLinearGradient => write!(
+                f,
+                "LinearGradient({}, {:?})",
+                self.gradient_angle_or_pattern_height, self.colors
+            ),
+            BackgroundTag::RadialGradient => {
+                write!(f, "RadialGradient({:?}, {:?})", self.radial, self.colors)
+            }
             BackgroundTag::PatternSlash => write!(
                 f,
                 "PatternSlash({:?}, {})",
@@ -820,6 +838,7 @@ impl PartialEq for Background {
             solid,
             gradient_angle_or_pattern_height,
             colors,
+            radial,
             pad,
         } = self;
         *tag == other.tag
@@ -828,6 +847,7 @@ impl PartialEq for Background {
             && canonical_float_bits(*gradient_angle_or_pattern_height)
                 == canonical_float_bits(other.gradient_angle_or_pattern_height)
             && *colors == other.colors
+            && radial.map(canonical_float_bits) == other.radial.map(canonical_float_bits)
             && *pad == other.pad
     }
 }
@@ -840,7 +860,8 @@ impl Default for Background {
             solid: Hsla::default(),
             color_space: ColorSpace::default(),
             gradient_angle_or_pattern_height: 0.0,
-            colors: [LinearColorStop::default(), LinearColorStop::default()],
+            colors: [LinearColorStop::default(); MAX_GRADIENT_STOPS],
+            radial: [0.0; 4],
             pad: 0,
         }
     }
@@ -890,12 +911,60 @@ pub fn linear_gradient(
     from: impl Into<LinearColorStop>,
     to: impl Into<LinearColorStop>,
 ) -> Background {
+    let (from, to) = (from.into(), to.into());
     Background {
         tag: BackgroundTag::LinearGradient,
         gradient_angle_or_pattern_height: angle,
-        colors: [from.into(), to.into()],
+        colors: [from, to, to, to],
         ..Default::default()
     }
+}
+
+/// Creates a linear gradient through 2 to [`MAX_GRADIENT_STOPS`] stops, in order, like CSS
+/// `linear-gradient`. `angle` is as for [`linear_gradient`].
+///
+/// # Panics
+///
+/// With fewer than 2 or more than [`MAX_GRADIENT_STOPS`] stops.
+pub fn linear_gradient_stops(angle: f32, stops: &[LinearColorStop]) -> Background {
+    if let [from, to] = stops {
+        return linear_gradient(angle, *from, *to);
+    }
+    Background {
+        tag: BackgroundTag::MultiStopLinearGradient,
+        gradient_angle_or_pattern_height: angle,
+        colors: gradient_stops(stops),
+        ..Default::default()
+    }
+}
+
+/// Creates a radial gradient, like CSS `radial-gradient`: an ellipse around `center` with
+/// `radii`, both fractions of the painted bounds' size, through 2 to [`MAX_GRADIENT_STOPS`]
+/// stops whose percentages are fractions of the radii.
+///
+/// # Panics
+///
+/// With fewer than 2 or more than [`MAX_GRADIENT_STOPS`] stops.
+pub fn radial_gradient(
+    center: Point<f32>,
+    radii: Size<f32>,
+    stops: &[LinearColorStop],
+) -> Background {
+    Background {
+        tag: BackgroundTag::RadialGradient,
+        radial: [center.x, center.y, radii.width, radii.height],
+        colors: gradient_stops(stops),
+        ..Default::default()
+    }
+}
+
+fn gradient_stops(stops: &[LinearColorStop]) -> [LinearColorStop; MAX_GRADIENT_STOPS] {
+    assert!(
+        (2..=MAX_GRADIENT_STOPS).contains(&stops.len()),
+        "a gradient has 2 to {MAX_GRADIENT_STOPS} stops, not {}",
+        stops.len()
+    );
+    std::array::from_fn(|i| stops[i.min(stops.len() - 1)])
 }
 
 /// A color stop in a linear gradient.
@@ -960,10 +1029,7 @@ impl Background {
     pub fn opacity(&self, factor: f32) -> Self {
         let mut background = *self;
         background.solid = background.solid.opacity(factor);
-        background.colors = [
-            self.colors[0].opacity(factor),
-            self.colors[1].opacity(factor),
-        ];
+        background.colors = self.colors.map(|stop| stop.opacity(factor));
         background
     }
 
@@ -971,7 +1037,9 @@ impl Background {
     pub fn is_transparent(&self) -> bool {
         match self.tag {
             BackgroundTag::Solid => self.solid.is_transparent(),
-            BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
+            BackgroundTag::LinearGradient
+            | BackgroundTag::MultiStopLinearGradient
+            | BackgroundTag::RadialGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
         }

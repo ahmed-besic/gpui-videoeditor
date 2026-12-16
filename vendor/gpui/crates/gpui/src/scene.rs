@@ -1153,7 +1153,6 @@ pub struct Quad {
     /// Maps `bounds` and everything measured in them to device pixels. The
     /// content mask is already in device pixels.
     pub transformation: TransformationMatrix,
-    pub pad: [u32; 2], // keep the size a multiple of 16 bytes for the WebGL decoder
 }
 
 impl From<Quad> for Primitive {

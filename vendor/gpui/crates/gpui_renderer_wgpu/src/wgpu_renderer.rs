@@ -4588,11 +4588,11 @@ mod tests {
 
     #[test]
     fn webgl_record_sizes_match_shader_word_strides() {
-        assert_eq!(std::mem::size_of::<Quad>(), 52 * 4);
+        assert_eq!(std::mem::size_of::<Quad>(), 64 * 4);
         assert_eq!(std::mem::size_of::<Shadow>(), 38 * 4);
         assert_eq!(std::mem::size_of::<PathTile>(), 14 * 4);
         assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
-        assert_eq!(std::mem::size_of::<PathPaint>(), 28 * 4);
+        assert_eq!(std::mem::size_of::<PathPaint>(), 42 * 4);
         assert_eq!(std::mem::size_of::<Underline>(), 26 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
@@ -4674,7 +4674,6 @@ mod tests {
                 transformation.w = 42.0;
                 transformation
             },
-            pad: [0; 2],
         };
 
         let bytes = unsafe { WgpuRendererCore::instance_bytes(std::slice::from_ref(&quad)) };
@@ -4709,6 +4708,20 @@ mod tests {
                 19.0_f32.to_bits(),
                 20.0_f32.to_bits(),
                 21.0_f32.to_bits(),
+                17.0_f32.to_bits(),
+                18.0_f32.to_bits(),
+                19.0_f32.to_bits(),
+                20.0_f32.to_bits(),
+                21.0_f32.to_bits(),
+                17.0_f32.to_bits(),
+                18.0_f32.to_bits(),
+                19.0_f32.to_bits(),
+                20.0_f32.to_bits(),
+                21.0_f32.to_bits(),
+                0,
+                0,
+                0,
+                0,
                 0,
                 22.0_f32.to_bits(),
                 23.0_f32.to_bits(),
@@ -4731,8 +4744,6 @@ mod tests {
                 40.0_f32.to_bits(),
                 41.0_f32.to_bits(),
                 42.0_f32.to_bits(),
-                0,
-                0,
                 0,
             ]
         );

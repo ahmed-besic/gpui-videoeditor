@@ -1,0 +1,1 @@
+gpui: Add `linear_gradient_stops` and `radial_gradient` backgrounds with up to `MAX_GRADIENT_STOPS` (4) color stops, interpolated premultiplied like CSS gradients. A radial gradient is an ellipse given by its center and radii as fractions of the painted bounds. The wgpu renderer draws them; Metal and Direct3D 11 do not yet.

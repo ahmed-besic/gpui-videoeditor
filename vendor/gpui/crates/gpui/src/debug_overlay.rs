@@ -226,7 +226,6 @@ fn solid_quad(
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
         transformation: TransformationMatrix::unit(),
-        pad: [0; 2],
     }
 }
 

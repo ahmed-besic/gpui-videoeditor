@@ -5763,7 +5763,6 @@ impl Window {
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
             transformation: self.primitive_transformation(),
-            pad: [0; 2],
         };
         self.insert_quad(quad);
     }

@@ -148,9 +148,10 @@ pub use assets::{
 };
 pub use atlas::{AtlasTextureId, AtlasTextureKind, AtlasTile, TileId};
 pub use color::{
-    Background, ColorSpace, Hsla, LinearColorStop, Rgba, black, blue, checkerboard, green, hsla,
-    linear_color_stop, linear_gradient, opaque_grey, pattern_slash, red, rgb, rgba,
-    solid_background, swap_rgba_pa_to_bgra, transparent_black, transparent_white, white, yellow,
+    Background, ColorSpace, Hsla, LinearColorStop, MAX_GRADIENT_STOPS, Rgba, black, blue,
+    checkerboard, green, hsla, linear_color_stop, linear_gradient, linear_gradient_stops,
+    opaque_grey, pattern_slash, radial_gradient, red, rgb, rgba, solid_background,
+    swap_rgba_pa_to_bgra, transparent_black, transparent_white, white, yellow,
 };
 pub use easing::{
     bounce, ease_in_out, ease_out_quint, heartbeat, linear, pulsating_between, quadratic,

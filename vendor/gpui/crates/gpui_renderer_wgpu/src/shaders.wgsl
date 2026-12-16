@@ -113,6 +113,8 @@ const PROJECTIVE_PRIMITIVE_FLAG: u32 = 0x20000000u;
 // Untransformed quad with no rounded corners or borders, but a non-solid background (gradient
 // or pattern): skips clip, projective and SDF math in `fs_quad`.
 const UNSHAPED_PRIMITIVE_FLAG: u32 = 0x10000000u;
+// The instance index under the flags above.
+const INSTANCE_ID_MASK: u32 = 0x0fffffffu;
 
 struct Bounds {
     origin: vec2<f32>,
@@ -159,13 +161,18 @@ struct Background {
     // 1u is LinearGradient
     // 2u is PatternSlash
     // 3u is Checkerboard
+    // 4u is MultiStopLinearGradient
+    // 5u is RadialGradient
     tag: u32,
     // 0u is sRGB color
     // 1u is Oklab color
     color_space: u32,
     solid: Hsla,
     gradient_angle_or_pattern_height: f32,
-    colors: array<LinearColorStop, 2>,
+    // Stops past the last one repeat it. A two-stop linear gradient uses the first two.
+    colors: array<LinearColorStop, 4>,
+    // A radial gradient's center and radii, as fractions of the bounds' size.
+    radial: array<f32, 4>,
     pad: u32,
 }
 
@@ -658,6 +665,47 @@ fn eval_linear_gradient(
     return vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
 }
 
+// A stop's color, premultiplied in the interpolation space, as CSS interpolates.
+fn gradient_stop_color(stop: LinearColorStop, color_space: u32) -> vec4<f32> {
+    var color = hsla_to_rgba(stop.color);
+    if (color_space == 1u) {
+        color = linear_srgb_to_oklab(srgba_to_linear(color));
+    }
+    return vec4<f32>(color.rgb * color.a, color.a);
+}
+
+// Multi-stop linear and radial gradients, evaluated per fragment from the whole background.
+fn eval_stops_gradient(background: Background, bounds: Bounds, position: vec2<f32>) -> vec4<f32> {
+    // Where the fragment is along the gradient: 0 at the first stop's 0%, 1 at 100%.
+    var t: f32;
+    if (background.tag == 5u) {
+        let r = background.radial;
+        let center = bounds.origin + bounds.size * vec2<f32>(r[0], r[1]);
+        t = length((position - center) / (bounds.size * vec2<f32>(r[2], r[3])));
+    } else {
+        let line = linear_gradient_params(background.gradient_angle_or_pattern_height, 0.0, 1.0,
+            bounds.size);
+        t = dot(position - (bounds.origin + bounds.size * 0.5), line.xy) + line.z;
+    }
+    // The segment between stops k - 1 and k; at a hard stop (equal positions) the later wins.
+    var stops = background.colors;
+    let k = 1u + u32(t >= stops[1].percentage) + u32(t >= stops[2].percentage);
+    let start = stops[k - 1u].percentage;
+    let end = stops[k].percentage;
+    let s = select(step(end, t), saturate((t - start) / (end - start)), end > start);
+    let color_space = background.color_space;
+    var color = mix(gradient_stop_color(stops[k - 1u], color_space),
+        gradient_stop_color(stops[k], color_space), s);
+    if (color.a > 0.0) {
+        color = vec4<f32>(color.rgb / color.a, color.a);
+    }
+    if (color_space == 1u) {
+        color = linear_to_srgba(oklab_to_linear_srgb(color));
+    }
+    let dither = dither_offset(position);
+    return vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+}
+
 fn background_color_with_params(
     prepared: PreparedBackground,
     color_space: u32,
@@ -704,6 +752,9 @@ fn background_color_with_params(
 
 fn background_color(prepared: PreparedBackground, background: Background, bounds: Bounds,
     position: vec2<f32>) -> vec4<f32> {
+    if (background.tag >= 4u) {
+        return eval_stops_gradient(background, bounds, position);
+    }
     var params = vec3<f32>(background.gradient_angle_or_pattern_height, 0.0, 0.0);
     if (prepared.tag == 1u) {
         params = linear_gradient_params(
@@ -728,7 +779,6 @@ struct Quad {
     corner_radii: Corners,
     border_widths: Edges,
     transformation: TransformationMatrix,
-    pad: vec2<u32>,
 }
 
 fn has_rounded_corners(corner_radii: Corners) -> bool {
@@ -855,16 +905,27 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     return out;
 }
 
+// The quad's background color at `position`. Multi-stop and radial gradients need more than
+// the varyings carry, so their fragments read the instance.
+fn quad_background(input: QuadVarying, params: vec3<f32>, bounds: Bounds, position: vec2<f32>)
+    -> vec4<f32> {
+    if (input.background_tag >= 4u) {
+        let quad = load_quad(input.quad_id & INSTANCE_ID_MASK);
+        return eval_stops_gradient(quad.background, bounds, position);
+    }
+    let prepared = PreparedBackground(input.background_color0, input.background_color1,
+        input.background_tag);
+    return background_color_with_params(prepared, input.styles.x, params, bounds, position);
+}
+
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(input.background_color0, 1.0);
     }
     if ((input.quad_id & UNSHAPED_PRIMITIVE_FLAG) != 0u) {
-        let prepared = PreparedBackground(input.background_color0, input.background_color1,
-            input.background_tag);
-        let background = background_color_with_params(prepared, input.styles.x,
-            input.background_params, Bounds(input.bounds.xy, input.bounds.zw), input.position.xy);
+        let background = quad_background(input, input.background_params,
+            Bounds(input.bounds.xy, input.bounds.zw), input.position.xy);
         return blend_color(background, 1.0);
     }
     if (is_clipped(input.clip_distances)) {
@@ -898,10 +959,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     quad.border_widths = Edges(border_widths.x, border_widths.y, border_widths.z,
         border_widths.w);
     quad.border_style = input.styles.y;
-    let prepared = PreparedBackground(input.background_color0, input.background_color1,
-        input.background_tag);
-    let background = background_color_with_params(prepared, input.styles.x, bg_params,
-        quad.bounds, position);
+    let background = quad_background(input, bg_params, quad.bounds, position);
     let unrounded = !has_rounded_corners(quad.corner_radii);
 
     let size = quad.bounds.size;
