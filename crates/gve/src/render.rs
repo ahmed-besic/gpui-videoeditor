@@ -57,6 +57,22 @@ impl Quality {
     }
 }
 
+/// x264's presets, fastest first.
+#[rustfmt::skip]
+const X264_PRESETS: &[&str] = &[
+    "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+    "placebo",
+];
+
+/// `--preset`: an x264 preset, overriding the quality level's.
+pub fn x264_preset(s: &str) -> Result<&'static str> {
+    X264_PRESETS
+        .iter()
+        .find(|p| **p == s)
+        .copied()
+        .with_context(|| format!("invalid preset '{s}': expected {}", X264_PRESETS.join(", ")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
     /// Opaque BGRA frames, unencoded.
@@ -172,6 +188,8 @@ enum PixelPipe {
 #[derive(Clone, Copy, Debug)]
 pub struct RenderConfig {
     pub quality: Quality,
+    /// mp4's x264 preset instead of the quality level's.
+    pub preset: Option<&'static str>,
     pub format: OutputFormat,
     /// `None` keeps the scene's `meta.motionBlur`.
     pub blur: Option<BlurFlags>,
@@ -798,24 +816,15 @@ impl FrameSink {
                 }
                 cmd.args(["-i", "-"]);
 
-                match config.quality {
-                    Quality::Draft => {
-                        cmd.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23"]);
-                        cmd.args(["-pix_fmt", "yuv420p"]);
-                    }
-                    Quality::Standard => {
-                        cmd.args(["-c:v", "libx264", "-preset", "superfast", "-crf", "21"]);
-                        cmd.args(["-pix_fmt", "yuv420p"]);
-                    }
-                    Quality::High => {
-                        cmd.args(["-c:v", "libx264", "-preset", "fast", "-crf", "18"]);
-                        cmd.args(["-pix_fmt", "yuv420p"]);
-                    }
-                    Quality::Lossless => {
-                        cmd.args(["-c:v", "libx264rgb", "-preset", "ultrafast", "-crf", "0"]);
-                        cmd.args(["-pix_fmt", "bgr24"]);
-                    }
-                }
+                let (codec, preset, crf, pix_fmt) = match config.quality {
+                    Quality::Draft => ("libx264", "ultrafast", "23", "yuv420p"),
+                    Quality::Standard => ("libx264", "superfast", "21", "yuv420p"),
+                    Quality::High => ("libx264", "fast", "18", "yuv420p"),
+                    Quality::Lossless => ("libx264rgb", "ultrafast", "0", "bgr24"),
+                };
+                let preset = config.preset.unwrap_or(preset);
+                cmd.args(["-c:v", codec, "-preset", preset, "-crf", crf]);
+                cmd.args(["-pix_fmt", pix_fmt]);
                 if is_yuv {
                     cmd.args(bt709_tags);
                 }
@@ -2136,6 +2145,7 @@ mod tests {
             let out = path.join("out.bgra");
             let config = RenderConfig {
                 quality: Quality::Standard,
+                preset: None,
                 format: OutputFormat::Raw,
                 blur: flags,
             };

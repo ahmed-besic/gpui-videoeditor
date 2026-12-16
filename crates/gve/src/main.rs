@@ -31,7 +31,7 @@ const USAGE: &str = "usage:
   gve sheet <scene.tsx> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]
   gve inspect <scene.tsx> --t SECONDS
   gve render <scene.tsx> [-o out.mp4] [--range A..B | --range 2s..4s]
-             [--quality draft|standard|high|lossless]
+             [--quality draft|standard|high|lossless] [--preset slow]
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
              [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
@@ -40,9 +40,11 @@ const USAGE: &str = "usage:
 
   Every command takes --json for machine-readable output on stdout, and --help.
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
-  mp4's --quality sets its x264 settings. mov-prores4444, webm-vp9-alpha, png-seq and gif have
-  alpha: what the scene doesn't paint is transparent. Each writes its own extension (.mov, .webm,
-  .gif); png-seq's -o is a pattern (out-%05d.png) numbered by frame.
+  mp4's --quality sets its x264 settings; --preset (an x264 preset: ultrafast…veryslow, placebo)
+  overrides the quality's preset (high uses fast), slower for smaller files at the same quality.
+  mov-prores4444, webm-vp9-alpha, png-seq and gif have alpha: what the scene doesn't paint is
+  transparent. Each writes its own extension (.mov, .webm, .gif); png-seq's -o is a pattern
+  (out-%05d.png) numbered by frame.
   frame --transparent does the same for the PNG.
   --motion-blur averages S subframes (default 8) over the shutter, which opens at each frame's
   time for DEG/360 of a frame (default 180). Either flag turns it on and overrides the scene's
@@ -112,7 +114,14 @@ fn main() -> Result<()> {
         }
         "render" => {
             let args = parse(
-                &["-o", "--range", "--quality", "--format", "--shutter"],
+                &[
+                    "-o",
+                    "--range",
+                    "--quality",
+                    "--preset",
+                    "--format",
+                    "--shutter",
+                ],
                 &["--motion-blur"],
             )?;
             let scene = args.positional("a scene")?;
@@ -126,6 +135,14 @@ fn main() -> Result<()> {
                 .map(Quality::parse)
                 .transpose()?
                 .unwrap_or(Quality::Standard);
+            let preset = args
+                .option("--preset")
+                .map(render::x264_preset)
+                .transpose()?;
+            ensure!(
+                preset.is_none() || format == OutputFormat::Encoded(media::Format::Mp4),
+                "--preset is for mp4 (x264) only"
+            );
             let out = args.option("-o").unwrap_or(format.default_output());
             let range = args
                 .option("--range")
@@ -133,6 +150,7 @@ fn main() -> Result<()> {
                 .transpose()?;
             let config = RenderConfig {
                 quality,
+                preset,
                 format,
                 blur: args.blur_flags()?,
             };

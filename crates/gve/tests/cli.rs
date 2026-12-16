@@ -485,3 +485,47 @@ fn help_prints_usage_and_exits_zero_but_unknown_commands_fail() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command 'nosuch'"));
     }
 }
+
+#[test]
+fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
+    let dir = TempDir::new("preset");
+    let scene = dir.scene(
+        r#"export const meta = { width: 64, height: 64, fps: 30, duration: 0.1 }
+           export default () => <div class="size-full bg-sky-500" />"#,
+    );
+    let out = dir.0.join("out.mp4");
+    let out = out.to_str().unwrap();
+    let output = gve(&[
+        "render",
+        &scene,
+        "-o",
+        out,
+        "--quality",
+        "high",
+        "--preset",
+        "veryslow",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // x264 writes its settings into the stream: veryslow searches with subme=10 (fast: 6).
+    let mp4 = fs::read(out).unwrap();
+    assert!(mp4.windows(9).any(|w| w == b"subme=10 "));
+
+    for (args, error) in [
+        (&["--preset", "turbo"][..], "invalid preset 'turbo'"),
+        (
+            &["--preset", "slow", "--format", "gif"],
+            "--preset is for mp4",
+        ),
+    ] {
+        let output = gve(&[&["render", &scene, "-o", out][..], args].concat());
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(error),
+            "{args:?}"
+        );
+    }
+}
