@@ -1993,13 +1993,26 @@ mod tests {
     #[test]
     fn should_compare_pictures_without_audio() {
         let tree = |left: u32, audio_time: f64| -> Node {
-            serde_json::from_value(serde_json::json!({
-                "type": "div", "props": { "style": { "left": left } }, "children": [
-                    { "type": "audio", "props": { "src": "a.mp3", "time": audio_time, "rate": 1, "volume": 1, "key": "a" }, "children": [] },
-                    "text",
-                ]
-            }))
-            .unwrap()
+            let mut div = Element::new(
+                Kind::Div {},
+                "",
+                vec![
+                    Node::Element(Element::new(
+                        Kind::Audio {
+                            src: "a.mp3".into(),
+                            time: audio_time,
+                            rate: 1.0,
+                            volume: 1.0,
+                            key: "a".into(),
+                        },
+                        "",
+                        Vec::new(),
+                    )),
+                    Node::Text("text".into()),
+                ],
+            );
+            div.style.insert("left".into(), serde_json::json!(left));
+            Node::Element(div)
         };
         assert!(same_picture(&tree(0, 1.), &tree(0, 1.1)));
         assert!(!same_picture(&tree(0, 1.), &tree(1, 1.)));

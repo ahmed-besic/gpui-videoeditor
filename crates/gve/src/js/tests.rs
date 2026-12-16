@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use serde_json::json;
+use rquickjs::{Context, Runtime, Value};
 
-use super::Scene;
-use crate::tree::Node;
+use super::{NodeAtoms, Scene, decode_node};
+use crate::tree::{Element, Kind as ElementKind, Node};
 
 /// Writes `files` into a fresh project folder and returns the path of `scene.tsx` in it.
 fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -67,17 +67,138 @@ fn renders_a_scene_with_relative_tsx_json_and_text_imports() {
         ],
     );
     let scene = Scene::load(&scene).unwrap();
-    let expected: Node = serde_json::from_value(json!({
-        "type": "div", "props": { "class": "size-full" }, "children": [{
-            "type": "sequence", "props": { "name": "Intro", "from": 1, "duration": 1 }, "children": [
-                { "type": "div", "props": { "class": "text-8xl" }, "children": ["Hello at 0.5"] }
-            ]
-        }, { "type": "span", "props": { "id": "a", "class": "tag" }, "children": [] },
-        { "type": "div", "props": {}, "children": ["1\r\n00:00:01,000 --> 00:00:02,000\r\n\"Hi\" ${x} \\ `\r\n"] },
-        { "type": "span", "props": { "class": "font-bold" }, "children": ["upper-case extensions work"] }]
-    }))
-    .unwrap();
+    let mut tag_span = Element::new(ElementKind::Span {}, "tag", Vec::new());
+    tag_span.id = Some("a".into());
+    let expected = Node::Element(Element::new(
+        ElementKind::Div {},
+        "size-full",
+        vec![
+            Node::Element(Element::new(
+                ElementKind::Sequence {
+                    name: "Intro".into(),
+                    from: 1.0,
+                    duration: 1.0,
+                },
+                "",
+                vec![Node::Element(Element::new(
+                    ElementKind::Div {},
+                    "text-8xl",
+                    vec![Node::Text("Hello at 0.5".into())],
+                ))],
+            )),
+            Node::Element(tag_span),
+            Node::Element(Element::new(
+                ElementKind::Div {},
+                "",
+                vec![Node::Text(
+                    "1\r\n00:00:01,000 --> 00:00:02,000\r\n\"Hi\" ${x} \\ `\r\n".into(),
+                )],
+            )),
+            Node::Element(Element::new(
+                ElementKind::Span {},
+                "font-bold",
+                vec![Node::Text("upper-case extensions work".into())],
+            )),
+        ],
+    ));
     assert_eq!(scene.frame(1.5).unwrap(), expected);
+}
+
+#[test]
+fn decode_node_validates_strictly_drops_fn_symbol_props_and_formats_style_values() {
+    let runtime = Runtime::new().unwrap();
+    let context = Context::full(&runtime).unwrap();
+    context.with(|ctx| {
+        let atoms = NodeAtoms::new(&ctx).unwrap();
+        let decode = |expr: &str| {
+            let val: Value = ctx.eval(expr).unwrap();
+            let mut dropped = Vec::new();
+            let res = decode_node(&ctx, val, &atoms, &mut |tag, prop| {
+                dropped.push(format!("<{tag} {prop}>"));
+            });
+            (res, dropped)
+        };
+
+        // Valid element with common + specific props + integral float in style.
+        let (node, dropped) = decode(
+            r#"({
+                type: "div",
+                props: { class: "flex", style: { opacity: 0.5, zIndex: 2.5 * 2 }, onClick: () => 1, ref: () => {}, data: Symbol() },
+                children: ["hi", { type: "img", props: { src: "a.png", id: "logo" }, children: [] }]
+            })"#,
+        );
+        let Node::Element(div) = node.unwrap() else {
+            panic!("expected an element");
+        };
+        assert_eq!((div.kind, div.class.as_str()), (ElementKind::Div {}, "flex"));
+        assert_eq!(div.style["opacity"], serde_json::json!(0.5));
+        assert_eq!(div.style["zIndex"].to_string(), "5");
+        assert_eq!(dropped, ["<div onClick>", "<div ref>", "<div data>"]);
+        assert_eq!(div.children[0], Node::Text("hi".into()));
+        let Node::Element(img) = &div.children[1] else {
+            panic!("expected an element");
+        };
+        assert_eq!(
+            (&img.kind, img.id.as_deref()),
+            (
+                &ElementKind::Img {
+                    src: "a.png".into()
+                },
+                Some("logo")
+            )
+        );
+
+        // Strictness: unknown types, unknown non-fn props, missing required fields, BigInt in style.
+        for (expr, expected) in [
+            (
+                r#"({ type: "p", props: {}, children: [] })"#,
+                "unknown variant `p`",
+            ),
+            (
+                r#"({ type: "div", props: { onClick: 1 }, children: [] })"#,
+                "unknown field `onClick`",
+            ),
+            (
+                r#"({ type: "img", props: { src: "a.png", alt: "" }, children: [] })"#,
+                "unknown field `alt`",
+            ),
+            (
+                r#"({ type: "video", props: { src: "a.mp4", time: 0, rate: 1, volume: 1, muted: false }, children: [] })"#,
+                "missing field `key`",
+            ),
+            (
+                r#"({ type: "div", props: { style: { opacity: 1n } }, children: [] })"#,
+                "BigInt",
+            ),
+        ] {
+            let err = decode(expr).0.unwrap_err().to_string();
+            assert!(err.contains(expected), "{expr}: {err}");
+        }
+    });
+
+    // Dropped-prop warnings fire once per prop name per scene across frames.
+    let path = project(
+        "dropped-props",
+        &[(
+            "scene.tsx",
+            &format!(
+                "{META}\nexport default () => (\n  <div onClick={{() => 1}} ref={{() => {{}}}} data={{Symbol()}}>\n    <div onClick={{() => 2}}>hi</div>\n  </div>\n);\n"
+            ),
+        )],
+    );
+    let scene = Scene::load(&path).unwrap();
+    scene.collect_warnings();
+    scene.frame(0.0).unwrap();
+    scene.frame(0.5).unwrap();
+    let warnings = scene.take_warnings();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|(at, msg)| at == "<div onClick>"
+                && msg == "<div onClick>: event handlers and refs do nothing in a video; dropped"),
+        "{warnings:?}"
+    );
 }
 
 #[test]

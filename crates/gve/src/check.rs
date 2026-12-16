@@ -206,6 +206,7 @@ pub fn check(scene_path: &str) -> Report {
             return items.report(Vec::new());
         }
     };
+    scene.collect_warnings();
     let meta = scene.meta;
     let project = render::project_dir(scene_path);
     let mut renderer = match Renderer::new_layout_only(meta, project) {
@@ -332,6 +333,9 @@ impl Pass<'_> {
             }
         };
         let js = start.elapsed();
+        for (at, message) in scene.take_warnings() {
+            self.items.push(Problem::Style, Some(t), Some(at), message);
+        }
         self.sequences(&tree, t);
         self.media(&tree, t, frame + 1 == self.meta.total_frames());
 
@@ -727,6 +731,7 @@ impl Pass<'_> {
         let Ok(fresh) = Scene::load(scene_path) else {
             return;
         };
+        fresh.collect_warnings();
         let mut trees = std::mem::take(&mut self.trees);
         trees.sort_by_key(|(frame, _)| std::cmp::Reverse(*frame));
         let mut differing = trees.iter().filter_map(|(frame, tree)| {

@@ -87,6 +87,10 @@ pub struct Scene {
     modules: Modules,
     /// When the running JS gets interrupted; `None` between calls.
     deadline: Rc<Cell<Option<Instant>>>,
+    /// Prop names already warned about as dropped (functions/symbols); once per prop per scene.
+    dropped_props: RefCell<HashSet<String>>,
+    /// When set (`gve check`), dropped-prop warnings collect here instead of printing to stderr.
+    collected_warnings: RefCell<Option<Vec<(String, String)>>>,
     // Field order matters: persistent values, then the context, drop before the runtime.
     frame: Persistent<Function<'static>>,
     component: Persistent<Function<'static>>,
@@ -191,12 +195,29 @@ impl Scene {
             meta,
             modules,
             deadline,
+            dropped_props: RefCell::default(),
+            collected_warnings: RefCell::default(),
             frame,
             component,
             video,
             context,
             _runtime: runtime,
         })
+    }
+
+    /// Collects decode warnings (dropped function/symbol props) for `take_warnings` instead of
+    /// printing them to stderr.
+    pub fn collect_warnings(&self) {
+        *self.collected_warnings.borrow_mut() = Some(Vec::new());
+    }
+
+    /// Warnings collected since the last call, as `(at, message)`.
+    pub fn take_warnings(&self) -> Vec<(String, String)> {
+        self.collected_warnings
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Project files (outside `node_modules`) imported or required while loading this scene.
@@ -221,14 +242,26 @@ impl Scene {
             })
             .map_err(|(e, overran)| self.modules.failure(e, overran, &format!("frame(t={t})")))?;
             let atoms = NodeAtoms::new(&ctx)?;
-            decode_node(&ctx, value, &atoms)
+            let mut warn = |tag: &str, prop: &str| {
+                if !self.dropped_props.borrow_mut().insert(prop.to_owned()) {
+                    return;
+                }
+                let at = format!("<{tag} {prop}>");
+                let message =
+                    format!("{at}: event handlers and refs do nothing in a video; dropped");
+                match &mut *self.collected_warnings.borrow_mut() {
+                    Some(warnings) => warnings.push((at, message)),
+                    None => eprintln!("warning: {message}"),
+                }
+            };
+            decode_node(&ctx, value, &atoms, &mut warn)
                 .with_context(|| format!("rendering t={t}s: invalid node tree"))
         })
     }
 }
 
 /// Pre-interned QuickJS property atoms for decoding the node tree without JSON serialization.
-struct NodeAtoms<'js> {
+pub(crate) struct NodeAtoms<'js> {
     r#type: Atom<'js>,
     props: Atom<'js>,
     children: Atom<'js>,
@@ -248,7 +281,7 @@ struct NodeAtoms<'js> {
 }
 
 impl<'js> NodeAtoms<'js> {
-    fn new(ctx: &Ctx<'js>) -> rquickjs::Result<Self> {
+    pub(crate) fn new(ctx: &Ctx<'js>) -> rquickjs::Result<Self> {
         Ok(Self {
             r#type: Atom::from_str(ctx.clone(), "type")?,
             props: Atom::from_str(ctx.clone(), "props")?,
@@ -270,7 +303,12 @@ impl<'js> NodeAtoms<'js> {
     }
 }
 
-fn decode_node<'js>(ctx: &Ctx<'js>, value: Value<'js>, a: &NodeAtoms<'js>) -> Result<Node> {
+pub(crate) fn decode_node<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    a: &NodeAtoms<'js>,
+    on_dropped_prop: &mut impl FnMut(&str, &str),
+) -> Result<Node> {
     if value.type_of() == Type::String {
         return Ok(Node::Text(value.into_string().unwrap().to_string()?));
     }
@@ -306,6 +344,11 @@ fn decode_node<'js>(ctx: &Ctx<'js>, value: Value<'js>, a: &NodeAtoms<'js>) -> Re
         for entry in props.props::<Atom<'js>, Value<'js>>() {
             let (prop, val) = entry?;
             if val.is_undefined() {
+                continue;
+            }
+            if matches!(val.type_of(), Type::Function | Type::Symbol) {
+                let prop_name = prop.to_string()?;
+                on_dropped_prop(&tag, &prop_name);
                 continue;
             }
             if prop == a.class {
@@ -396,7 +439,7 @@ fn decode_node<'js>(ctx: &Ctx<'js>, value: Value<'js>, a: &NodeAtoms<'js>) -> Re
         let len = arr.len();
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
-            out.push(decode_node(ctx, arr.get(i)?, a)?);
+            out.push(decode_node(ctx, arr.get(i)?, a, on_dropped_prop)?);
         }
         out
     };
@@ -439,14 +482,31 @@ fn decode_style<'js>(
         }
         let json = match v.type_of() {
             Type::Int => serde_json::Value::Number(v.as_int().unwrap().into()),
-            Type::Float => serde_json::Number::from_f64(v.as_float().unwrap())
-                .map_or(serde_json::Value::Null, serde_json::Value::Number),
+            Type::Float => {
+                let f = v.as_float().unwrap();
+                if f.is_finite()
+                    && f.fract() == 0.0
+                    && f >= i64::MIN as f64
+                    && f <= i64::MAX as f64
+                {
+                    serde_json::Value::Number((f as i64).into())
+                } else {
+                    serde_json::Number::from_f64(f)
+                        .map_or(serde_json::Value::Null, serde_json::Value::Number)
+                }
+            }
             Type::String => serde_json::Value::String(v.into_string().unwrap().to_string()?),
             Type::Bool => serde_json::Value::Bool(v.as_bool().unwrap()),
             Type::Null => serde_json::Value::Null,
-            _ => match ctx.json_stringify(v)? {
-                Some(s) => serde_json::from_str(&s.to_string()?)?,
-                None => continue,
+            Type::BigInt => {
+                return Err(anyhow!(
+                    "<{tag}>: style.{k}: BigInt values aren't supported in style"
+                ));
+            }
+            _ => match ctx.json_stringify(v).catch(ctx) {
+                Ok(Some(s)) => serde_json::from_str(&s.to_string()?)?,
+                Ok(None) => continue,
+                Err(e) => return Err(anyhow!("<{tag}>: style.{k}: {e}")),
             },
         };
         map.insert(k, json);

@@ -190,6 +190,18 @@ fn check_reports_each_mistake_once_and_nothing_else() {
             Some(("style", "warning", "div[0]", "text-huge")),
         ),
         (
+            "an event handler prop",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => <div class="size-full" onClick={() => 1}>Hello</div>"#
+                .into(),
+            Some((
+                "style",
+                "warning",
+                "<div onClick>",
+                "event handlers and refs do nothing in a video; dropped",
+            )),
+        ),
+        (
             "a runtime error",
             r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
 const items: { name: string }[] = []

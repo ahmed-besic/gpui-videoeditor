@@ -7,12 +7,11 @@ use std::{path::Path, sync::Arc};
 use anyhow::{Context as _, Result};
 use gpui::{ImageFrame, RenderImage};
 use image::imageops::{self, FilterType};
-use serde_json::{Value, json};
 
 use crate::{
     js::Scene,
     render::{self, Renderer},
-    tree::{Kind, Node},
+    tree::{Element, Kind, Node},
 };
 
 pub enum Times {
@@ -119,12 +118,13 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
     let rows = (tiles.len() as u32).div_ceil(cols);
     let sheet_w = cols * tile_w + (cols - 1) * GAP + 2 * PAD;
     let sheet_h = rows * (tile_h + LABEL) + rows.saturating_sub(1) * GAP + 2 * PAD;
-    let tree = json!({
-        "type": "div",
-        "props": { "class": format!("size-full flex flex-wrap content-start gap-[{GAP}px] p-[{PAD}px] bg-[#0b0b0e] text-white") },
-        "children": tiles,
-    });
-    let tree: Node = serde_json::from_value(tree).context("building the sheet")?;
+    let tree = Node::Element(Element::new(
+        Kind::Div {},
+        format!(
+            "size-full flex flex-wrap content-start gap-[{GAP}px] p-[{PAD}px] bg-[#0b0b0e] text-white"
+        ),
+        tiles,
+    ));
     renderer.resize(sheet_w, sheet_h, 1.0)?;
     let image = renderer.render_frame(tree)?;
     crate::save_png(image, Path::new(out))?;
@@ -138,33 +138,40 @@ fn default_cols(tiles: usize, tile_w: u32, tile_h: u32) -> u32 {
 }
 
 /// One tile: the frame (or the error that stopped it) over its time and sequence names.
-fn tile(w: u32, h: u32, t: f64, frame: Result<&str, &str>, names: &[String]) -> Value {
+fn tile(w: u32, h: u32, t: f64, frame: Result<&str, &str>, names: &[String]) -> Node {
+    let div = |class: String, children: Vec<Node>| Node::Element(Element::new(Kind::Div {}, class, children));
     let picture = match frame {
-        Ok(file) => json!({
-            "type": "img",
-            "props": { "src": file, "class": format!("w-[{w}px] h-[{h}px]") },
-        }),
-        Err(message) => json!({
-            "type": "div",
-            "props": { "class": format!("w-[{w}px] h-[{h}px] p-3 bg-red-950 text-red-200 text-[13px] leading-[18px] overflow-hidden") },
-            "children": [message.lines().next().unwrap_or_default()],
-        }),
+        Ok(file) => Node::Element(Element::new(
+            Kind::Img { src: file.into() },
+            format!("w-[{w}px] h-[{h}px]"),
+            Vec::new(),
+        )),
+        Err(message) => div(
+            format!(
+                "w-[{w}px] h-[{h}px] p-3 bg-red-950 text-red-200 text-[13px] leading-[18px] overflow-hidden"
+            ),
+            vec![Node::Text(message.lines().next().unwrap_or_default().into())],
+        ),
     };
-    json!({
-        "type": "div",
-        "props": { "class": format!("flex flex-col gap-[6px] w-[{w}px]") },
-        "children": [
+    div(
+        format!("flex flex-col gap-[6px] w-[{w}px]"),
+        vec![
             picture,
-            {
-                "type": "div",
-                "props": { "class": "flex gap-2 text-[14px] leading-[20px] whitespace-nowrap" },
-                "children": [
-                    { "type": "div", "props": { "class": "font-semibold tabular-nums" }, "children": [format!("{t:.2}s")] },
-                    { "type": "div", "props": { "class": "flex-1 min-w-0 truncate text-neutral-400" }, "children": [names.join(" · ")] },
+            div(
+                "flex gap-2 text-[14px] leading-[20px] whitespace-nowrap".into(),
+                vec![
+                    div(
+                        "font-semibold tabular-nums".into(),
+                        vec![Node::Text(format!("{t:.2}s"))],
+                    ),
+                    div(
+                        "flex-1 min-w-0 truncate text-neutral-400".into(),
+                        vec![Node::Text(names.join(" · "))],
+                    ),
                 ],
-            },
+            ),
         ],
-    })
+    )
 }
 
 /// The names of the sequences active at `t`, outermost first, without the default names.

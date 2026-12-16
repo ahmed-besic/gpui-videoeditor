@@ -7,8 +7,6 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::json;
-
 use super::{audio::*, *};
 use crate::tree::Node;
 
@@ -455,17 +453,63 @@ fn mix_matches_the_continuously_decoded_source() {
 
 #[test]
 fn collect_audio_gathers_audio_and_unmuted_video_nodes() {
-    let tree: Node = serde_json::from_value(json!({
-        "type": "div", "props": {}, "children": [{
-            "type": "sequence", "props": { "name": "Intro", "from": 1, "duration": 2 }, "children": [
-                { "type": "video", "props": { "src": "clip.mp4", "time": 0.5, "rate": 2, "volume": 1, "muted": false, "key": "/Intro@1/clip.mp4" }, "children": [] },
-                { "type": "video", "props": { "src": "clip.mp4", "time": 0.7, "rate": 1, "volume": 0.5, "muted": false, "key": "/Intro@1/clip.mp4#b" }, "children": [] },
-                { "type": "video", "props": { "src": "quiet.mp4", "time": 0, "rate": 1, "volume": 1, "muted": true, "key": "/Intro@1/quiet.mp4" }, "children": [] },
-                { "type": "audio", "props": { "src": "music.mp3", "time": 1, "rate": 1.5, "volume": 0.3, "key": "/Intro@1/music.mp3" }, "children": [] },
+    use crate::tree::{Element, Kind};
+    let elem = |kind, children| Node::Element(Element::new(kind, "", children));
+    let tree = elem(
+        Kind::Div {},
+        vec![elem(
+            Kind::Sequence {
+                name: "Intro".into(),
+                from: 1.0,
+                duration: 2.0,
+            },
+            vec![
+                elem(
+                    Kind::Video {
+                        src: "clip.mp4".into(),
+                        time: 0.5,
+                        rate: 2.0,
+                        volume: 1.0,
+                        muted: false,
+                        key: "/Intro@1/clip.mp4".into(),
+                    },
+                    Vec::new(),
+                ),
+                elem(
+                    Kind::Video {
+                        src: "clip.mp4".into(),
+                        time: 0.7,
+                        rate: 1.0,
+                        volume: 0.5,
+                        muted: false,
+                        key: "/Intro@1/clip.mp4#b".into(),
+                    },
+                    Vec::new(),
+                ),
+                elem(
+                    Kind::Video {
+                        src: "quiet.mp4".into(),
+                        time: 0.0,
+                        rate: 1.0,
+                        volume: 1.0,
+                        muted: true,
+                        key: "/Intro@1/quiet.mp4".into(),
+                    },
+                    Vec::new(),
+                ),
+                elem(
+                    Kind::Audio {
+                        src: "music.mp3".into(),
+                        time: 1.0,
+                        rate: 1.5,
+                        volume: 0.3,
+                        key: "/Intro@1/music.mp3".into(),
+                    },
+                    Vec::new(),
+                ),
             ],
-        }],
-    }))
-    .unwrap();
+        )],
+    );
     let project = Path::new("/project");
     let mut events = Vec::new();
     collect_audio(&tree, 7, project, &mut events).unwrap();
@@ -499,10 +543,16 @@ fn collect_audio_gathers_audio_and_unmuted_video_nodes() {
         ]
     );
 
-    let outside: Node = serde_json::from_value(json!({
-        "type": "audio", "props": { "src": "../x.mp3", "time": 0, "rate": 1, "volume": 1, "key": "k" }, "children": [],
-    }))
-    .unwrap();
+    let outside = elem(
+        Kind::Audio {
+            src: "../x.mp3".into(),
+            time: 0.0,
+            rate: 1.0,
+            volume: 1.0,
+            key: "k".into(),
+        },
+        Vec::new(),
+    );
     assert!(collect_audio(&outside, 0, project, &mut events).is_err());
 }
 
