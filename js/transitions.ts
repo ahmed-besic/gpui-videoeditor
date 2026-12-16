@@ -188,10 +188,12 @@ export function cube({ direction = "from-right", perspective = 1000 }: { directi
   const [key, sign] = turn(direction);
   const origin = axis === "x" ? "originX" : "originY";
   // The shared edge slides across with the scenes, so the two faces stay a right angle apart.
+  // Seen from beside the cube (the viewer is at its center), a face nearly edge-on shows its
+  // back, which a cube's other face would cover: hide it.
   return (p, phase) =>
     phase === "entering"
-      ? { perspective, style: { [axis]: pct(side * (1 - p)), [origin]: side > 0 ? 0 : 1, [key]: sign * 90 * (1 - p) } }
-      : { perspective, style: { [axis]: pct(-side * p), [origin]: side > 0 ? 1 : 0, [key]: -sign * 90 * p } };
+      ? { perspective, style: { [axis]: pct(side * (1 - p)), [origin]: side > 0 ? 0 : 1, [key]: sign * 90 * (1 - p), backfaceVisibility: "hidden" } }
+      : { perspective, style: { [axis]: pct(-side * p), [origin]: side > 0 ? 1 : 0, [key]: -sign * 90 * p, backfaceVisibility: "hidden" } };
 }
 
 /** Props of `<TransitionSeries.Sequence>`. Times are in seconds. */

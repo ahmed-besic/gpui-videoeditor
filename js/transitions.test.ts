@@ -98,9 +98,9 @@ test("presentations at progress 0, 0.5 and 1", () => {
       cube(),
       "entering",
       [
-        { perspective: 1000, style: { x: "100%", originX: 0, rotateY: 90 } },
-        { perspective: 1000, style: { x: "50%", originX: 0, rotateY: 45 } },
-        { perspective: 1000, style: { x: "0%", originX: 0, rotateY: 0 } },
+        { perspective: 1000, style: { x: "100%", originX: 0, rotateY: 90, backfaceVisibility: "hidden" } },
+        { perspective: 1000, style: { x: "50%", originX: 0, rotateY: 45, backfaceVisibility: "hidden" } },
+        { perspective: 1000, style: { x: "0%", originX: 0, rotateY: 0, backfaceVisibility: "hidden" } },
       ],
     ],
     [
@@ -108,9 +108,9 @@ test("presentations at progress 0, 0.5 and 1", () => {
       cube({ direction: "from-bottom", perspective: 800 }),
       "exiting",
       [
-        { perspective: 800, style: { y: "0%", originY: 1, rotateX: 0 } },
-        { perspective: 800, style: { y: "-50%", originY: 1, rotateX: 45 } },
-        { perspective: 800, style: { y: "-100%", originY: 1, rotateX: 90 } },
+        { perspective: 800, style: { y: "0%", originY: 1, rotateX: 0, backfaceVisibility: "hidden" } },
+        { perspective: 800, style: { y: "-50%", originY: 1, rotateX: 45, backfaceVisibility: "hidden" } },
+        { perspective: 800, style: { y: "-100%", originY: 1, rotateX: 90, backfaceVisibility: "hidden" } },
       ],
     ],
   ];
