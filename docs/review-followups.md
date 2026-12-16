@@ -55,3 +55,4 @@ Covered by B1 (JS runtime):
 ## At the blur-worktree merge (lead)
 - [ ] docs/AGENTS.md ~163: replace "Text shadows are cheap (one more sprite per glyph per shadow)." with "Static text shadows are cheap (one more sprite per glyph per shadow); an animated shadow blur re-blurs its glyphs every few frames (under 1 ms a frame for a 160 px title at 1080p)."
 - [ ] Re-run scripts/bench-check on an idle machine (blur builder saw +7.3% under concurrent builds).
+- [ ] Instance size: projective transforms grew each primitive 8–18% (Quad 192→208 B, MonochromeSprite 112→128, …). Consider an index into a per-frame transform buffer so affine/untransformed primitives don't carry the matrix; measure on text-heavy scenes.
