@@ -571,8 +571,12 @@ fn corner_radii_follow_css_shorthand_and_longhands() {
         corners(classes("rounded-s-lg rounded-ee-[3px]")),
         [Some(8.), None, Some(3.), Some(8.)]
     );
-    let p = parse("", &style(json!({ "borderRadius": "1px 2px 3px 4px 5px" })));
-    assert_eq!(p.diagnostics.len(), 1);
+    // Too many values, or one bad value, drop the whole declaration.
+    for bad in ["1px 2px 3px 4px 5px", "8px foo"] {
+        let p = parse("", &style(json!({ "borderRadius": bad })));
+        assert_eq!(p.diagnostics.len(), 1, "{bad}");
+        assert_eq!(p.refinement.corner_radii.top_left, None, "{bad}");
+    }
 }
 
 #[test]

@@ -369,13 +369,11 @@ fn border_radius(out: &mut Parsed, lengths: &[&str]) -> Result<(), String> {
             );
         }
     };
-    for (corner, length) in [
-        (Corners::TopLeft, tl),
-        (Corners::TopRight, tr),
-        (Corners::BottomRight, br),
-        (Corners::BottomLeft, bl),
-    ] {
-        let len = css_len(length).ok_or_else(|| format!("can't parse '{length}' as a length"))?;
+    // Parse every length before setting any: like CSS, one bad value drops the whole declaration.
+    let len = |length: &str| css_len(length).ok_or_else(|| format!("can't parse '{length}' as a length"));
+    let lens = [len(tl)?, len(tr)?, len(br)?, len(bl)?];
+    let corners = [Corners::TopLeft, Corners::TopRight, Corners::BottomRight, Corners::BottomLeft];
+    for (corner, len) in corners.into_iter().zip(lens) {
         out.set_len(Radius(corner), len)?;
     }
     Ok(())
