@@ -774,21 +774,20 @@ impl Modules {
     }
 
     /// The loaded CommonJS module named in QuickJS's "Could not find export" error, if it's the
-    /// only one that fits. QuickJS cuts the name to 63 bytes, so `name` may be a prefix.
+    /// only loaded module that fits. QuickJS cuts the name to 63 bytes, so `name` may be a prefix;
+    /// counting every module (not just CommonJS) avoids blaming one when an ES module failed.
     fn common_js_missing(&self, export: &str, name: &str) -> Option<String> {
         let loaded = self.0.loaded.borrow();
-        let mut fits = loaded.iter().filter_map(|(module, file)| {
-            let File::CommonJs { .. } = &**file else {
-                return None;
-            };
-            let mut names = Vec::new();
-            self.exported_names(module, &mut Vec::new(), &mut names);
-            (module.starts_with(name) && !names.iter().any(|n| n == export)).then_some(module)
-        });
-        match (fits.next(), fits.next()) {
-            (Some(module), None) => Some(module.clone()),
-            _ => None,
-        }
+        let mut fits = loaded.iter().filter(|(module, _)| module.starts_with(name));
+        let (Some((module, file)), None) = (fits.next(), fits.next()) else {
+            return None;
+        };
+        let File::CommonJs { .. } = &**file else {
+            return None;
+        };
+        let mut names = Vec::new();
+        self.exported_names(module, &mut Vec::new(), &mut names);
+        (!names.iter().any(|n| n == export)).then(|| module.clone())
     }
 
     fn remember<T>(&self, result: Result<T, String>) -> Result<T, String> {
