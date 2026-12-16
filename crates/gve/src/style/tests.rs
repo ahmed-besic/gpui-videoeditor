@@ -373,11 +373,12 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
     let blue = class_color("blue-500").unwrap();
     let hex = |hex| gpui::rgb(hex).into();
     let stop = |color, position| GradientStop { color, position };
+    let linear = |direction| GradientShape::Linear(direction);
     let gradients = [
         (
             "bg-linear-to-tr from-red-500 from-10% to-blue-500",
             Gradient {
-                direction: GradientDirection::Corner(Corner::TopRight),
+                shape: linear(GradientDirection::Corner(Corner::TopRight)),
                 stops: vec![stop(red, 0.1), stop(blue, 1.)],
                 color_space: ColorSpace::Oklab,
             },
@@ -385,7 +386,7 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
         (
             "-bg-linear-45 from-[#000] to-[#fff]",
             Gradient {
-                direction: GradientDirection::Angle(315.),
+                shape: linear(GradientDirection::Angle(315.)),
                 stops: vec![stop(hex(0), 0.), stop(hex(0xffffff), 1.)],
                 color_space: ColorSpace::Oklab,
             },
@@ -394,7 +395,7 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
         (
             "bg-linear-to-r from-red-500 via-[#fff] to-blue-500 to-80%",
             Gradient {
-                direction: GradientDirection::Angle(90.),
+                shape: linear(GradientDirection::Angle(90.)),
                 stops: vec![stop(red, 0.), stop(hex(0xffffff), 0.5), stop(blue, 0.8)],
                 color_space: ColorSpace::Oklab,
             },
@@ -404,7 +405,7 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
         (
             "bg-linear-[to_left_top,#f00,#0f0,#00f_70%,#fff]",
             Gradient {
-                direction: GradientDirection::Corner(Corner::TopLeft),
+                shape: linear(GradientDirection::Corner(Corner::TopLeft)),
                 stops: vec![
                     stop(hex(0xff0000), 0.),
                     stop(hex(0x00ff00), 0.35),
@@ -417,9 +418,17 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
         (
             "bg-[linear-gradient(45deg,red-500_20%,blue-500_10%)]",
             Gradient {
-                direction: GradientDirection::Angle(45.),
+                shape: linear(GradientDirection::Angle(45.)),
                 // A stop can't come before the one ahead of it.
                 stops: vec![stop(red, 0.2), stop(blue, 0.2)],
+                color_space: ColorSpace::Oklab,
+            },
+        ),
+        (
+            "bg-radial-[at_25%_100%] from-red-500 to-blue-500",
+            Gradient {
+                shape: GradientShape::Radial { center: [0.25, 1.] },
+                stops: vec![stop(red, 0.), stop(blue, 1.)],
                 color_space: ColorSpace::Oklab,
             },
         ),
@@ -586,6 +595,12 @@ fn unsupported_input_explains_itself() {
             json!({}),
             "bg-linear-[90deg,#000,#111,#222,#333,#444]",
             "2 to 4 stops",
+        ),
+        (
+            "bg-radial-[circle_at_center]",
+            json!({}),
+            "bg-radial-[circle_at_center]",
+            "default ellipse",
         ),
         (
             "itmes-center",

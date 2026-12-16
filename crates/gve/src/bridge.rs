@@ -24,14 +24,14 @@ use gpui::{
     Length, Overflow, ParentElement as _, Pixels, Position, Radians, Refineable as _, SharedString,
     Size, Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign,
     TextStyleRefinement, TransformStyle, Window, black, div, fill, linear_color_stop,
-    linear_gradient_stops, point, px, relative, size,
+    linear_gradient_stops, point, px, radial_gradient, relative, size,
 };
 
 use crate::{
     assets::{self, About, Assets, Media},
     style::{
-        self, Corner, Gradient, GradientDirection, LetterSpacing, ObjectFit, Offset, Parsed,
-        TextTransform, Transform,
+        self, Corner, Gradient, GradientDirection, GradientShape, LetterSpacing, ObjectFit, Offset,
+        Parsed, TextTransform, Transform,
     },
     tree::{Element, Kind, Node},
 };
@@ -1149,7 +1149,7 @@ impl GradientLayer {
     /// is mostly horizontal) or height. CSS spans them over |w·sin θ| + |h·cos θ|.
     fn at(&self, w: f32, h: f32) -> gpui::Background {
         let Gradient {
-            direction,
+            shape,
             ref stops,
             color_space,
         } = self.gradient;
@@ -1157,6 +1157,17 @@ impl GradientLayer {
             (stops.iter())
                 .map(|s| linear_color_stop(s.color, 0.5 + (s.position - 0.5) * k))
                 .collect()
+        };
+        let direction = match shape {
+            GradientShape::Linear(direction) => direction,
+            // Its radii are fractions of the box, whatever its size.
+            GradientShape::Radial { center: [x, y] } => {
+                let [rx, ry] = style::farthest_corner([x, y]);
+                let stops: Vec<_> = (stops.iter())
+                    .map(|s| linear_color_stop(s.color, s.position))
+                    .collect();
+                return radial_gradient(point(x, y), size(rx, ry), &stops).color_space(color_space);
+            }
         };
         let gradient = |angle: f32, k: f32| {
             linear_gradient_stops(angle, &stops_at(k)).color_space(color_space)

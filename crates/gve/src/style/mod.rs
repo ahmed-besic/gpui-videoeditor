@@ -32,8 +32,9 @@ pub struct Parsed {
     pub letter_spacing: Option<LetterSpacing>,
     /// GPUI has no text-transform; the bridge applies it to text content. Cascades like CSS.
     pub text_transform: Option<TextTransform>,
-    /// The `bg-linear-*` gradient, exactly. `refinement.background` also holds it as a GPUI
-    /// gradient (corner directions approximated as 45° multiples) for consumers that ignore this.
+    /// The `bg-linear-*` or `bg-radial-*` gradient, exactly. `refinement.background` also holds
+    /// it as a GPUI gradient (corner directions approximated as 45° multiples) for consumers that
+    /// ignore this.
     pub gradient: Option<Gradient>,
     /// The display class is inline-level (`inline-flex`, `inline-grid`, `inline-block`): the box
     /// shrinks to its content instead of filling a block parent's width.
@@ -45,10 +46,19 @@ pub struct Parsed {
 /// stops, and of two stops a transparent one already carries the other one's color.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gradient {
-    pub direction: GradientDirection,
+    pub shape: GradientShape,
     /// 2 to `gpui::MAX_GRADIENT_STOPS`, in order.
     pub stops: Vec<GradientStop>,
     pub color_space: ColorSpace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientShape {
+    Linear(GradientDirection),
+    /// CSS's default ellipse, through the farthest corner, around `center` (fractions of the box).
+    Radial {
+        center: [f32; 2],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,8 +80,23 @@ pub enum Corner {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
     pub color: Hsla,
-    /// A fraction of the gradient line.
+    /// A fraction of the gradient line, or of the radial gradient's radii.
     pub position: f32,
+}
+
+/// The radii of CSS's default radial gradient shape around `center`: the ellipse through the
+/// farthest corner with the closest sides' aspect ratio. As fractions of the box, they're the same
+/// for every box size.
+pub fn farthest_corner([x, y]: [f32; 2]) -> [f32; 2] {
+    let near = [x.min(1. - x).abs(), y.min(1. - y).abs()];
+    let far = [x.max(1. - x).abs(), y.max(1. - y).abs()];
+    // A center on an edge flattens the ellipse, as in browsers.
+    let ratio = match near[0] / near[1] {
+        r if r.is_nan() => 1.,
+        r => r.clamp(1e-6, 1e6),
+    };
+    let ry = (far[0] / ratio).hypot(far[1]);
+    [ry * ratio, ry]
 }
 
 /// CSS individual transforms: translate, then rotate, then scale, then Tailwind's `transform`

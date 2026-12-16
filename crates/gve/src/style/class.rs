@@ -7,15 +7,16 @@ use gpui::{
     FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
     Hsla, MAX_GRADIENT_STOPS, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow,
     TextShadow, UnderlineStyle, Visibility, WhiteSpace, linear_color_stop, linear_gradient_stops,
-    px,
+    px, radial_gradient,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
 use super::object::{gpui_shadow, gpui_text_shadow, split_top_level};
 use super::{
     Axis::{self, Both, X, Y},
-    ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientStop, Len,
-    LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform, angle, css_len, num, ratio, suggest,
+    ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientShape,
+    GradientStop, Len, LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform, angle, css_len,
+    farthest_corner, num, ratio, suggest,
 };
 
 pub(super) fn parse(class: &str) -> Parsed {
@@ -87,6 +88,8 @@ enum Rule {
     Linear {
         legacy: bool,
     },
+    /// `bg-radial-*`.
+    Radial,
     /// Gradient stop: 0 = `from-*`, 1 = `via-*`, 2 = `to-*`.
     Stop(usize),
     Shadow,
@@ -223,6 +226,7 @@ const RULES: &[(&str, Rule)] = {
         ("bg", Rule::Bg),
         ("bg-linear", Rule::Linear { legacy: false }),
         ("bg-gradient", Rule::Linear { legacy: true }),
+        ("bg-radial", Rule::Radial),
         ("from", Rule::Stop(0)),
         ("via", Rule::Stop(1)),
         ("to", Rule::Stop(2)),
@@ -414,12 +418,8 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "divide isn't supported; put border-* on the children",
     ),
     (
-        "bg-radial",
-        "radial gradients aren't supported; use bg-linear-*",
-    ),
-    (
         "bg-conic",
-        "conic gradients aren't supported; use bg-linear-*",
+        "conic gradients aren't supported; use bg-linear-* or bg-radial-*",
     ),
     (
         "bg-[url",
@@ -813,10 +813,10 @@ struct State {
     leading: Option<Len>,
     size_leading: Option<f32>,
     /// The color space is `None` when it depends on the stops (an arbitrary angle).
-    gradient: Option<(GradientDirection, Option<ColorSpace>)>,
+    gradient: Option<(GradientShape, Option<ColorSpace>)>,
     /// `from-*`, `via-*`, `to-*`.
     stops: [Stop; 3],
-    /// Stops listed in `bg-linear-[…]` or `bg-[linear-gradient(…)]`.
+    /// Stops listed in `bg-linear-[…]`, `bg-radial-[…]` or `bg-[linear-gradient(…)]`.
     listed_stops: Option<Vec<Stop>>,
     stop_token: Option<String>,
     shadow: Option<Vec<BoxShadow>>,
@@ -950,14 +950,36 @@ impl State {
             }
             Rule::Bg => {
                 let css = arbitrary(v).unwrap_or_default();
-                let linear = css.strip_prefix("linear-gradient(");
-                if let Some(args) = linear.and_then(|a| a.strip_suffix(')')) {
-                    let (direction, stops) = gradient_args(args)?;
-                    self.listed_stops = stops;
-                    self.gradient = Some((direction, None));
-                    return Ok(());
+                for (function, radial) in [("linear-gradient(", false), ("radial-gradient(", true)]
+                {
+                    if let Some(args) = css.strip_prefix(function).and_then(|a| a.strip_suffix(')'))
+                    {
+                        let (shape, stops) = gradient_args(args, radial)?;
+                        self.listed_stops = stops;
+                        self.gradient = Some((shape, None));
+                        return Ok(());
+                    }
                 }
                 self.out.set_color(ColorProp::Background, class_color(v)?);
+                Ok(())
+            }
+            Rule::Radial => {
+                let (base, modifier) = split_modifier(v);
+                // Tailwind writes `in oklab` for the bare class; an arbitrary position leaves the
+                // color space to CSS.
+                let (shape, space) = match arbitrary(base) {
+                    Some(a) => {
+                        let (shape, stops) = gradient_args(&a, true)?;
+                        self.listed_stops = stops;
+                        (shape, None)
+                    }
+                    None if base.is_empty() => (
+                        GradientShape::Radial { center: [0.5; 2] },
+                        Some(ColorSpace::Oklab),
+                    ),
+                    None => return Err("expected bg-radial or bg-radial-[at_25%_75%]".into()),
+                };
+                self.gradient = Some((shape, interpolation(modifier)?.or(space)));
                 Ok(())
             }
             Rule::Linear { legacy } => {
@@ -970,8 +992,11 @@ impl State {
                     (Some(dir), _) => (lookup(DIRECTIONS, dir), Some(ColorSpace::Oklab)),
                     _ if legacy => (None, None),
                     (None, Some(a)) => {
-                        let (direction, stops) = gradient_args(&a)?;
+                        let (shape, stops) = gradient_args(&a, false)?;
                         self.listed_stops = stops;
+                        let GradientShape::Linear(direction) = shape else {
+                            unreachable!("linear arguments make a linear gradient")
+                        };
                         (Some(direction), None)
                     }
                     (None, None) => (
@@ -987,7 +1012,7 @@ impl State {
                     }
                     corner => corner,
                 };
-                self.gradient = Some((direction, explicit.or(space)));
+                self.gradient = Some((GradientShape::Linear(direction), explicit.or(space)));
                 Ok(())
             }
             Rule::Stop(i) => {
@@ -1194,7 +1219,7 @@ impl State {
             self.diagnose("leading", message);
         }
         match (self.gradient, self.stop_token.take()) {
-            (Some((direction, space)), token) => {
+            (Some((shape, space)), token) => {
                 let stops = match (self.listed_stops.take(), token) {
                     (Some(stops), Some(token)) => {
                         self.diagnose(&token, "the gradient lists its stops already".into());
@@ -1232,17 +1257,26 @@ impl State {
                 let gpui_stops: Vec<_> = (stops.iter())
                     .map(|s| linear_color_stop(s.color, s.position))
                     .collect();
-                let degrees = match direction {
-                    GradientDirection::Angle(a) => a,
-                    GradientDirection::Corner(Corner::TopRight) => 45.,
-                    GradientDirection::Corner(Corner::BottomRight) => 135.,
-                    GradientDirection::Corner(Corner::BottomLeft) => 225.,
-                    GradientDirection::Corner(Corner::TopLeft) => 315.,
+                let background = match shape {
+                    GradientShape::Linear(direction) => {
+                        let degrees = match direction {
+                            GradientDirection::Angle(a) => a,
+                            GradientDirection::Corner(Corner::TopRight) => 45.,
+                            GradientDirection::Corner(Corner::BottomRight) => 135.,
+                            GradientDirection::Corner(Corner::BottomLeft) => 225.,
+                            GradientDirection::Corner(Corner::TopLeft) => 315.,
+                        };
+                        linear_gradient_stops(degrees, &gpui_stops)
+                    }
+                    GradientShape::Radial { center } => {
+                        let [rx, ry] = farthest_corner(center);
+                        let [x, y] = center;
+                        radial_gradient(gpui::point(x, y), gpui::size(rx, ry), &gpui_stops)
+                    }
                 };
-                let background = linear_gradient_stops(degrees, &gpui_stops);
                 self.out.refinement.background = Some(background.color_space(color_space).into());
                 self.out.gradient = Some(Gradient {
-                    direction,
+                    shape,
                     stops,
                     color_space,
                 });
@@ -1383,22 +1417,45 @@ fn interpolation(modifier: Option<&str>) -> Result<Option<ColorSpace>, String> {
     }
 }
 
-/// CSS gradient arguments, as in `linear-gradient(…)`: an optional direction, then the stops, if
-/// any (`#f00 40%`, `sky-500`).
-fn gradient_args(args: &str) -> Result<(GradientDirection, Option<Vec<Stop>>), String> {
+/// CSS gradient arguments, as in `linear-gradient(…)`: an optional shape (a linear direction, or
+/// `at <position>` for a radial gradient), then the stops, if any (`#f00 40%`, `sky-500`).
+fn gradient_args(args: &str, radial: bool) -> Result<(GradientShape, Option<Vec<Stop>>), String> {
     let parts: Vec<_> = split_top_level(args, ',').collect();
-    let (direction, stops) = match parts.split_first() {
+    let (shape, stops) = match parts.split_first() {
         Some((first, rest)) if stop(first).is_none() => (Some(*first), rest),
         _ => (None, &parts[..]),
     };
-    let direction = match direction {
-        None => GradientDirection::Angle(180.),
-        Some(s) => linear_direction(s).ok_or_else(|| {
+    let shape = match (shape, radial) {
+        (None, false) => GradientShape::Linear(GradientDirection::Angle(180.)),
+        (None, true) => GradientShape::Radial { center: [0.5; 2] },
+        (Some(s), false) => GradientShape::Linear(linear_direction(s).ok_or_else(|| {
             format!("can't parse '{s}': expected an angle (135deg) or a side (to right)")
-        })?,
+        })?),
+        (Some(s), true) => {
+            let words: Vec<_> = s.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "at").unwrap_or(words.len());
+            let center = match &words[at..] {
+                [] => Some([0.5; 2]),
+                [_, position @ ..] => origin_pair(&position.join(" ")),
+            };
+            match center {
+                Some(center)
+                    if (words[..at].iter())
+                        .all(|w| matches!(*w, "ellipse" | "farthest-corner")) =>
+                {
+                    GradientShape::Radial { center }
+                }
+                _ => {
+                    return Err(format!(
+                        "can't parse '{s}': expected `at <position>` (bg-radial-[at_25%_75%]); \
+                         only the default ellipse is supported"
+                    ));
+                }
+            }
+        }
     };
     if stops.is_empty() {
-        return Ok((direction, None));
+        return Ok((shape, None));
     }
     if !(2..=MAX_GRADIENT_STOPS).contains(&stops.len()) {
         return Err(format!(
@@ -1413,7 +1470,7 @@ fn gradient_args(args: &str) -> Result<(GradientDirection, Option<Vec<Stop>>), S
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok((direction, Some(stops)))
+    Ok((shape, Some(stops)))
 }
 
 /// A CSS color stop: a color and an optional percentage.

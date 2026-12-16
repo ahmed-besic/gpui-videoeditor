@@ -84,7 +84,7 @@ fn gradients_borders_shadows_and_radii() {
 }
 
 #[test]
-fn multi_stop_gradients_and_corner_radii() {
+fn multi_stop_and_radial_gradients_and_corner_radii() {
     check("gradients");
 }
 
@@ -107,6 +107,13 @@ fn gradients_and_corner_radii_paint_like_css() {
             false => [0., 2. - 2. * t, 2. * t - 1.],
         };
         expected.push(((x, 20), rgb));
+    }
+    // White to black around (25%, 25%) of a 200×100 box at (10, 40): the ellipse through the
+    // farthest corner with the closest sides' 2:1 ratio has radii 150√2 and 75√2.
+    for (x, y) in [(60, 65), (120, 65), (60, 110), (150, 120), (200, 138)] {
+        let dx = (x as f32 + 0.5 - 60.) / (150. * 2f32.sqrt());
+        let dy = (y as f32 + 0.5 - 65.) / (75. * 2f32.sqrt());
+        expected.push(((x, y), [(1. - dx.hypot(dy)).max(0.); 3]));
     }
     // Transparent, red, transparent over white: CSS interpolates premultiplied, so it's red at
     // partial alpha (pink), never darkened toward black.

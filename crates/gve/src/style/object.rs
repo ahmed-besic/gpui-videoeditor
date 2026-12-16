@@ -136,11 +136,11 @@ const HINTS: &[(&str, &str)] = &[
     ("translateY", "use y"),
     (
         "background",
-        "use backgroundColor, or bg-linear-* classes for gradients",
+        "use backgroundColor, or bg-linear-*/bg-radial-* classes for gradients",
     ),
     (
         "backgroundImage",
-        "use bg-linear-* classes, or an absolute <img>",
+        "use bg-linear-*/bg-radial-* classes, or an absolute <img>",
     ),
     (
         "transition",
