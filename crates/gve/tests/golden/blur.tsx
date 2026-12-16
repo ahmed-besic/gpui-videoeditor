@@ -1,7 +1,8 @@
 // Blur: a glass card (backdrop-blur-xl) over stripes, a rotated glass card, elements blurred
-// with blur-sm and blur-xl, text shadows over a bright image, and blur inside a translated
-// parent.
-export const meta = { width: 480, height: 270, fps: 30, duration: 1 };
+// with blur-sm and blur-xl, text shadows over a bright image, blur inside a translated
+// parent, a glass card that is blurred too (as in a blur-in entrance), and a blurred box
+// running past the frame's corner, which stays solid at the frame's edges.
+export const meta = { width: 480, height: 340, fps: 30, duration: 1 };
 
 const STRIPES = ["bg-rose-500", "bg-amber-300", "bg-sky-500", "bg-slate-900", "bg-emerald-400", "bg-white"];
 
@@ -35,6 +36,10 @@ export default function Blur() {
           <p class="text-[14px] font-semibold text-slate-900">In a moved parent</p>
         </div>
       </div>
+      <div class="absolute left-4 top-[286px] flex h-12 w-52 items-center rounded-xl bg-white/10 px-4 backdrop-blur-xl blur-[2px]">
+        <p class="text-[16px] font-semibold text-white">Blurred glass</p>
+      </div>
+      <div class="absolute -bottom-10 -right-10 h-24 w-56 bg-sky-500 blur-xl" />
     </div>
   );
 }
