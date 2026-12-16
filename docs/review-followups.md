@@ -47,3 +47,10 @@ Covered by B1 (JS runtime):
 ## Queued: Neon optimization run #2 (after CLI, Studio, blur and perspective are merged)
 - [ ] Whole-system pass: export path incl. blur/perspective (bench scene + all templates), per-frame JS+bridge+style cost, `check`/`sheet`/`frame` latency, Studio playback fps and reload latency.
 - [ ] Rules: byte-identical frames (or measured, explained changes), no complexity without a measured win, Opus review after, then `scripts/bench-check --update`.
+
+## For optimization run #2
+- [ ] Backdrop blur: each glass card ends the render pass (≈1 ms/card on llvmpipe; costly on tile-based Apple GPUs). Batch non-overlapping backdrop blurs of the same draw order into one pass break.
+
+## At the blur-worktree merge (lead)
+- [ ] docs/AGENTS.md ~163: replace "Text shadows are cheap (one more sprite per glyph per shadow)." with "Static text shadows are cheap (one more sprite per glyph per shadow); an animated shadow blur re-blurs its glyphs every few frames (under 1 ms a frame for a 160 px title at 1080p)."
+- [ ] Re-run scripts/bench-check on an idle machine (blur builder saw +7.3% under concurrent builds).
