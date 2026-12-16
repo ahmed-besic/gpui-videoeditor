@@ -8,10 +8,13 @@
 #   scripts/boat-box get <id> <remote> <local>   copy a file back (e.g. a rendered frame)
 #   scripts/boat-box rm <id>... | --agent <agent>   delete boxes
 #   scripts/boat-box list                   all GVE boxes
+#   scripts/boat-box usage                  starts today, plan hours left, boxes running, cost of deleted boxes
 set -euo pipefail
 boat() { /home/ahmed/.ascii/bin/boat --no-update "$@"; }
 idle=1800
 keepalive() { boat extend "$1" --ttl "$idle" --json >/dev/null; }
+ledger=$(dirname "$0")/../out/boat-usage.csv   # one line per deleted box (out/ is git-ignored)
+mkdir -p "$(dirname "$ledger")"
 
 case "${1:-}" in
   new)
@@ -28,9 +31,37 @@ case "${1:-}" in
   get)
     keepalive "$2"; boat scp "$2:$3" "$4" ;;
   rm)
-    if [[ "${2:-}" == --agent ]]; then boat delete --label "agent=${3:?agent name}" --yes
-    else shift; for id in "$@"; do boat delete "$id" --yes; done; fi ;;
+    if [[ "${2:-}" == --agent ]]; then
+      set -- x $(boat list --label "agent=${3:?agent name}" --json | python3 -c 'import json,sys; print(*[s["id"] for s in json.load(sys.stdin)["sandboxes"]])')
+    fi
+    shift
+    for id in "$@"; do
+      # Log what the box cost before it's gone: date, id, name, minutes, dollars.
+      boat usage "$id" --json 2>/dev/null | python3 -c '
+import json, sys, datetime
+u = json.load(sys.stdin)
+print(datetime.date.today(), u["sandboxId"], sys.argv[1], round(u["seconds"] / 60, 1), u["dollars"], sep=",")' \
+        "$(boat info "$id" --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["sandbox"]["name"])' 2>/dev/null)" \
+        >> "$ledger" || true
+      boat delete "$id" --yes >/dev/null
+    done ;;
   list)
     boat list --label project=gve ;;
-  *) sed -n 2,11p "$0"; exit 1 ;;
+  usage)
+    boat billing status --json | python3 -c '
+import json, sys
+l = json.load(sys.stdin)["limits"]
+day, plan, keep = l["starts"]["day"], l["planIncluded"], l["keepGoing"]
+print("starts today: %d of %d" % (day["used"], day["limit"]))
+print("plan hours left: %.0f of %.0f (until %s)" % (plan["vmHoursRemaining"], plan["vmHours"], plan["periodEnd"][:10]))
+print("wallet: $%.2f; starts past the limit: %s" % (l["wallet"]["balanceDollars"], keep["mode"] if keep["enabled"] else "fail"))'
+    boat list --json | python3 -c '
+import json, sys
+boxes = json.load(sys.stdin)["sandboxes"]
+print("boxes now: %d" % len(boxes))
+for s in boxes: print("  %s  %s  %s  %s" % (s["id"], s.get("name"), s.get("state"), s.get("type")))'
+    if [[ -s "$ledger" ]]; then
+      awk -F, -v d="$(date +%F)" '$1 == d { n++; m += $4; c += $5 } END { printf "deleted today: %d boxes, %.0f min, $%.2f\n", n, m, c }' "$ledger"
+    fi ;;
+  *) sed -n 2,12p "$0"; exit 1 ;;
 esac
