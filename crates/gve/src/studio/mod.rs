@@ -45,7 +45,7 @@ actions!(
 );
 
 /// How often the window picks up rendered frames and advances the playhead.
-const TICK: Duration = Duration::from_millis(16);
+const TICK: Duration = Duration::from_millis(8);
 const TRACK_ROW: f32 = 18.;
 const RULER: f32 = 10.;
 const QUIT: &str = if cfg!(target_os = "macos") {
@@ -222,14 +222,21 @@ impl Studio {
         if let (Transport::Playing { since, from }, Some(meta)) = (self.transport, self.meta) {
             let frame = from + (since.elapsed().as_secs_f64() * meta.fps) as u32;
             match frame > last_frame(meta) {
-                true if self.looping => self.play_from(0),
+                true if self.looping => {
+                    self.play_from(0);
+                    changed = true;
+                }
                 true => {
                     self.frame = last_frame(meta);
                     self.pause();
+                    changed = true;
                 }
-                false => self.frame = frame,
+                false if frame != self.frame => {
+                    self.frame = frame;
+                    changed = true;
+                }
+                false => {}
             }
-            changed = true;
         }
         while self
             .arrivals

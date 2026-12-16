@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// How often the project folder is checked for saved files.
-const POLL: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_millis(25);
 
 /// A frame to render, rasterized at `scale` times the video size (1.0 is the export frame).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,7 +127,8 @@ impl Worker {
             worker.render();
         });
         loop {
-            let wanted = match inbox.recv_timeout(POLL) {
+            let wait = POLL.saturating_sub(checked.elapsed());
+            let wanted = match inbox.recv_timeout(wait) {
                 // Only the latest frame matters: while playing, frames that are already late are
                 // skipped instead of queueing up.
                 Ok(want) => Some(inbox.try_iter().last().unwrap_or(want)),
@@ -179,9 +180,17 @@ impl Worker {
         self.scene = None;
         let loaded = Scene::load(&self.path).and_then(|scene| {
             let size = [scene.meta.width, scene.meta.height];
-            if assets || !matches!(&self.renderer, Some((_, s)) if *s == size) {
-                self.renderer = None;
-                self.renderer = Some((Renderer::new(scene.meta, &self.project, false)?, size));
+            match &mut self.renderer {
+                Some((renderer, old_size)) if !assets => {
+                    if *old_size != size {
+                        renderer.resize(size[0], size[1], self.want.scale)?;
+                        *old_size = size;
+                    }
+                }
+                _ => {
+                    self.renderer = None;
+                    self.renderer = Some((Renderer::new(scene.meta, &self.project, false)?, size));
+                }
             }
             Ok(scene)
         });
