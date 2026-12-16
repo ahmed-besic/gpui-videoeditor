@@ -38,7 +38,7 @@ const USAGE: &str = "usage:
   gve studio <scene.tsx>
   gve --version
 
-  Every command takes --json for machine-readable output on stdout.
+  Every command takes --json for machine-readable output on stdout, and --help.
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
   mp4's --quality sets its x264 settings. mov-prores4444, webm-vp9-alpha, png-seq and gif have
   alpha: what the scene doesn't paint is transparent. Each writes its own extension (.mov, .webm,
@@ -68,6 +68,18 @@ fn main() -> Result<()> {
     let Some((command, rest)) = args.split_first() else {
         bail!("{USAGE}");
     };
+    // `help [command]`, or `--help`/`-h` anywhere: the usage on stdout, exit 0.
+    let help = matches!(command.as_str(), "help" | "--help" | "-h");
+    if help || rest.iter().any(|a| a == "--help" || a == "-h") {
+        match if help { rest.first() } else { Some(command) } {
+            None => println!("{USAGE}"),
+            Some(topic) => println!(
+                "{}",
+                usage(topic).with_context(|| format!("unknown command '{topic}'\n\n{USAGE}"))?
+            ),
+        }
+        return Ok(());
+    }
     let parse = |options, switches| Args::parse(rest, options, switches);
     match command.as_str() {
         "--version" | "-V" => println!("gve {}", env!("CARGO_PKG_VERSION")),
@@ -284,9 +296,21 @@ fn main() -> Result<()> {
             let args = parse(&[], &[])?;
             studio::run(Path::new(args.positional("a scene")?))?;
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("unknown command '{command}'\n\n{USAGE}"),
     }
     Ok(())
+}
+
+/// One command's lines of the usage, then the notes; `None` for an unknown command.
+fn usage(command: &str) -> Option<String> {
+    let (commands, notes) = USAGE.split_once("\n\n")?;
+    let mut lines = commands.lines().skip_while(|l| {
+        l.strip_prefix("  gve ").and_then(|l| l.split(' ').next()) != Some(command)
+    });
+    let mut block = vec![lines.next()?];
+    // Continuation lines are indented past `  gve`.
+    block.extend(lines.take_while(|l| l.starts_with("   ")));
+    Some(format!("usage:\n{}\n\n{notes}", block.join("\n")))
 }
 
 /// A command's arguments: positionals, `--name value` options, switches and `--json`.

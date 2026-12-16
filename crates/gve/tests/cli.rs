@@ -461,3 +461,27 @@ fn new_projects_check_clean() {
             .success()
     );
 }
+
+#[test]
+fn help_prints_usage_and_exits_zero_but_unknown_commands_fail() {
+    for (args, shows) in [
+        (&["--help"][..], "gve studio"),
+        (&["-h"], "gve studio"),
+        (&["help"], "gve studio"),
+        (&["render", "--help"], "--quality"),
+        (&["help", "sheet"], "--cols"),
+    ] {
+        let output = gve(args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{args:?}");
+        assert!(
+            stdout.starts_with("usage:") && stdout.contains(shows),
+            "{args:?}: {stdout}"
+        );
+    }
+    for args in [&["nosuch"][..], &["nosuch", "--help"], &["help", "nosuch"]] {
+        let output = gve(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unknown command 'nosuch'"));
+    }
+}

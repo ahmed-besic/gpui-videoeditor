@@ -87,7 +87,7 @@ export default function Video() {
 
 ### Commands
 
-Every command takes `--json` for machine-readable output on stdout. Times are seconds (`2.5` or `2.5s`).
+Every command takes `--json` for machine-readable output on stdout, and `--help` (`gve help [command]`) for its usage. Times are seconds (`2.5` or `2.5s`).
 
 | Command | What it does |
 |---|---|
