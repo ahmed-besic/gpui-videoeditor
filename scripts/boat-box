@@ -48,13 +48,23 @@ print(datetime.date.today(), u["sandboxId"], sys.argv[1], round(u["seconds"] / 6
   list)
     boat list --label project=gve ;;
   usage)
-    boat billing status --json | python3 -c '
+    saved=$(boat snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("named", [])))')
+    boat billing --json | python3 -c '
 import json, sys
-l = json.load(sys.stdin)["limits"]
-day, plan, keep = l["starts"]["day"], l["planIncluded"], l["keepGoing"]
-print("starts today: %d of %d" % (day["used"], day["limit"]))
-print("plan hours left: %.0f of %.0f (until %s)" % (plan["vmHoursRemaining"], plan["vmHours"], plan["periodEnd"][:10]))
-print("wallet: $%.2f; starts past the limit: %s" % (l["wallet"]["balanceDollars"], keep["mode"] if keep["enabled"] else "fail"))'
+d = json.load(sys.stdin); l, w = d["limits"], d["walletStatus"]
+st, plan, keep = l["starts"], l["planIncluded"], l["keepGoing"]
+per_dollar = l["creditSecondsPerDollar"]
+used = (l["subscriptionQuotaSeconds"] - l["subscriptionRemainingSeconds"]) / per_dollar
+print("plan $%d/mo, renews %s" % (l["sandboxPlanDollars"], plan["periodEnd"][:10]))
+print("  VM time included: $%.2f of $%.2f used" % (used, l["subscriptionQuotaSeconds"] / per_dollar))
+print("  starts: %d/%d today, %d/%d this hour, %d/%d this minute" % tuple(
+    v for k in ("day", "hour", "minute") for v in (st[k]["used"], st[k]["limit"])))
+print("  boxes running: %d of %d; saved snapshots: %s of 10" % (l["activeSandboxes"], l["maxActiveSandboxes"], sys.argv[1]))
+days = w["spending"]["days"]
+m, s_, o, n = (sum(x[k] for x in days) for k in ("machineDollars", "startDollars", "otherDollars", "starts"))
+print("spending, 30 days: $%.2f (machine time $%.2f, extra starts $%.2f for %d, snapshots/AI $%.2f)" % (m + s_ + o, m, s_, n, o))
+print("wallet: $%.2f; starts past the limit: %s" % (w["balanceDollars"],
+    ("%s, up to $%d/month" % (keep["mode"], keep["capDollars"])) if keep["enabled"] else "fail"))' "$saved"
     boat list --json | python3 -c '
 import json, sys
 boxes = json.load(sys.stdin)["sandboxes"]
