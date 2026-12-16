@@ -109,14 +109,14 @@ Get a binary from the [latest release](https://github.com/ahmed-besic/gpui-video
 
 | Platform | File | ffmpeg |
 |---|---|---|
-| macOS 11+ on Apple Silicon | `gve-v0.1.0-aarch64-macos.tar.gz` | `brew install ffmpeg` |
-| Linux x86_64, glibc 2.35+ (Ubuntu 22.04+), with a Vulkan driver (software lavapipe works) | `gve-v0.1.0-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
-| Windows 10/11 x86_64 (DirectX 12; works without a GPU too) | `gve-v0.1.0-x86_64-windows.zip` | `winget install Gyan.FFmpeg` |
+| macOS 11+ on Apple Silicon | `gve-v0.1.1-aarch64-macos.tar.gz` | `brew install ffmpeg` |
+| Linux x86_64, glibc 2.35+ (Ubuntu 22.04+), with a Vulkan driver (software lavapipe works) | `gve-v0.1.1-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
+| Windows 10/11 x86_64 (DirectX 12; works without a GPU too) | `gve-v0.1.1-x86_64-windows.zip` | `winget install Gyan.FFmpeg` |
 
 ```sh
 # macOS example
-curl -L https://github.com/ahmed-besic/gpui-videoeditor/releases/download/v0.1.0/gve-v0.1.0-aarch64-macos.tar.gz | tar xz
-cd gve-v0.1.0-aarch64-macos
+curl -L https://github.com/ahmed-besic/gpui-videoeditor/releases/download/v0.1.1/gve-v0.1.1-aarch64-macos.tar.gz | tar xz
+cd gve-v0.1.1-aarch64-macos
 ./gve new my-video --template explainer
 ./gve render my-video/scene.tsx -o my-video.mp4
 ```
