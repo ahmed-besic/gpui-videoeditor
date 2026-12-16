@@ -1,5 +1,5 @@
 //! Headless GPUI rendering: single-worker loop with reusable GPU readback buffer,
-//! zero-copy AVX2 BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
+//! zero-copy AVX2/NEON BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
 //! Audio nodes are collected per frame; if any were audible, the mix is muxed in at the end.
 
 use std::{
@@ -1325,7 +1325,109 @@ pub fn bgra_to_yuv420p(
         return;
     }
 
+    // Odd sizes can't be encoded as yuv420p anyway, so they keep the scalar path.
+    #[cfg(target_arch = "aarch64")]
+    if w >= 16 && w.is_multiple_of(2) && h.is_multiple_of(2) {
+        // SAFETY: NEON is part of every aarch64 target.
+        unsafe { bgra_to_yuv420p_neon(src, w, h, stride, is_rgba, y_plane, u_plane, v_plane) };
+        return;
+    }
+
     bgra_to_yuv420p_scalar(src, w, h, stride, is_rgba, y_plane, u_plane, v_plane);
+}
+
+/// The scalar path's integer math, 16 pixels of two rows at a time. Needs an even `w >= 16` and
+/// an even `h`. A width that isn't a multiple of 16 ends with a block overlapping the one before:
+/// it writes the same values again, so no scalar tail is needed.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+fn bgra_to_yuv420p_neon(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    is_rgba: bool,
+    y_plane: &mut [u8],
+    u_plane: &mut [u8],
+    v_plane: &mut [u8],
+) {
+    use std::arch::aarch64::*;
+
+    let (ri, bi) = if is_rgba { (0, 2) } else { (2, 0) };
+    let cw = w / 2;
+
+    // 16 pixels' R, G, B, deinterleaved. Slicing bounds-checks the 64 bytes `vld4q_u8` reads.
+    let load = |row: &[u8]| {
+        // SAFETY: `row` is 64 bytes.
+        let px = unsafe { vld4q_u8(row[..64].as_ptr()) };
+        let c = [px.0, px.1, px.2];
+        (c[ri], c[1], c[bi])
+    };
+    // Y = ((47R + 157G + 16B + 128) >> 8) + 16, exact in u16 (max 56228).
+    let luma = |r: uint8x8_t, g: uint8x8_t, b: uint8x8_t| {
+        let acc = vmlal_u8(
+            vmlal_u8(vmull_u8(r, vdup_n_u8(47)), g, vdup_n_u8(157)),
+            b,
+            vdup_n_u8(16),
+        );
+        vadd_u8(
+            vshrn_n_u16::<8>(vaddq_u16(acc, vdupq_n_u16(128))),
+            vdup_n_u8(16),
+        )
+    };
+    let luma16 = |(r, g, b): (uint8x16_t, uint8x16_t, uint8x16_t)| {
+        vcombine_u8(
+            luma(vget_low_u8(r), vget_low_u8(g), vget_low_u8(b)),
+            luma(vget_high_u8(r), vget_high_u8(g), vget_high_u8(b)),
+        )
+    };
+    // Rounded 2x2 mean, (sum + 2) >> 2, as i16.
+    let mean = |a: uint8x16_t, b: uint8x16_t| {
+        vreinterpretq_s16_u16(vrshrq_n_u16::<2>(vpadalq_u8(vpaddlq_u8(a), b)))
+    };
+    // ((kr*R + kg*G + kb*B + 128) >> 8) + 128; the sum fits i16, and `>>` is arithmetic as in
+    // the scalar i32 math.
+    let chroma = |r: int16x8_t, g: int16x8_t, b: int16x8_t, [kr, kg, kb]: [i16; 3]| {
+        let acc = vmlaq_n_s16(
+            vmlaq_n_s16(vmlaq_n_s16(vdupq_n_s16(128), r, kr), g, kg),
+            b,
+            kb,
+        );
+        vmovn_u16(vreinterpretq_u16_s16(vaddq_s16(
+            vshrq_n_s16::<8>(acc),
+            vdupq_n_s16(128),
+        )))
+    };
+
+    for row in (0..h).step_by(2) {
+        let s0 = &src[row * stride..row * stride + w * 4];
+        let s1 = &src[(row + 1) * stride..(row + 1) * stride + w * 4];
+        let (y0, y1) = y_plane[row * w..(row + 2) * w].split_at_mut(w);
+        let u_row = &mut u_plane[(row / 2) * cw..(row / 2 + 1) * cw];
+        let v_row = &mut v_plane[(row / 2) * cw..(row / 2 + 1) * cw];
+        for col in (0..w).step_by(16).map(|col| col.min(w - 16)) {
+            let p0 = load(&s0[col * 4..]);
+            let p1 = load(&s1[col * 4..]);
+            // SAFETY: each store's slice is exactly as long as what it writes.
+            unsafe {
+                vst1q_u8(y0[col..col + 16].as_mut_ptr(), luma16(p0));
+                vst1q_u8(y1[col..col + 16].as_mut_ptr(), luma16(p1));
+            }
+            let (r, g, b) = (mean(p0.0, p1.0), mean(p0.1, p1.1), mean(p0.2, p1.2));
+            let c = col / 2;
+            unsafe {
+                vst1_u8(
+                    u_row[c..c + 8].as_mut_ptr(),
+                    chroma(r, g, b, [-26, -86, 112]),
+                );
+                vst1_u8(
+                    v_row[c..c + 8].as_mut_ptr(),
+                    chroma(r, g, b, [112, -102, -10]),
+                );
+            }
+        }
+    }
 }
 
 // ITU-R BT.709 limited-range (Kr=0.2126, Kg=0.7152, Kb=0.0722) /256 integer matrix:
@@ -1721,6 +1823,11 @@ mod tests {
             (32, 8, 64, true),
             (37, 9, 256, false),
             (19, 5, 16, true),
+            // Even sizes take the NEON path on aarch64, here with a last block overlapping the
+            // one before it (widths not a multiple of 16).
+            (16, 2, 0, false),
+            (40, 6, 12, false),
+            (18, 4, 8, true),
         ] {
             let stride = (w * 4) + pad;
             let mut src = vec![0u8; (stride * h) as usize];
