@@ -307,10 +307,28 @@ fn a_woff2_font_in_fonts_draws_its_family() {
     let dir = font_project("woff2");
 
     // when text is drawn in Inter and in the bundled sans,
-    let (inter, stderr) = text_frame(&dir, r#"<p class="font-[Inter]">Hab 12</p>"#);
-    let (sans, _) = text_frame(&dir, r#"<p class="font-sans">Hab 12</p>"#);
+    let (inter, stderr) = text_frame(&dir, r#"<p class="font-[Inter]">Habm 12</p>"#);
+    let (sans, _) = text_frame(&dir, r#"<p class="font-sans">Habm 12</p>"#);
 
     // then Inter is found (no warning) and draws its own glyphs.
     assert!(!stderr.contains("warning:"), "{stderr}");
     assert_ne!(inter, sans);
+}
+
+#[test]
+fn a_variable_font_draws_each_weight_on_its_axis() {
+    // Given Inter's variable font (one file, weights 100 to 900),
+    let dir = font_project("variable");
+
+    // when the same text is drawn at increasing weights,
+    let ink = |weight: &str| {
+        let body = format!(r#"<p class="font-[Inter] {weight}">Habm 12</p>"#);
+        let (frame, stderr) = text_frame(&dir, &body);
+        assert!(!stderr.contains("warning:"), "{weight}: {stderr}");
+        frame.pixels().map(|p| u64::from(255 - p.0[0])).sum::<u64>()
+    };
+    let inks = ["font-normal", "font-medium", "font-semibold", "font-[650]", "font-bold"].map(ink);
+
+    // then each is drawn heavier than the one before, without a missing-face warning.
+    assert!(inks.is_sorted_by(|a, b| a < b), "{inks:?}");
 }

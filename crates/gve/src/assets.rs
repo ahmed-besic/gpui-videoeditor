@@ -7,6 +7,7 @@ use std::{
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    ops::RangeInclusive,
     path::{Component, Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -128,7 +129,8 @@ pub struct Clip {
 /// A font face, for telling when text asks for a weight or style a family lacks.
 pub struct Face {
     family: String,
-    weight: u16,
+    /// The weights it draws: its own, or the range of a variable font's weight axis.
+    weights: RangeInclusive<u16>,
     italic: bool,
 }
 
@@ -153,9 +155,15 @@ pub fn faces(fonts: &[Cow<'static, [u8]>]) -> Vec<Face> {
             };
             let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
                 .or_else(|| name(ttf_parser::name_id::FAMILY))?;
+            let weight = face.weight().to_number();
+            let weights = (face.variation_axes().into_iter())
+                .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+                .map_or(weight..=weight, |axis| {
+                    axis.min_value.round() as u16..=axis.max_value.round() as u16
+                });
             Some(Face {
                 family,
-                weight: face.weight().to_number(),
+                weights,
                 italic: face.is_italic(),
             })
         })
@@ -378,7 +386,7 @@ impl Assets {
         if faces.is_empty()
             || faces
                 .iter()
-                .any(|f| f.weight == weight && f.italic == italic)
+                .any(|f| f.weights.contains(&weight) && f.italic == italic)
         {
             return None;
         }
@@ -387,7 +395,8 @@ impl Assets {
             true => faces.into_iter().filter(|f| f.italic == italic).collect(),
             false => faces,
         };
-        let weights = || styled.iter().map(|f| f.weight);
+        // Each face's weight nearest the one asked for.
+        let weights = || styled.iter().map(|f| weight.clamp(*f.weights.start(), *f.weights.end()));
         let lighter = weights().filter(|&w| w < weight).max();
         let heavier = weights().filter(|&w| w > weight).min();
         let up_to_500 = weights().filter(|&w| w > weight && w <= 500).min();

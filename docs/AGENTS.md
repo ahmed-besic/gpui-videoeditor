@@ -8,7 +8,7 @@ Read this before writing a GVE video. A video is one TSX file: a component that 
 - **Seconds everywhere**: `meta.duration`, `useTime()`, `<Sequence from duration>`, `delay`, `trimStart`. Frames only exist for `useFrame()` and `meta.fps`. The one exception: `gve render --range A..B` takes frame numbers (or seconds with a unit: `--range 2s..4s`).
 - **No state.** Derive everything from time. `useState`, `useEffect` and `useRef` throw. Don't mutate module-level variables while rendering (module-level constants are fine).
 - **Deterministic.** `Math.random()` is seeded per frame (use `random(seed)` for values that must stay put across frames). `Date.now()` is 0. There's no network or filesystem access from scripts.
-- Fonts come only from the binary or from the project's `fonts/` folder (`font-[Inter]`). Bundled: IBM Plex Sans (`font-sans`, the default) in weights 300/400/500/600/700, IBM Plex Serif (`font-serif`) and Lilex (`font-mono`) in 400/700, with italics where they exist. A weight that isn't there falls back to the nearest one, with a warning.
+- Fonts come only from the binary or from the project's `fonts/` folder (`font-[Inter]`). Bundled: IBM Plex Sans (`font-sans`, the default) in weights 300/400/500/600/700, IBM Plex Serif (`font-serif`) and Lilex (`font-mono`) in 400/700, with italics where they exist. A weight that isn't there falls back to the nearest one, with a warning. A variable font file draws every weight on its axis (`font-medium`, `font-[650]`).
 
 ```tsx
 import { interpolate, useTime } from "gve"
