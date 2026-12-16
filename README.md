@@ -88,7 +88,7 @@ Quality is a tie: at the same x264 settings, measured against each tool's own lo
 
 ### Real-world port on a Windows laptop
 
-A coding agent ported an existing 95-second marketing explainer, built as HTML and rendered with headless Chrome, to GVE in about 16 minutes. It matched the original's text, numbers, colours, layout and animation timing; side-by-side frames can't be told apart by eye. Both versions then rendered the full video on the same machine: an HP OMEN 15 laptop (Intel Core i7-8750H, 6 cores; NVIDIA GeForce RTX 2060; 32 GB RAM; Windows 11), both at x264 CRF 18.
+Not a best case but a typical one: a real video, an everyday laptop with other work running, and an agent doing the port. A coding agent ported an existing 95-second marketing explainer, built as HTML and rendered with headless Chrome, to GVE in about 16 minutes. It matched the original's text, numbers, colours, layout and animation timing; side-by-side frames can't be told apart by eye. Both versions then rendered the full video on the same machine: an HP OMEN 15 laptop (Intel Core i7-8750H, 6 cores; NVIDIA GeForce RTX 2060; 32 GB RAM; Windows 11), both at x264 CRF 18.
 
 | | Original (HTML + Chrome) | GVE | Difference |
 |---|---|---|---|
