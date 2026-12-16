@@ -529,3 +529,23 @@ fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
         );
     }
 }
+
+#[test]
+fn render_summary_names_the_gpu_and_its_backend() {
+    let dir = TempDir::new("gpu");
+    let scene = dir.scene(
+        r#"export const meta = { width: 64, height: 64, fps: 30, duration: 0.1 }
+           export default () => <div class="size-full bg-sky-500" />"#,
+    );
+    let out = dir.0.join("out.mp4");
+    let out = out.to_str().unwrap();
+    let output = gve(&["render", &scene, "-o", out, "--json"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let gpu = json["gpu"].as_str().unwrap();
+    // "<adapter> (<backend>)", e.g. "llvmpipe (LLVM 15.0.7, 256 bits) (Vulkan)".
+    assert!(gpu.len() > 3 && gpu.ends_with(')'), "{gpu}");
+
+    let output = gve(&["render", &scene, "-o", out]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&format!("gpu={gpu} |")), "{stderr}");
+}

@@ -163,6 +163,7 @@ fn main() -> Result<()> {
                     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3 / n;
                     print_json(&json!({
                         "out": out,
+                        "gpu": timings.gpu,
                         "frames": timings.frames,
                         "seconds": total.as_secs_f64(),
                         "ms_per_frame": {

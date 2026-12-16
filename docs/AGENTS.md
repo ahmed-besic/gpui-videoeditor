@@ -128,7 +128,7 @@ div[0] 0,0 640×360
     text[0] 216,156 208×128 [overflow] "Revenue grew forty percent across every region t…"
 ```
 
-`gve render` ends with one line of timings, averaged per frame: `frames=… total=…s (… fps) | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms for the two together at 1080p.
+`gve render` ends with one line of timings, averaged per frame: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend that drew the frames (`--json`: `gpu`); `llvmpipe` means software rendering. `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms for the two together at 1080p.
 
 ## Elements
 

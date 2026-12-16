@@ -3,11 +3,13 @@
 //! Audio nodes are collected per frame; if any were audible, the mix is muxed in at the end.
 
 use std::{
+    cell::OnceCell,
     fs::{self, File},
     io::{self, BufWriter, Write},
     ops::Range,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
+    rc::Rc,
     sync::{Arc, LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
@@ -360,8 +362,10 @@ pub struct Renderer {
     pub timings: Timings,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct Timings {
+    /// The GPU adapter and backend frames were drawn with, e.g. `NVIDIA GeForce RTX 2060 (Dx12)`.
+    pub gpu: String,
     pub frames: u32,
     pub js: Duration,
     pub layout_paint: Duration,
@@ -375,10 +379,11 @@ impl Timings {
         let n = self.frames.max(1);
         let per = |d: Duration| d.as_secs_f64() * 1000. / f64::from(n);
         eprintln!(
-            "frames={} total={:.2}s ({:.1} fps) | per frame ms: js={:.2} layout+paint={:.2} gpu+readback={:.2} convert={:.2} pipe_write={:.2}",
+            "frames={} total={:.2}s ({:.1} fps) gpu={} | per frame ms: js={:.2} layout+paint={:.2} gpu+readback={:.2} convert={:.2} pipe_write={:.2}",
             self.frames,
             total.as_secs_f64(),
             f64::from(self.frames) / total.as_secs_f64(),
+            self.gpu,
             per(self.js),
             per(self.layout_paint),
             per(self.gpu_readback),
@@ -404,9 +409,14 @@ impl Renderer {
     fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
+        // Set when the window opens and its renderer is made.
+        let adapter = Rc::new(OnceCell::new());
         let mut cx = if gpu {
+            let adapter = adapter.clone();
             HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
                 let renderer = WgpuHeadlessRenderer::new()?;
+                let info = renderer.adapter_info();
+                let _ = adapter.set(format!("{} ({:?})", info.name, info.backend));
                 Ok(Some(Box::new(if transparent {
                     renderer.with_transparent_background()
                 } else {
@@ -451,7 +461,10 @@ impl Renderer {
             transparent,
             scale: 1.0,
             sums: Accumulator::default(),
-            timings: Timings::default(),
+            timings: Timings {
+                gpu: adapter.get().cloned().unwrap_or_default(),
+                ..Timings::default()
+            },
         })
     }
 
