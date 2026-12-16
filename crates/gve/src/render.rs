@@ -1,4 +1,4 @@
-//! Headless GPUI rendering: single-worker loop with reusable GPU readback buffer,
+//! Headless GPUI rendering: single-worker loop that reads frame N back while the GPU draws N+1,
 //! zero-copy AVX2/NEON BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
 //! Audio nodes are collected per frame; if any were audible, the mix is muxed in at the end.
 
@@ -591,6 +591,35 @@ impl Renderer {
         Ok(size)
     }
 
+    /// Draws `tree` and starts reading it back without waiting for the GPU. Up to two frames can
+    /// be in flight; `read_submitted` collects them in order.
+    fn submit_frame(&mut self, tree: Node) -> Result<()> {
+        self.timings.frames += 1;
+        let start = Instant::now();
+        self.draw_tree(tree)?;
+        let after_draw = Instant::now();
+        self.cx.submit_screenshot(self.window)?;
+        self.timings.layout_paint += after_draw - start;
+        self.timings.gpu_readback += after_draw.elapsed();
+        Ok(())
+    }
+
+    /// Waits for the oldest frame passed to `submit_frame` and converts it into `dst` as `pipe`.
+    fn read_submitted(&mut self, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
+        let start = Instant::now();
+        let mut convert_dur = Duration::ZERO;
+        self.cx
+            .read_submitted_screenshot(self.window, |mapped, width, height, stride, is_rgba| {
+                let c_start = Instant::now();
+                convert(pipe, mapped, width, height, stride, is_rgba, dst);
+                convert_dur = c_start.elapsed();
+                Ok(())
+            })?;
+        self.timings.color_convert += convert_dur;
+        self.timings.gpu_readback += start.elapsed().saturating_sub(convert_dur);
+        Ok(())
+    }
+
     /// Draws `tree` and hands the mapped frame to `read`, timing both.
     fn draw_and_read(
         &mut self,
@@ -1014,6 +1043,14 @@ pub fn render_video(
     let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
     let render_result: Result<()> = (|| {
         let mut events = Vec::new();
+        // The buffer of the frame the GPU is drawing while this thread prepares the next one,
+        // read back once the next frame is submitted (or before a motion-blurred one is drawn).
+        let mut in_flight: Option<Vec<u8>> = None;
+        // Reads the submitted frame back into `buf` and sends it; false once the writer exited.
+        let send_submitted = |renderer: &mut Renderer, mut buf: Vec<u8>| -> Result<bool> {
+            renderer.read_submitted(pipe, &mut buf)?;
+            Ok(done_tx.send(WriterMsg::Frame(buf)).is_ok())
+        };
         for index in frames.clone() {
             let Ok(mut buf) = free_rx.recv() else {
                 // Writer exited early (likely a pipe error); break so we surface its error.
@@ -1024,7 +1061,23 @@ pub fn render_video(
             // The first subframe is at the frame's time.
             media::collect_audio(&exposure[0].0, index - frames.start, project, &mut events)?;
             renderer.timings.js += start.elapsed();
-            renderer.render_frame_into(exposure, pipe, &mut buf)?;
+            let mut sent = true;
+            match <[_; 1]>::try_from(exposure) {
+                Ok([(tree, _)]) => {
+                    renderer.submit_frame(tree)?;
+                    if let Some(previous) = in_flight.replace(buf) {
+                        sent = send_submitted(&mut renderer, previous)?;
+                    }
+                }
+                // Motion blur's subframes are drawn and summed serially.
+                Err(runs) => {
+                    if let Some(previous) = in_flight.take() {
+                        sent = send_submitted(&mut renderer, previous)?;
+                    }
+                    renderer.render_frame_into(runs, pipe, &mut buf)?;
+                    sent = sent && done_tx.send(WriterMsg::Frame(buf)).is_ok();
+                }
+            }
             // Fail as soon as the scene turns out to have audio the output can't hold.
             if let (Some(problem), Some(first)) = (&audio_problem, events.first()) {
                 bail!(
@@ -1033,9 +1086,12 @@ pub fn render_video(
                     first.src.display()
                 );
             }
-            if done_tx.send(WriterMsg::Frame(buf)).is_err() {
+            if !sent {
                 break;
             }
+        }
+        if let Some(last) = in_flight.take() {
+            send_submitted(&mut renderer, last)?;
         }
         let soundtrack = if events.is_empty() {
             None
@@ -2051,6 +2107,65 @@ mod tests {
             actual, expected,
             "not the sRGB-space mean [204, 153, 102, 51, 0]"
         );
+    }
+
+    #[test]
+    fn should_stream_frames_in_order_with_the_pixels_of_single_frame_renders() {
+        // The box moves for three frames, then stays put: with motion blur, frames switch
+        // between several subframes (drawn serially) and one (submitted ahead).
+        let scene = scene(
+            "stream",
+            &format!(
+                r#"{META}
+                export default function Video({{ t }}) {{
+                  return <div class="size-full bg-black">
+                    <div class="absolute bg-white" style={{{{ left: 100 + 300 * Math.min(t, 0.1), top: 100, width: 100, height: 100 }}}} />
+                  </div>
+                }}"#
+            ),
+        );
+        let path = std::env::temp_dir().join(format!("gve-render-stream-{}", std::process::id()));
+        let frames = 0..6;
+        for flags in [
+            None,
+            Some(BlurFlags {
+                samples: Some(4),
+                shutter: None,
+            }),
+        ] {
+            let out = path.join("out.bgra");
+            let config = RenderConfig {
+                quality: Quality::Standard,
+                format: OutputFormat::Raw,
+                blur: flags,
+            };
+            render_video(
+                path.join("scene.tsx").to_str().unwrap(),
+                Some((frames.start, frames.end)),
+                out.to_str().unwrap(),
+                config,
+            )
+            .unwrap();
+            let streamed = fs::read(&out).unwrap();
+
+            let blur = MotionBlur::choose(None, flags).unwrap();
+            let mut renderer = renderer(&scene);
+            let frame_len = frame_byte_len(scene.meta, PixelPipe::Bgra);
+            let singles: Vec<Vec<u8>> = frames
+                .clone()
+                .map(|i| {
+                    let exposure = exposure(&scene, f64::from(i) / scene.meta.fps, blur).unwrap();
+                    renderer.render_exposure(exposure).unwrap().into_bytes()
+                })
+                .collect();
+
+            assert_eq!(streamed.len(), singles.len() * frame_len, "blur {flags:?}");
+            let first_mismatch = streamed
+                .chunks_exact(frame_len)
+                .zip(&singles)
+                .position(|(a, b)| a != b.as_slice());
+            assert_eq!(first_mismatch, None, "blur {flags:?}");
+        }
     }
 
     #[test]
