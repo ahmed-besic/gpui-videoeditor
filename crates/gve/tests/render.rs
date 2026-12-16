@@ -352,3 +352,26 @@ fn font_feature_classes_turn_on_opentype_features() {
     assert_ne!(plain, utility);
     assert_eq!(utility, property);
 }
+
+/// The leftmost and rightmost columns with dark pixels in `rows`, if any.
+fn ink_columns(frame: &image::RgbaImage, rows: std::ops::Range<u32>) -> Option<(u32, u32)> {
+    let mut dark =
+        (0..frame.width()).filter(|&x| rows.clone().any(|y| frame.get_pixel(x, y).0[0] < 128));
+    let first = dark.next()?;
+    Some((first, dark.last().unwrap_or(first)))
+}
+
+#[test]
+fn a_centred_wrapped_row_sits_where_its_words_would_alone() {
+    // Given a centred line that wraps after "Revenue grew" (rows are 48px),
+    let dir = TempDir::new("centred");
+    let p = |text: &str| format!(r#"<p class="w-[240px] text-center">{text}</p>"#);
+    let (wrapped, _) = text_frame(&dir, &p("Revenue grew fast"));
+
+    // when its first row is compared with those words on their own,
+    let (alone, _) = text_frame(&dir, &p("Revenue grew"));
+
+    // then the row is centred the same: the space it wrapped at doesn't count.
+    assert!(ink_columns(&wrapped, 48..96).is_some(), "the text should wrap");
+    assert_eq!(ink_columns(&wrapped, 0..48), ink_columns(&alone, 0..48));
+}
