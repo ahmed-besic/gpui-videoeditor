@@ -792,7 +792,7 @@ impl TextMeasure {
             (text.clone(), Cow::Borrowed(runs.as_slice()))
         };
         // Text that fails to shape is measured as empty.
-        let shape = |wrap_width| {
+        let shape = |wrap_width, line_clamp| {
             window
                 .text_system()
                 .shape_text(
@@ -800,13 +800,13 @@ impl TextMeasure {
                     font_size,
                     letter_spacing,
                     &runs,
-                    wrap_width,            // Wrap if we know the width.
-                    text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                    wrap_width, // Wrap if we know the width.
+                    line_clamp, // Limit the number of lines if line_clamp is set.
                 )
                 .log_err()
                 .unwrap_or_default()
         };
-        let mut lines = shape(wrap_width);
+        let mut lines = shape(wrap_width, text_style.line_clamp);
 
         let mut size: Size<Pixels> = Size::default();
         let mut len = lines.len().saturating_sub(1);
@@ -820,11 +820,16 @@ impl TextMeasure {
             && truncate_width.is_none()
             && let Some(width) = wrap_width
             && let Some(balanced) = balanced_width(width, |width| {
-                shape(Some(width)).iter().map(|line| line.row_count()).sum()
+                // All the rows, so a clamp doesn't hide rows the narrowing adds.
+                shape(Some(width), None)
+                    .iter()
+                    .map(|line| line.row_count())
+                    .sum()
             })
         {
-            // As many rows, narrower; the size stays that of normal wrapping.
-            lines = shape(Some(balanced));
+            // As many rows, narrower (then clamped, as in Chrome); the size stays that of normal
+            // wrapping.
+            lines = shape(Some(balanced), text_style.line_clamp);
         }
         let first_baseline = first_baseline(&lines, line_height);
         if final_layout || element_state.0.borrow().is_none() {
