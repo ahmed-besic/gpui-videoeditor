@@ -36,6 +36,7 @@ const USAGE: &str = "usage:
              [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
   gve studio <scene.tsx>
+  gve --version
 
   Every command takes --json for machine-readable output on stdout.
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
@@ -69,6 +70,7 @@ fn main() -> Result<()> {
     };
     let parse = |options, switches| Args::parse(rest, options, switches);
     match command.as_str() {
+        "--version" | "-V" => println!("gve {}", env!("CARGO_PKG_VERSION")),
         "new" => {
             let args = parse(&["--template"], &[])?;
             let dir = args.positional("a folder")?;
