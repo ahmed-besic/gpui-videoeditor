@@ -1274,6 +1274,9 @@ struct ShadowVarying {
     @location(10) @interpolate(flat) blur_radius_and_inset: vec2<f32>,
     @location(11) local_position: vec2<f32>,
     @location(12) clip_distances: vec4<f32>,
+    // See `projection_matrix`; set only when transformed with perspective.
+    @location(13) @interpolate(flat) projection_matrix: vec4<f32>,
+    @location(14) @interpolate(flat) projection_row: vec3<f32>,
 }
 
 struct PreparedBlurredRoundedRect {
@@ -1348,13 +1351,16 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var out = ShadowVarying();
     var scale = vec2<f32>(1.0);
     if (is_projective(shadow.transformation)) {
-        // Shaded in local space, which is where CSS blurs a transformed element's shadow.
+        // Blurred in local space, which is where CSS blurs a transformed element's shadow; hard
+        // edges are antialiased per fragment, like quads'.
         let transformed = projective_vertex(unit_vertex, shadow.bounds, shadow.content_mask,
             shadow.transformation);
         out.position = transformed.position;
         out.local_position = transformed.local_position;
         out.clip_distances = transformed.clip_distances;
         out.shadow_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
+        out.projection_matrix = projection_matrix(shadow.transformation);
+        out.projection_row = projection_row(shadow.transformation);
     } else if (is_transformed(shadow.transformation)) {
         let transformed = transformed_vertex(unit_vertex, shadow.bounds, shadow.content_mask,
             shadow.transformation);
@@ -1403,7 +1409,12 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
     var alpha: f32;
     if (shadow.blur_radius == 0.0) {
-        let distance = quad_sdf(position, shadow.shape_bounds, shadow.shape_corner_radii);
+        var distance = quad_sdf(position, shadow.shape_bounds, shadow.shape_corner_radii);
+        if ((input.shadow_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
+            distance *= projective_scale(input.projection_matrix, input.projection_row,
+                input.position.xy, position, rounded_rect_normal(position, input.shape_bounds,
+                input.shape_corner_radii));
+        }
         alpha = saturate(0.5 - distance);
     } else {
         let center = shadow.shape_bounds.origin + shadow.shape_bounds.size / 2.0;
@@ -1416,7 +1427,12 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
-        let element_distance = quad_sdf(position, shadow.bounds, shadow.corner_radii);
+        var element_distance = quad_sdf(position, shadow.bounds, shadow.corner_radii);
+        if ((input.shadow_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
+            element_distance *= projective_scale(input.projection_matrix, input.projection_row,
+                input.position.xy, position, rounded_rect_normal(position, input.bounds,
+                input.corner_radii));
+        }
         alpha *= saturate(0.5 - element_distance);
     }
 
