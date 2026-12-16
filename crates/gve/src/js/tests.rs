@@ -427,9 +427,14 @@ fn imports_npm_packages_from_node_modules() {
                 "node_modules/requires-dual/index.js",
                 "module.exports = require(\"dual\");",
             ),
-            // Exports a static scan can't see.
+            // Exports a static scan can't see, from a path longer than the 63 bytes QuickJS
+            // keeps of a module's name in its error.
             (
-                "node_modules/hidden/index.js",
+                "node_modules/hidden/package.json",
+                r#"{ "main": "./lib/exports-that-a-static-scan-of-commonjs-cannot-see.js" }"#,
+            ),
+            (
+                "node_modules/hidden/lib/exports-that-a-static-scan-of-commonjs-cannot-see.js",
                 "Object.assign(module.exports, { secret: 1 });",
             ),
             // `"type": "module"`: ES module semantics without `import`/`export`.

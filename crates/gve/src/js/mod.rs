@@ -708,13 +708,10 @@ impl Modules {
             return Ok((module.code.clone(), false));
         }
         let file = self.file(name)?;
+        self.0.loaded.borrow_mut().insert(name.into(), file.clone());
         let common_js = matches!(&*file, File::CommonJs { .. });
         let code = match &*file {
-            File::Module(module) => {
-                let code = module.code.clone();
-                self.0.loaded.borrow_mut().insert(name.into(), file.clone());
-                code
-            }
+            File::Module(module) => module.code.clone(),
             File::CommonJs { .. } => self.common_js(name),
             File::Json(json) => format!("export default {json};"),
             File::Text(text) => {
@@ -773,6 +770,24 @@ impl Modules {
             if let Ok(target) = self.resolve_name(name, specifier, Kind::Require) {
                 self.exported_names(&target, seen, names);
             }
+        }
+    }
+
+    /// The loaded CommonJS module named in QuickJS's "Could not find export" error, if it's the
+    /// only one that fits. QuickJS cuts the name to 63 bytes, so `name` may be a prefix.
+    fn common_js_missing(&self, export: &str, name: &str) -> Option<String> {
+        let loaded = self.0.loaded.borrow();
+        let mut fits = loaded.iter().filter_map(|(module, file)| {
+            let File::CommonJs { .. } = &**file else {
+                return None;
+            };
+            let mut names = Vec::new();
+            self.exported_names(module, &mut Vec::new(), &mut names);
+            (module.starts_with(name) && !names.iter().any(|n| n == export)).then_some(module)
+        });
+        match (fits.next(), fits.next()) {
+            (Some(module), None) => Some(module.clone()),
+            _ => None,
         }
     }
 
@@ -837,7 +852,7 @@ impl Modules {
             .strip_prefix("Could not find export '")
             .and_then(|rest| rest.split_once("' in module '"))
             .and_then(|(export, rest)| Some((export, rest.strip_suffix('\'')?)))
-            && matches!(self.file(module).as_deref(), Ok(File::CommonJs { .. }))
+            && let Some(module) = self.common_js_missing(export, module)
         {
             message.push_str(&format!(
                 "\n{module} is CommonJS and doesn't visibly export `{export}`: import its default export and read `{export}` from it"
