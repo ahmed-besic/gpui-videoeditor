@@ -86,6 +86,21 @@ On the M1 Pro, drawing, reading back and converting a frame together take about 
 
 Quality is a tie: at the same x264 settings, measured against each tool's own lossless render, the two are within 0.9 dB PSNR of each other. HyperFrames is faster at exporting PNG sequences (28.2 s vs 31.8 s on the explainer). Method, raw numbers and caveats: [docs/hyperframes-comparison.md](docs/hyperframes-comparison.md).
 
+### Real-world port on a Windows laptop
+
+A coding agent ported an existing 95-second marketing explainer, built as HTML and rendered with headless Chrome, to GVE in about 16 minutes. It matched the original's text, numbers, colours, layout and animation timing; side-by-side frames can't be told apart by eye. Both versions then rendered the full video on the same machine: an HP OMEN 15 laptop (Intel Core i7-8750H, 6 cores; NVIDIA GeForce RTX 2060; 32 GB RAM; Windows 11), both at x264 CRF 18.
+
+| | Original (HTML + Chrome) | GVE | Difference |
+|---|---|---|---|
+| Full 95 s video | 213 s | **43 s** | ~4.9× faster |
+| Rendering speed | 13 fps | **66 fps** | |
+| CPU time, all processes | 598 s | **182 s** | 3.3× less |
+| Peak memory, whole process tree | 2.6 GB | **0.8 GB** | 3.3× less |
+| Processes started | 89 | **3** | |
+| Video file size | 3.26 MB | 2.13 MB | |
+
+Caveats: one run of each, on a busy machine (other Chrome and Node processes, 25–100% CPU before each run). On an idle machine the speed gap is likely closer to 1.5–2×; the memory and process numbers don't depend on load. GVE was an early v0.1.0 build using `--quality high` (x264 preset `fast`). Most of what the port had to work around then (variable-font weights, font features, multi-stop gradients, balanced wrapping, per-corner radii, a choice of x264 preset) has since been added.
+
 ## Install
 
 ### Download
