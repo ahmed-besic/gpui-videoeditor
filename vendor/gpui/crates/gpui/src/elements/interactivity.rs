@@ -2126,9 +2126,8 @@ impl Interactivity {
                     }
                 }
 
-                let transformation =
-                    style.transformation(bounds, window.rem_size(), window.scale_factor());
-                window.with_transformation(transformation, |window| {
+                let transformation = window.style_transformation(&style, bounds);
+                window.with_element_transformation(transformation, |window| {
                     window.with_text_style(style.text_style().cloned(), |window| {
                         window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
@@ -2332,9 +2331,11 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
 
-                let transformation =
-                    style.transformation(bounds, window.rem_size(), window.scale_factor());
-                window.with_transformation(transformation, |window| {
+                let transformation = window.style_transformation(&style, bounds);
+                if transformation.hidden {
+                    return ((), element_state);
+                }
+                window.with_element_transformation(transformation, |window| {
                     window.with_element_opacity(style.opacity, |window| {
                         style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                             window.with_text_style(style.text_style().cloned(), |window| {

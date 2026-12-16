@@ -1,0 +1,1 @@
+gpui: `TransformationMatrix` has `perspective`, `w` and `pad` fields (its bottom row; build it from `TransformationMatrix::unit()` with `..`), which every primitive carries, and `Window::paint_blurred` takes the element's bounds first.

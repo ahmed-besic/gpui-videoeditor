@@ -1,9 +1,10 @@
 use crate::{
-    AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle, DefiniteLength,
-    Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontWeight,
-    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, Pixels,
-    Radians, SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
-    TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
+    AbsoluteLength, AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BorderStyle,
+    CursorStyle, DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures,
+    FontStyle, FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent,
+    Length, Pixels, Radians, SharedString, StrikethroughStyle, StyleRefinement, TextAlign,
+    TextOverflow, TextStyleRefinement, TransformStyle, UnderlineStyle, WhiteSpace, px, relative,
+    rems,
 };
 pub use gpui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
@@ -849,6 +850,65 @@ pub trait Styled: Sized {
     ) -> Self {
         self.style().transform_origin.x = Some(x.into());
         self.style().transform_origin.y = Some(y.into());
+        self
+    }
+
+    /// Turns this element and its children about the transform origin's horizontal axis when
+    /// painted: a positive angle tips the top away. Give a parent a [`Self::perspective`] to
+    /// foreshorten it.
+    /// [Docs](https://tailwindcss.com/docs/rotate)
+    fn rotate_x(mut self, angle: impl Into<Radians>) -> Self {
+        self.style().rotate_x = Some(angle.into());
+        self
+    }
+
+    /// Turns this element and its children about the transform origin's vertical axis when
+    /// painted: a positive angle turns the right side away.
+    /// [Docs](https://tailwindcss.com/docs/rotate)
+    fn rotate_y(mut self, angle: impl Into<Radians>) -> Self {
+        self.style().rotate_y = Some(angle.into());
+        self
+    }
+
+    /// Moves this element and its children toward the viewer when painted.
+    /// [Docs](https://tailwindcss.com/docs/translate)
+    fn translate_z(mut self, z: Pixels) -> Self {
+        self.style().translate_z = Some(z);
+        self
+    }
+
+    /// Sets how far the viewer is from this element's children, which foreshorten when turned
+    /// or moved in 3D.
+    /// [Docs](https://tailwindcss.com/docs/perspective)
+    fn perspective(mut self, distance: Pixels) -> Self {
+        self.style().perspective = Some(distance);
+        self
+    }
+
+    /// Sets where the viewer looks at this element's children from. Fractions are of the
+    /// element's own size. Defaults to its center.
+    /// [Docs](https://tailwindcss.com/docs/perspective-origin)
+    fn perspective_origin(
+        mut self,
+        x: impl Into<DefiniteLength>,
+        y: impl Into<DefiniteLength>,
+    ) -> Self {
+        self.style().perspective_origin.x = Some(x.into());
+        self.style().perspective_origin.y = Some(y.into());
+        self
+    }
+
+    /// Keeps this element's children in its 3D space, instead of drawing them on its plane.
+    /// [Docs](https://tailwindcss.com/docs/transform-style)
+    fn transform_3d(mut self) -> Self {
+        self.style().transform_style = Some(TransformStyle::Preserve3d);
+        self
+    }
+
+    /// Hides this element while its back faces the viewer.
+    /// [Docs](https://tailwindcss.com/docs/backface-visibility)
+    fn backface_hidden(mut self) -> Self {
+        self.style().backface_visibility = Some(BackfaceVisibility::Hidden);
         self
     }
 

@@ -101,8 +101,14 @@ struct BlurCompositeVarying {
 fn vs_blur_composite(@builtin(vertex_index) vertex_id: u32) -> BlurCompositeVarying {
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let composite = b_blur_composite;
-    let vertex = transformed_vertex(unit_vertex, composite.bounds, composite.content_mask,
-        composite.transformation);
+    var vertex: TransformedVertex;
+    if (is_projective(composite.transformation)) {
+        vertex = projective_vertex(unit_vertex, composite.bounds, composite.content_mask,
+            composite.transformation);
+    } else {
+        vertex = transformed_vertex(unit_vertex, composite.bounds, composite.content_mask,
+            composite.transformation);
+    }
     var out: BlurCompositeVarying;
     out.position = vertex.position;
     out.local_position = vertex.local_position;
@@ -117,9 +123,18 @@ fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let composite = b_blur_composite;
-    let bounds = scale_bounds(composite.bounds, input.scale);
-    let corner_radii = corners_to_vec4(composite.corner_radii) * radius_scale(input.scale);
-    let distance = quad_sdf(input.local_position, Bounds(bounds.xy, bounds.zw),
+    var bounds = scale_bounds(composite.bounds, input.scale);
+    var corner_radii = corners_to_vec4(composite.corner_radii) * radius_scale(input.scale);
+    var position = input.local_position;
+    if (is_projective(composite.transformation)) {
+        let scale = projective_scale(projection_matrix(composite.transformation),
+            projection_row(composite.transformation), input.position.xy, position,
+            rounded_rect_normal(position, bounds, corner_radii));
+        position *= scale;
+        bounds *= scale;
+        corner_radii *= scale;
+    }
+    let distance = quad_sdf(position, Bounds(bounds.xy, bounds.zw),
         vec4_to_corners(corner_radii));
     let coverage = saturate(0.5 - distance) * composite.opacity;
 

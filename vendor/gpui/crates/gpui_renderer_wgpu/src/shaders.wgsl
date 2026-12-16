@@ -107,6 +107,9 @@ const SIMPLE_PRIMITIVE_FLAG: u32 = 0x80000000u;
 // Set on the ids of quads, shadows, underlines and images whose fragments are shaded in local
 // space, from `local_position`, because they are transformed.
 const TRANSFORMED_PRIMITIVE_FLAG: u32 = 0x40000000u;
+// Also set on those transformed with perspective, whose local space is scaled per fragment
+// (see `projective_scale`).
+const PROJECTIVE_PRIMITIVE_FLAG: u32 = 0x20000000u;
 
 struct Bounds {
     origin: vec2<f32>,
@@ -180,9 +183,14 @@ struct AtlasTile {
     bounds: AtlasBounds,
 }
 
+// A 3x3 matrix: `rotation_scale` and `translation` are its top rows, `perspective` and `w`
+// its bottom row, which is (0, 0, 1) unless it projects. See `projective_vertex`.
 struct TransformationMatrix {
     rotation_scale: mat2x2<f32>,
     translation: vec2<f32>,
+    perspective: vec2<f32>,
+    w: f32,
+    pad: f32,
 }
 
 fn to_device_position_impl(position: vec2<f32>) -> vec4<f32> {
@@ -219,10 +227,15 @@ fn distance_from_clip_rect_transformed(unit_vertex: vec2<f32>, bounds: Bounds, c
     return distance_from_clip_rect_impl(transformed, clip_bounds);
 }
 
+fn is_projective(transform: TransformationMatrix) -> bool {
+    return any(transform.perspective != vec2<f32>(0.0)) || transform.w != 1.0;
+}
+
 fn is_transformed(transform: TransformationMatrix) -> bool {
     return any(transform.rotation_scale[0] != vec2<f32>(1.0, 0.0))
         || any(transform.rotation_scale[1] != vec2<f32>(0.0, 1.0))
-        || any(transform.translation != vec2<f32>(0.0));
+        || any(transform.translation != vec2<f32>(0.0))
+        || is_projective(transform);
 }
 
 // A vertex of a transformed primitive. Fragments are shaded in its local space, with each
@@ -256,6 +269,97 @@ fn transformed_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Boun
     out.clip_distances = distance_from_clip_rect_impl(device, content_mask);
     out.scale = scale;
     return out;
+}
+
+// The clip position of a local point under a projective transformation. It stays
+// homogeneous, so that the GPU clips away what's behind the viewer (w <= 0) and interpolates
+// what's passed to fragments perspective-correctly.
+fn to_clip_position_projective(local: vec2<f32>, transform: TransformationMatrix) -> vec4<f32> {
+    let device = transpose(transform.rotation_scale) * local + transform.translation;
+    let w = dot(transform.perspective, local) + transform.w;
+    let clip = device / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) * w;
+    return vec4<f32>(clip, 0.0, w);
+}
+
+// The distances from a local point to the content mask's edges, in device space, times its w.
+// Clipping only needs their signs, which interpolate exactly under perspective.
+fn clip_distances_projective(local: vec2<f32>, content_mask: Bounds,
+    transform: TransformationMatrix) -> vec4<f32> {
+    let device = transpose(transform.rotation_scale) * local + transform.translation;
+    let w = dot(transform.perspective, local) + transform.w;
+    let top_left = device - content_mask.origin * w;
+    let bottom_right = (content_mask.origin + content_mask.size) * w - device;
+    return vec4<f32>(top_left.x, bottom_right.x, top_left.y, bottom_right.y);
+}
+
+// A vertex of a primitive transformed with perspective. Its local position isn't scaled
+// (`scale` is one): how many device pixels a local one covers varies across it, so fragments
+// scale it themselves, with `projective_scale`.
+fn projective_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Bounds,
+    transform: TransformationMatrix) -> TransformedVertex {
+    let matrix = transpose(transform.rotation_scale);
+    let corner = bounds.origin + unit_vertex * bounds.size;
+    // Outset by a device pixel across each edge, as measured at this corner, so that edges are
+    // antialiased on both sides. A corner behind the viewer is clipped anyway.
+    var margin = vec2<f32>(0.0);
+    let w = dot(transform.perspective, corner) + transform.w;
+    if (w > 0.0) {
+        let device = (matrix * corner + transform.translation) / w;
+        // The images of the local axes there: the derivative of (M p + t) / w(p).
+        let x_axis = (matrix[0] - device * transform.perspective.x) / w;
+        let y_axis = (matrix[1] - device * transform.perspective.y) / w;
+        let area = abs(x_axis.x * y_axis.y - x_axis.y * y_axis.x);
+        margin = min(vec2<f32>(length(y_axis), length(x_axis)) / max(area, 1e-12),
+            bounds.size + 1.0);
+    }
+    let local = corner + (unit_vertex * 2.0 - 1.0) * margin;
+
+    var out: TransformedVertex;
+    out.position = to_clip_position_projective(local, transform);
+    out.local_position = local;
+    out.clip_distances = clip_distances_projective(local, content_mask, transform);
+    out.scale = vec2<f32>(1.0);
+    return out;
+}
+
+// What fragments of a projective primitive need of its transformation: the top left 2x2, row
+// by row, and the bottom row.
+fn projection_matrix(transform: TransformationMatrix) -> vec4<f32> {
+    return vec4<f32>(transform.rotation_scale[0], transform.rotation_scale[1]);
+}
+
+fn projection_row(transform: TransformationMatrix) -> vec3<f32> {
+    return vec3<f32>(transform.perspective, transform.w);
+}
+
+// How many device pixels a local pixel covers across an edge whose local normal is `normal`,
+// at a fragment of a projective primitive: `device` and `local` are where it is. Scaling its
+// local space by this makes local distances to that edge device pixels, so antialiasing
+// stays a pixel wide, and keeps its shape (corners stay round).
+fn projective_scale(matrix: vec4<f32>, row: vec3<f32>, device: vec2<f32>, local: vec2<f32>,
+    normal: vec2<f32>) -> f32 {
+    let w = dot(row.xy, local) + row.z;
+    // The derivative of the projection there, times w: M - device ⊗ perspective.
+    let m = matrix - vec4<f32>(device.x * row.xy, device.y * row.xy);
+    let determinant = m.x * m.w - m.y * m.z;
+    // The gradient of the distance to the edge, in device space, times w / determinant.
+    let gradient = vec2<f32>(m.w * normal.x - m.z * normal.y, m.x * normal.y - m.y * normal.x);
+    return abs(determinant) / max(abs(w) * length(gradient), 1e-12);
+}
+
+// The outward normal of the nearest edge of a rounded rectangle to `point`.
+fn rounded_rect_normal(point: vec2<f32>, bounds: vec4<f32>, corner_radii: vec4<f32>) -> vec2<f32> {
+    let half_size = bounds.zw / 2.0;
+    let center_to_point = point - bounds.xy - half_size;
+    let corner_radius = pick_corner_radius(center_to_point, vec4_to_corners(corner_radii));
+    let corner_to_point = abs(center_to_point) - half_size;
+    let corner_center_to_point = corner_to_point + corner_radius;
+    var normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0),
+        corner_to_point.x > corner_to_point.y);
+    if (corner_radius > 0.0 && all(corner_center_to_point > vec2<f32>(0.0))) {
+        normal = normalize(corner_center_to_point);
+    }
+    return normal * select(vec2<f32>(-1.0), vec2<f32>(1.0), center_to_point >= vec2<f32>(0.0));
 }
 
 fn scale_bounds(bounds: Bounds, scale: vec2<f32>) -> vec4<f32> {
@@ -648,6 +752,9 @@ struct QuadVarying {
     @location(9) @interpolate(flat) styles: vec2<u32>,
     @location(10) local_position: vec2<f32>,
     @location(11) clip_distances: vec4<f32>,
+    // See `projection_matrix`; set only when transformed with perspective.
+    @location(12) @interpolate(flat) projection_matrix: vec4<f32>,
+    @location(13) @interpolate(flat) projection_row: vec3<f32>,
 }
 
 @vertex
@@ -662,7 +769,16 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
 
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     var scale = vec2<f32>(1.0);
-    if (is_transformed(quad.transformation)) {
+    if (is_projective(quad.transformation)) {
+        let transformed = projective_vertex(unit_vertex, quad.bounds, quad.content_mask,
+            quad.transformation);
+        out.position = transformed.position;
+        out.local_position = transformed.local_position;
+        out.clip_distances = transformed.clip_distances;
+        out.quad_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
+        out.projection_matrix = projection_matrix(quad.transformation);
+        out.projection_row = projection_row(quad.transformation);
+    } else if (is_transformed(quad.transformation)) {
         let transformed = transformed_vertex(unit_vertex, quad.bounds, quad.content_mask,
             quad.transformation);
         out.position = transformed.position;
@@ -677,7 +793,8 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
         let simple = !is_shaped(quad) && quad.background.tag == 0u;
         out.quad_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     }
-    out.position.z = quad_depth(instance_id);
+    // Clip positions are homogeneous under perspective; otherwise w is one.
+    out.position.z = quad_depth(instance_id) * out.position.w;
 
     out.border_color = hsla_to_rgba(quad.border_color);
     let background = prepare_background(quad.background);
@@ -702,13 +819,24 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
-    let position = shading_position(input.quad_id, input.position.xy, input.local_position);
+    var position = shading_position(input.quad_id, input.position.xy, input.local_position);
+    var bounds = input.bounds;
+    var corner_radii = input.corner_radii;
+    var border_widths = input.border_widths;
+    if ((input.quad_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
+        let scale = projective_scale(input.projection_matrix, input.projection_row,
+            input.position.xy, position, rounded_rect_normal(position, bounds, corner_radii));
+        position *= scale;
+        bounds *= scale;
+        corner_radii *= scale;
+        border_widths *= scale;
+    }
 
     var quad: Quad;
-    quad.bounds = Bounds(input.bounds.xy, input.bounds.zw);
-    quad.corner_radii = vec4_to_corners(input.corner_radii);
-    quad.border_widths = Edges(input.border_widths.x, input.border_widths.y,
-        input.border_widths.z, input.border_widths.w);
+    quad.bounds = Bounds(bounds.xy, bounds.zw);
+    quad.corner_radii = vec4_to_corners(corner_radii);
+    quad.border_widths = Edges(border_widths.x, border_widths.y, border_widths.z,
+        border_widths.w);
     quad.border_style = input.styles.y;
     quad.background.tag = input.background_tag;
     quad.background.color_space = input.styles.x;
@@ -1219,7 +1347,15 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
 
     var out = ShadowVarying();
     var scale = vec2<f32>(1.0);
-    if (is_transformed(shadow.transformation)) {
+    if (is_projective(shadow.transformation)) {
+        // Shaded in local space, which is where CSS blurs a transformed element's shadow.
+        let transformed = projective_vertex(unit_vertex, shadow.bounds, shadow.content_mask,
+            shadow.transformation);
+        out.position = transformed.position;
+        out.local_position = transformed.local_position;
+        out.clip_distances = transformed.clip_distances;
+        out.shadow_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
+    } else if (is_transformed(shadow.transformation)) {
         let transformed = transformed_vertex(unit_vertex, shadow.bounds, shadow.content_mask,
             shadow.transformation);
         out.position = transformed.position;
@@ -1486,6 +1622,9 @@ struct UnderlineVarying {
     @location(3) @interpolate(flat) thicknesses: vec2<f32>,
     @location(4) local_position: vec2<f32>,
     @location(5) clip_distances: vec4<f32>,
+    // See `projection_matrix`; set only when transformed with perspective.
+    @location(6) @interpolate(flat) projection_matrix: vec4<f32>,
+    @location(7) @interpolate(flat) projection_row: vec3<f32>,
 }
 
 @vertex
@@ -1495,7 +1634,19 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
 
     var out = UnderlineVarying();
     out.color = hsla_to_rgba(underline.color);
-    if (is_transformed(underline.transformation)) {
+    if (is_projective(underline.transformation)) {
+        let transformed = projective_vertex(unit_vertex, underline.bounds,
+            underline.content_mask, underline.transformation);
+        out.position = transformed.position;
+        out.local_position = transformed.local_position;
+        out.clip_distances = transformed.clip_distances;
+        out.underline_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
+        out.bounds = vec4<f32>(underline.bounds.origin, underline.bounds.size);
+        let wave_thickness = select(0.0, underline.wave_thickness, underline.wavy != 0u);
+        out.thicknesses = vec2<f32>(underline.thickness, wave_thickness);
+        out.projection_matrix = projection_matrix(underline.transformation);
+        out.projection_row = projection_row(underline.transformation);
+    } else if (is_transformed(underline.transformation)) {
         let transformed = transformed_vertex(unit_vertex, underline.bounds,
             underline.content_mask, underline.transformation);
         out.position = transformed.position;
@@ -1529,12 +1680,21 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
-    let position = shading_position(input.underline_id, input.position.xy, input.local_position);
+    var position = shading_position(input.underline_id, input.position.xy, input.local_position);
+    var bounds = input.bounds;
+    var thicknesses = input.thicknesses;
+    if ((input.underline_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
+        let scale = projective_scale(input.projection_matrix, input.projection_row,
+            input.position.xy, position, vec2<f32>(0.0, 1.0));
+        position *= scale;
+        bounds *= scale;
+        thicknesses *= scale;
+    }
 
     var underline: Underline;
-    underline.bounds = Bounds(input.bounds.xy, input.bounds.zw);
-    underline.thickness = input.thicknesses.x;
-    underline.wave_thickness = input.thicknesses.y;
+    underline.bounds = Bounds(bounds.xy, bounds.zw);
+    underline.thickness = thicknesses.x;
+    underline.wave_thickness = thicknesses.y;
     let half_thickness = underline.thickness * 0.5;
 
     let st = (position - underline.bounds.origin) / underline.bounds.size.y - vec2<f32>(0.0, 0.5);
@@ -1584,11 +1744,20 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_mono_sprite(instance_id);
 
     var out = MonoSpriteVarying();
-    out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
+    if (is_projective(sprite.transformation)) {
+        let local = sprite.bounds.origin + unit_vertex * sprite.bounds.size;
+        out.position = to_clip_position_projective(local, sprite.transformation);
+        out.clip_distances = clip_distances_projective(local, sprite.content_mask,
+            sprite.transformation);
+    } else {
+        out.position = to_device_position_transformed(unit_vertex, sprite.bounds,
+            sprite.transformation);
+        out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds,
+            sprite.content_mask, sprite.transformation);
+    }
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
-    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
     out.tile_texel_centers = tile_texel_centers(sprite.tile);
     return out;
 }
@@ -1638,6 +1807,9 @@ struct PolySpriteVarying {
     @location(6) @interpolate(flat) grayscale: u32,
     @location(7) local_position: vec2<f32>,
     @location(8) clip_distances: vec4<f32>,
+    // See `projection_matrix`; set only when transformed with perspective.
+    @location(9) @interpolate(flat) projection_matrix: vec4<f32>,
+    @location(10) @interpolate(flat) projection_row: vec3<f32>,
 }
 
 // The texture coordinates of the centers of a tile's first and last texels. Sampling between
@@ -1656,7 +1828,18 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     var out = PolySpriteVarying();
     var scale = vec2<f32>(1.0);
-    if (is_transformed(sprite.transformation)) {
+    if (is_projective(sprite.transformation)) {
+        let transformed = projective_vertex(unit_vertex, sprite.bounds, sprite.content_mask,
+            sprite.transformation);
+        out.position = transformed.position;
+        out.local_position = transformed.local_position;
+        out.clip_distances = transformed.clip_distances;
+        out.tile_position = to_tile_position(
+            (transformed.local_position - sprite.bounds.origin) / sprite.bounds.size, sprite.tile);
+        out.sprite_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
+        out.projection_matrix = projection_matrix(sprite.transformation);
+        out.projection_row = projection_row(sprite.transformation);
+    } else if (is_transformed(sprite.transformation)) {
         let transformed = transformed_vertex(unit_vertex, sprite.bounds, sprite.content_mask,
             sprite.transformation);
         out.position = transformed.position;
@@ -1700,9 +1883,18 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     if (input.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
-    let position = shading_position(input.sprite_id, input.position.xy, input.local_position);
-    let distance = quad_sdf(position, Bounds(input.bounds.xy, input.bounds.zw),
-        vec4_to_corners(input.corner_radii));
+    var position = shading_position(input.sprite_id, input.position.xy, input.local_position);
+    var bounds = input.bounds;
+    var corner_radii = input.corner_radii;
+    if ((input.sprite_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
+        let scale = projective_scale(input.projection_matrix, input.projection_row,
+            input.position.xy, position, rounded_rect_normal(position, bounds, corner_radii));
+        position *= scale;
+        bounds *= scale;
+        corner_radii *= scale;
+    }
+    let distance = quad_sdf(position, Bounds(bounds.xy, bounds.zw),
+        vec4_to_corners(corner_radii));
     return blend_color(color, input.opacity * saturate(0.5 - distance));
 }
 

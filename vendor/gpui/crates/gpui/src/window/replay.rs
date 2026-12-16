@@ -1,7 +1,7 @@
 use crate::window::{PaintIndex, PrepaintStateIndex};
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, EntityId, GlobalElementId, Pixels, Size,
-    TextStyle, TransformationMatrix, Window,
+    TextStyle, TransformationMatrix, TransformationMatrix3d, Window,
 };
 use gpui_util::collections::FxHashSet;
 use std::{mem, ops::Range};
@@ -32,6 +32,7 @@ struct ViewCacheKey {
     rem_size: Pixels,
     opacity: f32,
     transformation: TransformationMatrix,
+    transformation_3d: Option<TransformationMatrix3d>,
 }
 
 impl ViewCacheKey {
@@ -44,6 +45,7 @@ impl ViewCacheKey {
             rem_size,
             opacity,
             transformation,
+            transformation_3d,
         } = self;
         *bounds == other.bounds
             && *content_mask == other.content_mask
@@ -51,6 +53,7 @@ impl ViewCacheKey {
             && *rem_size == other.rem_size
             && opacity.to_bits() == other.opacity.to_bits()
             && *transformation == other.transformation
+            && *transformation_3d == other.transformation_3d
     }
 }
 
@@ -86,6 +89,7 @@ impl Window {
                         rem_size: window.rem_size(),
                         opacity: window.element_opacity(),
                         transformation: window.element_transformation(),
+                        transformation_3d: window.element_transformation_3d,
                     };
 
                     if let Some(mut recording) = recording

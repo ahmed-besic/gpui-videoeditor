@@ -433,12 +433,16 @@ impl Path {
     }
 
     /// The path moved by `transformation`, which maps device pixels at
-    /// `scale_factor` to device pixels.
+    /// `scale_factor` to device pixels; `None` if part of it is behind the viewer.
+    /// Under perspective, curves are approximated by moving their control points.
     pub(crate) fn transformed(
         &self,
         transformation: TransformationMatrix,
         scale_factor: f32,
-    ) -> Self {
+    ) -> Option<Self> {
+        let in_front = |p: Point<f32>| {
+            transformation.is_in_front(point(p.x * scale_factor, p.y * scale_factor))
+        };
         let apply = |p: Point<f32>| {
             let p = transformation.apply(point(px(p.x * scale_factor), px(p.y * scale_factor)));
             point(p.x.0 / scale_factor, p.y.0 / scale_factor)
@@ -451,6 +455,9 @@ impl Path {
             } else {
                 (curve.p1, curve.p0)
             };
+            if !(in_front(from) && in_front(to)) {
+                return None;
+            }
             if curve.a == point(0.0, 0.0) {
                 if from != to {
                     curves.push(PathCurve::line(apply(from), apply(to)));
@@ -458,13 +465,16 @@ impl Path {
             } else {
                 // Affine maps keep quadratics quadratic, but not monotone.
                 let ctrl = point(curve.p0.x + curve.b.x / 2.0, curve.p0.y + curve.b.y / 2.0);
+                if !in_front(ctrl) {
+                    return None;
+                }
                 PathCurve::push_monotone(&mut curves, apply(from), apply(ctrl), apply(to));
             }
         }
-        Self {
+        Some(Self {
             curves: curves.into(),
             even_odd: self.even_odd,
-        }
+        })
     }
 
     /// Bin the curves into tiles in device pixels, for painting at the given

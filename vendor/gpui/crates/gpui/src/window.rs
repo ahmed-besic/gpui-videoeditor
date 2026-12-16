@@ -9,10 +9,10 @@ use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
     Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
     AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, BackdropBlur,
-    Background, BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context, Corners,
-    CursorHideMode, CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId,
-    EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId,
-    GpuSpecs, HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+    BackfaceVisibility, Background, BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context,
+    Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity,
+    EntityId, EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId,
+    GlyphId, GpuSpecs, HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayerEffect, LayoutId, Modifiers,
     ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
     NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
@@ -22,9 +22,10 @@ use crate::{
     ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
     SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, Task,
     TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextShadow, TextStyle,
-    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
+    TextStyleRefinement, ThermalState, TransformStyle, TransformationMatrix,
+    TransformationMatrix3d, Underline, UnderlineStyle, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowInsets,
+    WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
@@ -703,6 +704,18 @@ pub enum HitboxBehavior {
     /// inconsistent UI where clicks and moves interact with elements that are not considered to
     /// be hovered.
     BlockMouseExceptScroll,
+}
+
+/// How an element is transformed when painted: see [`Window::style_transformation`].
+#[derive(Copy, Clone, Debug)]
+pub struct ElementTransformation {
+    /// What its primitives are drawn with, in device pixels.
+    pub matrix: TransformationMatrix,
+    /// The 3D transformation its children's own are applied after, when its perspective or
+    /// preserved 3D space makes that more than `matrix`.
+    context: Option<TransformationMatrix3d>,
+    /// Its back faces the viewer, and its style hides it then.
+    pub hidden: bool,
 }
 
 /// An identifier for a tooltip.
@@ -1503,6 +1516,9 @@ pub struct Window {
     element_offset_stack: Vec<Point<Pixels>>,
     element_opacity: f32,
     element_transformation: TransformationMatrix,
+    /// The 3D transformation children's own are applied after, when a parent's perspective or
+    /// preserved 3D space makes it more than `element_transformation`.
+    element_transformation_3d: Option<TransformationMatrix3d>,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2725,6 +2741,7 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             element_transformation: TransformationMatrix::unit(),
+            element_transformation_3d: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -5012,10 +5029,82 @@ impl Window {
         if transformation == TransformationMatrix::unit() {
             return f(self);
         }
-        let previous = self.element_transformation;
-        self.element_transformation = previous.compose(transformation);
+        self.with_element_transformation(
+            ElementTransformation {
+                matrix: self.element_transformation.compose(transformation),
+                context: self
+                    .element_transformation_3d
+                    .map(|context| context.compose(transformation.into())),
+                hidden: false,
+            },
+            f,
+        )
+    }
+
+    /// How an element painted with `style` at `bounds` is transformed: by its own
+    /// transformation after its ancestors', in 3D if it or they place it there.
+    ///
+    /// Without perspective or 3D rotation anywhere, this is
+    /// [`Style::transformation`] after [`Self::element_transformation`].
+    pub fn style_transformation(
+        &self,
+        style: &Style,
+        bounds: Bounds<Pixels>,
+    ) -> ElementTransformation {
+        let (rem_size, scale_factor) = (self.rem_size(), self.scale_factor());
+        if !style.is_3d() && self.element_transformation_3d.is_none() {
+            let transformation = style.transformation(bounds, rem_size, scale_factor);
+            return ElementTransformation {
+                matrix: self.element_transformation.compose(transformation),
+                context: None,
+                hidden: false,
+            };
+        }
+        let (local, perspective) = if style.is_3d() {
+            style.transformation_3d(bounds, rem_size, scale_factor)
+        } else {
+            (
+                style.transformation(bounds, rem_size, scale_factor).into(),
+                None,
+            )
+        };
+        let parent = self
+            .element_transformation_3d
+            .unwrap_or_else(|| self.element_transformation.into());
+        let transformation = parent.compose(local);
+        // Children of an element that doesn't preserve 3D are drawn on its plane.
+        let base = match style.transform_style {
+            TransformStyle::Preserve3d => Some(transformation),
+            TransformStyle::Flat => None,
+        };
+        let context = match perspective {
+            Some(perspective) => Some(
+                base.unwrap_or_else(|| transformation.flatten())
+                    .compose(perspective),
+            ),
+            None => base,
+        };
+        ElementTransformation {
+            matrix: transformation.project(),
+            context,
+            hidden: style.backface_visibility == BackfaceVisibility::Hidden
+                && transformation.faces_away(),
+        }
+    }
+
+    /// Runs `f` with what it paints transformed by `transformation`, from
+    /// [`Self::style_transformation`].
+    pub fn with_element_transformation<R>(
+        &mut self,
+        transformation: ElementTransformation,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let previous = (self.element_transformation, self.element_transformation_3d);
+        self.element_transformation = transformation.matrix;
+        self.element_transformation_3d = transformation.context;
         let result = f(self);
-        self.element_transformation = previous;
+        (self.element_transformation, self.element_transformation_3d) = previous;
         result
     }
 
@@ -5037,6 +5126,7 @@ impl Window {
     #[inline]
     fn is_translation_only(&self) -> bool {
         self.element_transformation.rotation_scale == TransformationMatrix::unit().rotation_scale
+            && self.element_transformation.is_affine()
     }
 
     /// How far what is painted moves, when the transformation only moves it.
@@ -5068,12 +5158,15 @@ impl Window {
 
     /// How much larger the transformation shows what is painted, along its more stretched
     /// axis, rounded to an eighth so that animating it reuses rasterized glyphs and SVGs.
-    fn raster_scale(&self) -> f32 {
+    /// Under perspective, that scale varies, and this is the scale at `at`.
+    fn raster_scale(&self, at: Point<Pixels>) -> f32 {
         if self.is_translation_only() {
             return 1.;
         }
-        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
-        let scale = xx.hypot(yx).max(xy.hypot(yy));
+        let [x, y] = self
+            .element_transformation
+            .axis_scales_at(at.scale(self.scale_factor));
+        let scale = x.max(y);
         ((scale * 8.).round() / 8.).clamp(0.125, 8.)
     }
 
@@ -5514,12 +5607,13 @@ impl Window {
         if radius <= Pixels::ZERO {
             return;
         }
+        let blur_radius = self.blur_radius(radius, bounds.center());
         let bounds = bounds + self.paint_offset();
         let snapped_bounds = self.snap_bounds(bounds);
         let corner_radii = self.snap_corner_radii(corner_radii, bounds.size, snapped_bounds.size);
         self.next_frame.scene.insert_primitive(BackdropBlur {
             order: 0,
-            blur_radius: self.blur_radius(radius),
+            blur_radius,
             bounds: snapped_bounds,
             corner_radii,
             content_mask: self.snapped_content_mask(),
@@ -5530,19 +5624,25 @@ impl Window {
 
     /// Paints what `f` paints into an offscreen layer that is then blurred, like CSS
     /// `filter: blur()`, and composited as one at the element opacity. `radius` is the
-    /// Gaussian's standard deviation.
+    /// Gaussian's standard deviation, scaled with the element at `bounds` (at its center,
+    /// under perspective).
     ///
     /// What is painted in the layer is clipped by the content mask after it's blurred, not
     /// before, and its text is drawn without subpixel antialiasing.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
-    pub fn paint_blurred<R>(&mut self, radius: Pixels, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn paint_blurred<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         self.invalidator.debug_assert_paint();
         if radius <= Pixels::ZERO {
             return f(self);
         }
         let effect = LayerEffect {
-            blur_radius: self.blur_radius(radius),
+            blur_radius: self.blur_radius(radius, bounds.center()),
             opacity: self.element_opacity,
             content_mask: self.snapped_content_mask(),
         };
@@ -5561,9 +5661,12 @@ impl Window {
 
     /// A blur's standard deviation in device pixels, which scales with the transformation like
     /// what it blurs (by the square root of its area scale, when it stretches unevenly).
-    fn blur_radius(&self, radius: Pixels) -> ScaledPixels {
-        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
-        let scale = (xx * yy - xy * yx).abs().sqrt();
+    /// Under perspective, that scale varies, and this is the scale at `at`.
+    fn blur_radius(&self, radius: Pixels, at: Point<Pixels>) -> ScaledPixels {
+        let scale = self
+            .element_transformation
+            .area_scale_at(at.scale(self.scale_factor()))
+            .sqrt();
         ScaledPixels(radius.0 * self.scale_factor() * scale)
     }
 
@@ -5752,7 +5855,11 @@ impl Window {
         let path = if self.is_untransformed() {
             path
         } else {
-            path.transformed(self.element_transformation, scale_factor)
+            // A path reaching behind the viewer under perspective isn't drawn.
+            let Some(path) = path.transformed(self.element_transformation, scale_factor) else {
+                return;
+            };
+            path
         };
         self.next_frame.scene.insert_primitive(PaintedPath::new(
             path,
@@ -5886,7 +5993,7 @@ impl Window {
     ) -> Result<()> {
         // A glyph is rasterized at the size its transformation shows it at, so it stays sharp,
         // and placed in the transformation's local space.
-        let raster_scale = self.raster_scale();
+        let raster_scale = self.raster_scale(origin);
         let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
 
@@ -5974,7 +6081,7 @@ impl Window {
         glyph_id: GlyphId,
         blur_radius: Pixels,
     ) -> Result<()> {
-        let raster_scale = self.raster_scale();
+        let raster_scale = self.raster_scale(origin);
         let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
         let quantized_origin = Point::new(
@@ -6082,7 +6189,7 @@ impl Window {
         font_size: Pixels,
     ) -> Result<()> {
         // Rasterized at the size it's shown at, like other glyphs.
-        let raster_scale = self.raster_scale();
+        let raster_scale = self.raster_scale(origin);
         let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
         let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
@@ -6153,9 +6260,9 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
-        let bounds = self.snap_bounds(bounds + self.paint_offset());
         // Rasterized at the size the transformation shows it at, so it stays sharp.
-        let raster_scale = self.raster_scale();
+        let raster_scale = self.raster_scale(bounds.center());
+        let bounds = self.snap_bounds(bounds + self.paint_offset());
 
         let params = RenderSvgParams {
             path,

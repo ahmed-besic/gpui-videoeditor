@@ -27,7 +27,7 @@ impl Style {
     ) {
         let corner_radii = self.corner_radii(bounds, window.rem_size());
         window.paint_backdrop_blur(bounds, corner_radii, self.backdrop_blur);
-        window.paint_blurred(self.blur, |window| {
+        window.paint_blurred(bounds, self.blur, |window| {
             self.paint_unblurred(bounds, corner_radii, window, cx, continuation)
         })
     }

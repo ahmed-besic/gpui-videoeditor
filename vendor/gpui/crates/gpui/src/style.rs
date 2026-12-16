@@ -9,8 +9,8 @@ use crate::{
     CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, IsZero as _, Length, Pixels, Point,
     PointRefinement, Radians, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle,
-    TextAlign, TextRun, TransformationMatrix, UnderlineStyle, black, phi, point, px, relative,
-    rems, size,
+    TextAlign, TextRun, TransformationMatrix, TransformationMatrix3d, UnderlineStyle, black, phi,
+    point, px, relative, rems, size,
 };
 use gpui_util::{canonical_float_bits, collections::FxHashSet};
 use refineable::Refineable;
@@ -320,6 +320,39 @@ pub struct Style {
     #[refineable]
     pub transform_origin: Point<DefiniteLength>,
 
+    /// How far this element and its children are turned about the transform origin's
+    /// horizontal axis when painted, like CSS `rotateX()`: a positive angle tips the top away.
+    /// Without a parent's `perspective`, it only shortens them.
+    pub rotate_x: Radians,
+
+    /// How far this element and its children are turned about the transform origin's
+    /// vertical axis when painted, like CSS `rotateY()`: a positive angle turns the right side
+    /// away.
+    pub rotate_y: Radians,
+
+    /// How far this element and its children are moved toward the viewer when painted, like
+    /// CSS `translateZ()`. It shows with a parent's `perspective`.
+    pub translate_z: Pixels,
+
+    /// How far the viewer is from the plane this element's children are laid out on, like
+    /// the CSS `perspective` property: children turned or moved in 3D foreshorten. `None` for
+    /// none.
+    pub perspective: Option<Pixels>,
+
+    /// Where the viewer looks at this element's children from, like the CSS
+    /// `perspective-origin` property. Fractions are of the element's own size. Defaults to its
+    /// center.
+    #[refineable]
+    pub perspective_origin: Point<DefiniteLength>,
+
+    /// Whether this element's children stay in its 3D space, like the CSS `transform-style`
+    /// property.
+    pub transform_style: TransformStyle,
+
+    /// Whether this element is drawn when its back faces the viewer, like the CSS
+    /// `backface-visibility` property.
+    pub backface_visibility: BackfaceVisibility,
+
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
     pub grid_cols: Option<GridTemplate>,
@@ -345,6 +378,29 @@ impl StyleRefinement {
     pub fn grid_location_mut(&mut self) -> &mut GridLocation {
         self.grid_location.get_or_insert_default()
     }
+}
+
+/// Whether an element's children stay in its 3D space, like the CSS `transform-style` property.
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum TransformStyle {
+    /// Children are drawn on the element's plane: turning one toward the viewer shows it
+    /// turned within the element, not out of it.
+    #[default]
+    Flat,
+    /// Children are placed in the element's 3D space, so their own 3D transformations
+    /// continue its own.
+    Preserve3d,
+}
+
+/// Whether an element is drawn when its back faces the viewer, like the CSS
+/// `backface-visibility` property.
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum BackfaceVisibility {
+    /// Drawn either way, mirrored from the back.
+    #[default]
+    Visible,
+    /// Not drawn while its back faces the viewer, as a card's face isn't.
+    Hidden,
 }
 
 /// The value of the visibility property, similar to the CSS property `visibility`
@@ -702,6 +758,55 @@ impl Style {
             .translate(origin.scale(-scale_factor))
     }
 
+    /// Whether this style places an element in 3D: it turns or moves it out of its plane, or
+    /// sets up a 3D space for its children.
+    pub fn is_3d(&self) -> bool {
+        self.rotate_x.0 != 0.
+            || self.rotate_y.0 != 0.
+            || self.translate_z != Pixels::ZERO
+            || self.perspective.is_some()
+            || self.transform_style == TransformStyle::Preserve3d
+    }
+
+    /// Like [`Self::transformation`], in 3D: CSS `translate` (with `translate_z`), `rotate`,
+    /// `scale`, then `rotateX()` and `rotateY()`, as Tailwind writes them. Also the perspective
+    /// its children are seen with, if it sets one.
+    pub fn transformation_3d(
+        &self,
+        bounds: Bounds<Pixels>,
+        rem_size: Pixels,
+        scale_factor: f32,
+    ) -> (TransformationMatrix3d, Option<TransformationMatrix3d>) {
+        let resolve = |length: Point<DefiniteLength>| {
+            point(
+                length.x.to_pixels(bounds.size.width.into(), rem_size),
+                length.y.to_pixels(bounds.size.height.into(), rem_size),
+            )
+            .scale(scale_factor)
+        };
+        let origin = bounds.origin.scale(scale_factor) + resolve(self.transform_origin);
+        let translate = resolve(self.translate);
+        let transformation = TransformationMatrix3d::unit()
+            .translate(
+                origin.x.0 + translate.x.0,
+                origin.y.0 + translate.y.0,
+                self.translate_z.0 * scale_factor,
+            )
+            .rotate_z(self.rotate)
+            .scale(self.scale.width, self.scale.height, 1.)
+            .rotate_x(self.rotate_x)
+            .rotate_y(self.rotate_y)
+            .translate(-origin.x.0, -origin.y.0, 0.);
+        let perspective = self.perspective.map(|distance| {
+            let origin = bounds.origin.scale(scale_factor) + resolve(self.perspective_origin);
+            TransformationMatrix3d::unit()
+                .translate(origin.x.0, origin.y.0, 0.)
+                .perspective((distance.0 * scale_factor).max(1.))
+                .translate(-origin.x.0, -origin.y.0, 0.)
+        });
+        (transformation, perspective)
+    }
+
     /// Get the content mask for this element style, based on the given bounds.
     /// If the element does not hide its overflow, this will return `None`.
     pub fn overflow_mask(
@@ -801,6 +906,13 @@ impl Default for Style {
             rotate: Radians::default(),
             scale: size(1., 1.),
             transform_origin: point(relative(0.5), relative(0.5)),
+            rotate_x: Radians::default(),
+            rotate_y: Radians::default(),
+            translate_z: Pixels::ZERO,
+            perspective: None,
+            perspective_origin: point(relative(0.5), relative(0.5)),
+            transform_style: TransformStyle::Flat,
+            backface_visibility: BackfaceVisibility::Visible,
             grid_rows: None,
             grid_cols: None,
             grid_location: None,

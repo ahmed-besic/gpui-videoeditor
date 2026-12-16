@@ -50,6 +50,7 @@ fn transformations_with_nan_are_reflexive() {
     let matrix = TransformationMatrix {
         rotation_scale: [[f32::NAN, 0.0], [0.0, 1.0]],
         translation: [0.0, f32::NAN],
+        ..TransformationMatrix::unit()
     };
     assert_eq!(matrix, matrix);
 }

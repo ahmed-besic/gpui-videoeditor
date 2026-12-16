@@ -291,10 +291,11 @@ pub use spring::{
     SpringTarget, sampled_easing,
 };
 pub use style::{
-    AlignContent, AlignItems, AlignSelf, BoxShadow, Display, Fill, FlexDirection, FlexWrap,
-    GridTemplate, GridTemplateMinSize, GridTemplateRefinement, HighlightStyle, JustifyContent,
-    JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style, StyleRefinement, TextOverflow,
-    TextShadow, TextStyle, TextStyleRefinement, Visibility, WhiteSpace, combine_highlights,
+    AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BoxShadow, Display, Fill,
+    FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTemplateRefinement,
+    HighlightStyle, JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position,
+    Style, StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement,
+    TransformStyle, Visibility, WhiteSpace, combine_highlights,
 };
 #[cfg(all(any(feature = "inspector", debug_assertions), not(rust_analyzer)))]
 pub use styled::styled_reflection;
@@ -320,7 +321,9 @@ pub use text_system::{
     WrappedLineLayout, font, font_name_with_fallbacks, font_name_with_fallbacks_shared,
     underline_y_offset,
 };
-pub use transformation::{Easing, TimedTransformation, Transformation, TransformationMatrix};
+pub use transformation::{
+    Easing, TimedTransformation, Transformation, TransformationMatrix, TransformationMatrix3d,
+};
 pub use util::{FutureExt, Timeout};
 #[doc(hidden)]
 pub use view::ViewElement;
@@ -330,10 +333,11 @@ pub use window::DebugBelow;
 pub use window::{
     A11ySubtreeBuilder, AnyWindowHandle, ArenaClearNeeded, DEFAULT_ADDITIONAL_WINDOW_SIZE,
     DEFAULT_WINDOW_SIZE, DismissEvent, DispatchEventResult, DispatchPhase, ElementId,
-    FallbackPromptRenderer, FocusOutEvent, Focusable, Hitbox, HitboxBehavior, ManagedView,
-    NativeView, PaintQuad, PendingInputStatus, PendingInputTimeoutStatus, Prompt, PromptHandle,
-    PromptResponse, RenderablePromptHandle, TooltipId, Window, WindowControlArea, WindowHandle,
-    WindowId, fallback_prompt_renderer, fill, outline, quad,
+    ElementTransformation, FallbackPromptRenderer, FocusOutEvent, Focusable, Hitbox,
+    HitboxBehavior, ManagedView, NativeView, PaintQuad, PendingInputStatus,
+    PendingInputTimeoutStatus, Prompt, PromptHandle, PromptResponse, RenderablePromptHandle,
+    TooltipId, Window, WindowControlArea, WindowHandle, WindowId, fallback_prompt_renderer, fill,
+    outline, quad,
 };
 
 #[cfg(not(target_family = "wasm"))]

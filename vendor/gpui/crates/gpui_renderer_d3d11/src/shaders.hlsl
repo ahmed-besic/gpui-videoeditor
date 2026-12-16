@@ -89,9 +89,13 @@ struct AtlasTile {
     AtlasBounds bounds;
 };
 
+// The bottom row (perspective, w) isn't applied: Direct3D 11 doesn't project.
 struct TransformationMatrix {
     float2x2 rotation_scale;
     float2 translation;
+    float2 perspective;
+    float w;
+    float pad;
 };
 
 static const float M_PI_F = 3.141592653f;

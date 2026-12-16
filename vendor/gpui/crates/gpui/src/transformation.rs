@@ -5,7 +5,13 @@ use crate::{
 use gpui_util::canonical_float_bits;
 use std::{f32::consts::TAU, time::Duration};
 
-/// A data type representing a 2 dimensional transformation that can be applied to an element.
+/// A transformation that can be applied to an element: a 3×3 matrix acting on points
+/// `(x, y, 1)`, in device pixels.
+///
+/// It's affine unless its bottom row, `perspective` and `w`, differs from `[0, 0, 1]`. Then it
+/// projects, like a CSS 3D transformation flattened onto the screen: a point `p` lands at
+/// `(rotation_scale · p + translation) / w(p)`, with `w(p) = perspective · p + w`. Points
+/// where `w(p) <= 0` are behind the viewer and aren't drawn.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct TransformationMatrix {
@@ -14,6 +20,12 @@ pub struct TransformationMatrix {
     pub rotation_scale: [[f32; 2]; 2],
     /// translation vector
     pub translation: [f32; 2],
+    /// How a point's `x` and `y` change its `w`; zero unless it projects.
+    pub perspective: [f32; 2],
+    /// A point's `w` at the origin; one unless it projects.
+    pub w: f32,
+    /// Keeps the size a multiple of 8 bytes, as shaders lay it out.
+    pub pad: f32,
 }
 
 impl PartialEq for TransformationMatrix {
@@ -21,16 +33,24 @@ impl PartialEq for TransformationMatrix {
         let Self {
             rotation_scale,
             translation,
+            perspective,
+            w,
+            pad: _,
         } = self;
         rotation_scale.map(|row| row.map(canonical_float_bits))
             == other
                 .rotation_scale
                 .map(|row| row.map(canonical_float_bits))
             && translation.map(canonical_float_bits) == other.translation.map(canonical_float_bits)
+            && perspective.map(canonical_float_bits) == other.perspective.map(canonical_float_bits)
+            && canonical_float_bits(*w) == canonical_float_bits(other.w)
     }
 }
 
 impl Eq for TransformationMatrix {}
+
+/// Points closer to the viewer's plane than this `w` are treated as behind it.
+const MIN_W: f32 = 1e-6;
 
 impl TransformationMatrix {
     /// The unit matrix, has no effect.
@@ -38,14 +58,23 @@ impl TransformationMatrix {
         Self {
             rotation_scale: [[1.0, 0.0], [0.0, 1.0]],
             translation: [0.0, 0.0],
+            perspective: [0.0, 0.0],
+            w: 1.0,
+            pad: 0.0,
         }
+    }
+
+    /// Whether it maps lines to lines without projecting: its bottom row is `[0, 0, 1]`.
+    #[inline]
+    pub fn is_affine(&self) -> bool {
+        self.perspective == [0.0, 0.0] && self.w == 1.0
     }
 
     /// Move the origin by a given point
     pub fn translate(self, point: Point<ScaledPixels>) -> Self {
         self.compose(Self {
-            rotation_scale: [[1.0, 0.0], [0.0, 1.0]],
             translation: [point.x.0, point.y.0],
+            ..Self::unit()
         })
     }
 
@@ -56,7 +85,7 @@ impl TransformationMatrix {
                 [angle.0.cos(), -angle.0.sin()],
                 [angle.0.sin(), angle.0.cos()],
             ],
-            translation: [0.0, 0.0],
+            ..Self::unit()
         })
     }
 
@@ -64,7 +93,7 @@ impl TransformationMatrix {
     pub fn scale(self, size: Size<f32>) -> Self {
         self.compose(Self {
             rotation_scale: [[size.width, 0.0], [0.0, size.height]],
-            translation: [0.0, 0.0],
+            ..Self::unit()
         })
     }
 
@@ -75,6 +104,9 @@ impl TransformationMatrix {
     pub fn compose(self, other: TransformationMatrix) -> TransformationMatrix {
         if other == Self::unit() {
             return self;
+        }
+        if !self.is_affine() || !other.is_affine() {
+            return Self::from_rows(multiply(self.rows(), other.rows()));
         }
         // Perform matrix multiplication
         TransformationMatrix {
@@ -100,36 +132,131 @@ impl TransformationMatrix {
                     + self.rotation_scale[1][0] * other.translation[0]
                     + self.rotation_scale[1][1] * other.translation[1],
             ],
+            ..Self::unit()
         }
     }
 
-    /// The smallest bounds that contain `bounds` once it is transformed.
-    pub(crate) fn transform_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+    fn rows(&self) -> [[f32; 3]; 3] {
+        let [[xx, xy], [yx, yy]] = self.rotation_scale;
+        let [tx, ty] = self.translation;
+        let [px, py] = self.perspective;
+        [[xx, xy, tx], [yx, yy, ty], [px, py, self.w]]
+    }
+
+    /// A matrix from its rows. One whose bottom row has become `[0, 0, w]` is divided by `w`,
+    /// so that it's affine again.
+    fn from_rows(rows: [[f32; 3]; 3]) -> Self {
+        let [[xx, xy, tx], [yx, yy, ty], [px, py, w]] = rows;
+        let divisor = if px == 0.0 && py == 0.0 && w > 0.0 {
+            w
+        } else {
+            1.0
+        };
+        Self {
+            rotation_scale: [[xx / divisor, xy / divisor], [yx / divisor, yy / divisor]],
+            translation: [tx / divisor, ty / divisor],
+            perspective: [px, py],
+            w: w / divisor,
+            pad: 0.0,
+        }
+    }
+
+    /// Where `point` lands, and its `w` there, which isn't positive behind the viewer.
+    fn project_point(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let [[xx, xy], [yx, yy]] = self.rotation_scale;
+        let [tx, ty] = self.translation;
+        let w = self.perspective[0] * x + self.perspective[1] * y + self.w;
+        ((xx * x + xy * y + tx) / w, (yx * x + yy * y + ty) / w, w)
+    }
+
+    /// The smallest bounds that contain `bounds` once it is transformed. If part of it is
+    /// behind the viewer, it reaches to infinity, and these bounds are as large as can be.
+    pub fn transform_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
         if *self == Self::unit() {
             return bounds;
         }
-        let [[xx, xy], [yx, yy]] = self.rotation_scale;
-        let [translate_x, translate_y] = self.translation;
         let corners = [
             bounds.origin,
             bounds.top_right(),
             bounds.bottom_left(),
             bounds.bottom_right(),
-        ]
-        .map(|corner| {
-            Point::new(
-                ScaledPixels(xx * corner.x.0 + xy * corner.y.0 + translate_x),
-                ScaledPixels(yx * corner.x.0 + yy * corner.y.0 + translate_y),
-            )
-        });
+        ];
+        let corners = if self.is_affine() {
+            let [[xx, xy], [yx, yy]] = self.rotation_scale;
+            let [translate_x, translate_y] = self.translation;
+            corners.map(|corner| {
+                Point::new(
+                    ScaledPixels(xx * corner.x.0 + xy * corner.y.0 + translate_x),
+                    ScaledPixels(yx * corner.x.0 + yy * corner.y.0 + translate_y),
+                )
+            })
+        } else {
+            let mut behind = false;
+            let corners = corners.map(|corner| {
+                let (x, y, w) = self.project_point(corner.x.0, corner.y.0);
+                behind |= !(w > MIN_W);
+                Point::new(ScaledPixels(x), ScaledPixels(y))
+            });
+            if behind {
+                const FAR: f32 = 1e9;
+                return Bounds::from_corners(
+                    Point::new(ScaledPixels(-FAR), ScaledPixels(-FAR)),
+                    Point::new(ScaledPixels(FAR), ScaledPixels(FAR)),
+                );
+            }
+            corners
+        };
         let [first, rest @ ..] = corners;
         let top_left = rest.iter().fold(first, |min, corner| min.min(corner));
         let bottom_right = rest.iter().fold(first, |max, corner| max.max(corner));
         Bounds::from_corners(top_left, bottom_right)
     }
 
-    /// Apply transformation to a point, mainly useful for debugging
+    /// How many device pixels a pixel along each local axis covers at `point`: the lengths of
+    /// the images of the axes there. Constant unless it projects; `[1, 1]` behind the viewer.
+    pub fn axis_scales_at(&self, point: Point<ScaledPixels>) -> [f32; 2] {
+        let [[xx, xy], [yx, yy]] = self.rotation_scale;
+        if self.is_affine() {
+            return [xx.hypot(yx), xy.hypot(yy)];
+        }
+        let (x, y, w) = self.project_point(point.x.0, point.y.0);
+        if !(w > MIN_W) {
+            return [1.0, 1.0];
+        }
+        // The derivative of (A p + t) / w(p): (A - projected ⊗ perspective) / w.
+        let [px, py] = self.perspective;
+        [
+            (xx - x * px).hypot(yx - y * px) / w,
+            (xy - x * py).hypot(yy - y * py) / w,
+        ]
+    }
+
+    /// How much it scales areas at `point`. Constant unless it projects; one behind the viewer.
+    pub fn area_scale_at(&self, point: Point<ScaledPixels>) -> f32 {
+        let [[xx, xy], [yx, yy]] = self.rotation_scale;
+        if self.is_affine() {
+            return (xx * yy - xy * yx).abs();
+        }
+        let (x, y, w) = self.project_point(point.x.0, point.y.0);
+        if !(w > MIN_W) {
+            return 1.0;
+        }
+        let [px, py] = self.perspective;
+        ((xx - x * px) * (yy - y * py) - (xy - x * py) * (yx - y * px)).abs() / (w * w)
+    }
+
+    /// Whether `point` is in front of the viewer (always, unless it projects).
+    pub fn is_in_front(&self, point: Point<f32>) -> bool {
+        self.perspective[0] * point.x + self.perspective[1] * point.y + self.w > MIN_W
+    }
+
+    /// Apply transformation to a point, mainly useful for debugging. A point behind the
+    /// viewer (see [`Self::is_in_front`]) lands nowhere meaningful.
     pub fn apply(&self, point: Point<Pixels>) -> Point<Pixels> {
+        if !self.is_affine() {
+            let (x, y, _) = self.project_point(point.x.0, point.y.0);
+            return Point::new(x.into(), y.into());
+        }
         let input = [point.x.0, point.y.0];
         let mut output = self.translation;
         for (i, output_cell) in output.iter_mut().enumerate() {
@@ -138,6 +265,162 @@ impl TransformationMatrix {
             }
         }
         Point::new(output[0].into(), output[1].into())
+    }
+}
+
+fn multiply<const N: usize>(a: [[f32; N]; N], b: [[f32; N]; N]) -> [[f32; N]; N] {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| (0..N).map(|k| a[row][k] * b[k][column]).sum())
+    })
+}
+
+/// A CSS 3D transformation: a 4×4 matrix acting on points `(x, y, z, 1)`, in device pixels,
+/// with `z` toward the viewer.
+///
+/// Elements compose these to place themselves in 3D, then [`Self::project`] drops `z` to draw
+/// on the screen. [`Self::flatten`] does what CSS does to an element that doesn't preserve 3D
+/// (`transform-style: flat`): its children are drawn on its plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformationMatrix3d {
+    /// Row-major.
+    rows: [[f32; 4]; 4],
+}
+
+impl Default for TransformationMatrix3d {
+    fn default() -> Self {
+        Self::unit()
+    }
+}
+
+impl From<TransformationMatrix> for TransformationMatrix3d {
+    /// The 2D transformation of the plane `z = 0`, leaving `z` as it is.
+    fn from(matrix: TransformationMatrix) -> Self {
+        let [[xx, xy], [yx, yy]] = matrix.rotation_scale;
+        let [tx, ty] = matrix.translation;
+        let [px, py] = matrix.perspective;
+        Self {
+            rows: [
+                [xx, xy, 0.0, tx],
+                [yx, yy, 0.0, ty],
+                [0.0, 0.0, 1.0, 0.0],
+                [px, py, 0.0, matrix.w],
+            ],
+        }
+    }
+}
+
+impl TransformationMatrix3d {
+    /// The unit matrix, has no effect.
+    pub fn unit() -> Self {
+        Self::from(TransformationMatrix::unit())
+    }
+
+    /// Applies `other` first, then `self`.
+    pub fn compose(self, other: Self) -> Self {
+        Self {
+            rows: multiply(self.rows, other.rows),
+        }
+    }
+
+    /// Move the origin by `(x, y, z)`.
+    pub fn translate(self, x: f32, y: f32, z: f32) -> Self {
+        let mut other = Self::unit();
+        other.rows[0][3] = x;
+        other.rows[1][3] = y;
+        other.rows[2][3] = z;
+        self.compose(other)
+    }
+
+    /// Scale around the origin.
+    pub fn scale(self, x: f32, y: f32, z: f32) -> Self {
+        let mut other = Self::unit();
+        other.rows[0][0] = x;
+        other.rows[1][1] = y;
+        other.rows[2][2] = z;
+        self.compose(other)
+    }
+
+    /// Rotate around the x axis, like CSS `rotateX()`: a positive angle tips the top away.
+    pub fn rotate_x(self, angle: Radians) -> Self {
+        let (sin, cos) = angle.0.sin_cos();
+        let mut other = Self::unit();
+        other.rows[1][1] = cos;
+        other.rows[1][2] = -sin;
+        other.rows[2][1] = sin;
+        other.rows[2][2] = cos;
+        self.compose(other)
+    }
+
+    /// Rotate around the y axis, like CSS `rotateY()`: a positive angle turns the right side
+    /// away.
+    pub fn rotate_y(self, angle: Radians) -> Self {
+        let (sin, cos) = angle.0.sin_cos();
+        let mut other = Self::unit();
+        other.rows[0][0] = cos;
+        other.rows[0][2] = sin;
+        other.rows[2][0] = -sin;
+        other.rows[2][2] = cos;
+        self.compose(other)
+    }
+
+    /// Clockwise rotation around the z axis, like [`TransformationMatrix::rotate`].
+    pub fn rotate_z(self, angle: Radians) -> Self {
+        self.compose(TransformationMatrix::unit().rotate(angle).into())
+    }
+
+    /// A viewer `distance` away from the plane `z = 0`, in front of the origin, like CSS
+    /// `perspective()`: what's nearer is shown larger.
+    pub fn perspective(self, distance: f32) -> Self {
+        let mut other = Self::unit();
+        other.rows[3][2] = -1.0 / distance;
+        self.compose(other)
+    }
+
+    /// Drops what it does to and with `z`, as CSS does to an element that doesn't preserve 3D:
+    /// what's drawn after it is drawn on its plane.
+    pub fn flatten(mut self) -> Self {
+        for i in 0..4 {
+            self.rows[2][i] = 0.0;
+            self.rows[i][2] = 0.0;
+        }
+        self.rows[2][2] = 1.0;
+        self
+    }
+
+    /// The transformation of the plane `z = 0` onto the screen.
+    pub fn project(&self) -> TransformationMatrix {
+        let [[xx, xy, _, tx], [yx, yy, _, ty], _, [px, py, _, w]] = self.rows;
+        TransformationMatrix::from_rows([[xx, xy, tx], [yx, yy, ty], [px, py, w]])
+    }
+
+    /// Whether the back of the plane `z = 0` faces the viewer, like CSS
+    /// `backface-visibility` decides: its normal, transformed, points away.
+    pub fn faces_away(&self) -> bool {
+        let rows = self.rows.map(|row| row.map(f64::from));
+        // The determinant of `rows` without row `skip_row` and column `skip_column`.
+        let minor = |skip_row: usize, skip_column: usize| {
+            let pick = |skip: usize| {
+                let mut kept = [0; 3];
+                for (slot, index) in (0..4).filter(|&i| i != skip).enumerate() {
+                    kept[slot] = index;
+                }
+                kept
+            };
+            let (r, c) = (pick(skip_row), pick(skip_column));
+            let m = |row: usize, column: usize| rows[r[row]][c[column]];
+            m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
+                - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
+                + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0))
+        };
+        let determinant: f64 = (0..4)
+            .map(|column| {
+                let sign = if column % 2 == 0 { 1.0 } else { -1.0 };
+                sign * rows[0][column] * minor(0, column)
+            })
+            .sum();
+        // The normal (0, 0, 1) transformed has the sign of the inverse's (2, 2) entry: its
+        // cofactor over the determinant.
+        minor(2, 2) * determinant < 0.0
     }
 }
 
@@ -440,5 +723,89 @@ impl From<Transformation> for TimedTransformation {
         Self::new(Duration::ZERO)
             .from(transformation)
             .to(transformation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: Point<Pixels>, b: (f32, f32)) -> bool {
+        (a.x.0 - b.0).abs() < 1e-3 && (a.y.0 - b.1).abs() < 1e-3
+    }
+
+    #[test]
+    fn perspective_foreshortens_what_turns_away() {
+        // A viewer 100 px in front of the origin; the plane turned 60° about the y axis.
+        let matrix = TransformationMatrix3d::unit()
+            .perspective(100.)
+            .rotate_y(Radians(60f32.to_radians()))
+            .project();
+        assert!(!matrix.is_affine());
+        // x = 10 turns to (5, z = -8.66): w = 1.0866, so it lands at 5 / 1.0866.
+        assert!(near(matrix.apply(point(px(10.), px(4.))), (4.6015, 3.6812)));
+        // The near side (x < 0) is larger than the far side.
+        let far = matrix.apply(point(px(10.), px(10.)));
+        let near_side = matrix.apply(point(px(-10.), px(10.)));
+        assert!(near_side.y.0 > far.y.0);
+    }
+
+    #[test]
+    fn composing_with_flat_transformations_stays_affine() {
+        let flat = TransformationMatrix3d::unit()
+            .perspective(500.)
+            .translate(3., 4., 0.)
+            .rotate_z(Radians(0.5))
+            .project();
+        assert!(flat.is_affine());
+        assert_eq!(
+            flat,
+            TransformationMatrix::unit()
+                .translate(point(ScaledPixels(3.), ScaledPixels(4.)))
+                .rotate(Radians(0.5))
+        );
+    }
+
+    #[test]
+    fn only_a_turned_back_faces_away() {
+        let turned = |degrees: f32| {
+            TransformationMatrix3d::unit()
+                .perspective(800.)
+                .rotate_y(Radians(degrees.to_radians()))
+        };
+        assert!(!turned(30.).faces_away());
+        assert!(turned(120.).faces_away());
+        assert!(turned(180.).faces_away());
+        assert!(!turned(360.).faces_away());
+        // A mirror isn't a back: CSS shows scale(-1) content.
+        assert!(
+            !TransformationMatrix3d::unit()
+                .scale(-1., 1., 1.)
+                .faces_away()
+        );
+        // A flattened mirror above doesn't turn the back of what's turned under it.
+        let mirrored = TransformationMatrix3d::unit().scale(-1., 1., 1.).flatten();
+        assert!(mirrored.compose(turned(150.)).faces_away());
+    }
+
+    #[test]
+    fn bounds_reaching_behind_the_viewer_are_unbounded() {
+        // Tipped toward a viewer 100 px away, the top of a 300 px tall box passes behind it.
+        let matrix = TransformationMatrix3d::unit()
+            .perspective(100.)
+            .rotate_x(Radians(-70f32.to_radians()))
+            .project();
+        let bounds = Bounds::new(
+            point(ScaledPixels(-50.), ScaledPixels(-300.)),
+            size(ScaledPixels(100.), ScaledPixels(300.)),
+        );
+        let transformed = matrix.transform_bounds(bounds);
+        assert!(transformed.size.width.0 >= 1e9 && transformed.size.height.0 >= 1e9);
+        // Its bottom part alone, in front of the viewer, is bounded.
+        let bottom = Bounds::new(
+            point(ScaledPixels(-50.), ScaledPixels(-50.)),
+            size(ScaledPixels(100.), ScaledPixels(50.)),
+        );
+        assert!(matrix.transform_bounds(bottom).size.width.0 < 1e4);
     }
 }

@@ -277,6 +277,9 @@ fn offscreen_items<'a>(
 
 /// The bounds of a backdrop blur's transformed box, which it reads.
 fn backdrop_bounds(blur: &BackdropBlur) -> Bounds<ScaledPixels> {
+    if !blur.transformation.is_affine() {
+        return blur.transformation.transform_bounds(blur.bounds);
+    }
     let [[xx, xy], [yx, yy]] = blur.transformation.rotation_scale;
     let [tx, ty] = blur.transformation.translation;
     let bounds = blur.bounds;
@@ -2130,6 +2133,9 @@ impl WgpuRendererCore {
             corner_radii: [0.; 4],
             rotation_scale: [[1., 0.], [0., 1.]],
             translation: [0., 0.],
+            perspective: [0., 0.],
+            w: 1.,
+            pad: 0.,
             region_origin: region_origin.map(|side| side as f32),
             region_size: region_size.map(|side| side as f32),
             level_scale,
@@ -2236,6 +2242,9 @@ impl WgpuRendererCore {
             ],
             rotation_scale: blur.transformation.rotation_scale,
             translation: blur.transformation.translation,
+            perspective: blur.transformation.perspective,
+            w: blur.transformation.w,
+            pad: 0.,
             region_origin: [left as f32, top as f32],
             region_size: blurred.size.map(|side| side as f32),
             level_scale: blurred.scale,
@@ -4089,15 +4098,15 @@ mod tests {
 
     #[test]
     fn webgl_record_sizes_match_shader_word_strides() {
-        assert_eq!(std::mem::size_of::<Quad>(), 48 * 4);
-        assert_eq!(std::mem::size_of::<Shadow>(), 34 * 4);
+        assert_eq!(std::mem::size_of::<Quad>(), 52 * 4);
+        assert_eq!(std::mem::size_of::<Shadow>(), 38 * 4);
         assert_eq!(std::mem::size_of::<PathTile>(), 14 * 4);
         assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
         assert_eq!(std::mem::size_of::<PathPaint>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<Underline>(), 22 * 4);
-        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 30 * 4);
+        assert_eq!(std::mem::size_of::<Underline>(), 26 * 4);
+        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 34 * 4);
     }
 
     #[test]
@@ -4170,6 +4179,9 @@ mod tests {
             transformation: TransformationMatrix {
                 rotation_scale: [[34.0, 35.0], [36.0, 37.0]],
                 translation: [38.0, 39.0],
+                perspective: [40.0, 41.0],
+                w: 42.0,
+                pad: 43.0,
             },
             pad: [0; 2],
         };
@@ -4225,6 +4237,10 @@ mod tests {
                 37.0_f32.to_bits(),
                 38.0_f32.to_bits(),
                 39.0_f32.to_bits(),
+                40.0_f32.to_bits(),
+                41.0_f32.to_bits(),
+                42.0_f32.to_bits(),
+                43.0_f32.to_bits(),
                 0,
                 0,
             ]
