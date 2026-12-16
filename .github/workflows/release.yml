@@ -1,0 +1,123 @@
+# Builds, smoke-tests and packages gve for each platform. A `v*` tag push also uploads
+# the packages to that tag's GitHub release (create the release, draft or not, first).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # BtbN's static GPL builds (Linux and Windows). Ubuntu 22.04's ffmpeg is 4.4; gve needs 7+.
+  FFMPEG_LINUX: ffmpeg-n8.1-latest-linux64-gpl-8.1
+  FFMPEG_WINDOWS: ffmpeg-n8.1-latest-win64-gpl-8.1
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-linux, os: ubuntu-22.04, exe: "" }
+          - { target: aarch64-macos, os: macos-14, exe: "" }
+          - { target: x86_64-windows, os: windows-latest, exe: ".exe" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package name
+        id: name
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version=$GITHUB_REF_NAME; else version=dev-${GITHUB_SHA::7}; fi
+          echo "dir=gve-$version-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # Build: GPUI's X11 platform, fonts, ALSA (cpal). Smoke test: lavapipe (software Vulkan).
+          sudo apt-get install -y libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libasound2-dev mesa-vulkan-drivers libvulkan1
+          curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$FFMPEG_LINUX.tar.xz" | tar xJ
+          echo "$PWD/$FFMPEG_LINUX/bin" >> "$GITHUB_PATH"
+
+      - name: macOS packages
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Windows packages
+        if: runner.os == 'Windows'
+        run: |
+          curl -fsSLo ffmpeg.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$FFMPEG_WINDOWS.zip"
+          7z x -bso0 ffmpeg.zip
+          cygpath -w "$PWD/$FFMPEG_WINDOWS/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: cargo build --release --locked -p gve
+
+      - name: Strip
+        if: runner.os != 'Windows'
+        run: strip target/release/gve
+
+      - name: Smoke test
+        run: |
+          gve="$PWD/target/release/gve${{ matrix.exe }}"
+          mkdir smoke && cd smoke
+          "$gve" --version
+          "$gve" new p --template explainer
+          "$gve" check p/scene.tsx
+          "$gve" render p/scene.tsx -o p.mp4 --range 0..30
+          ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,pix_fmt,nb_frames -of compact p.mp4
+          "$gve" frame p/scene.tsx --t 5 -o f.png
+
+      - name: Package
+        id: package
+        run: |
+          dir=${{ steps.name.outputs.dir }}
+          mkdir "$dir"
+          cp "target/release/gve${{ matrix.exe }}" README.md LICENSE-APACHE LICENSE-MIT "$dir/"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            asset=$dir.zip
+            7z a -bso0 -tzip "$asset" "$dir"
+          else
+            asset=$dir.tar.gz
+            tar czf "$asset" "$dir"
+          fi
+          if command -v sha256sum >/dev/null; then sha256sum "$asset"; else shasum -a 256 "$asset"; fi > "$asset.sha256"
+          cat "$asset.sha256"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.dir }}
+          path: |
+            ${{ steps.package.outputs.asset }}
+            ${{ steps.package.outputs.asset }}.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frame-${{ matrix.target }}
+          path: smoke/f.png
+
+      - name: Upload to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          gh release upload "$GITHUB_REF_NAME" --clobber
+          "${{ steps.package.outputs.asset }}" "${{ steps.package.outputs.asset }}.sha256"
