@@ -205,6 +205,10 @@ impl WgpuContext {
         // macOS wgpu is built with only its Metal backend (default features).
         let backends = if cfg!(target_os = "macos") {
             wgpu::Backends::METAL
+        } else if cfg!(target_os = "windows") {
+            // Every Windows 10+ machine has DX12, with WARP as a software adapter when
+            // there's no GPU.
+            wgpu::Backends::DX12
         } else {
             wgpu::Backends::VULKAN | wgpu::Backends::GL
         };
