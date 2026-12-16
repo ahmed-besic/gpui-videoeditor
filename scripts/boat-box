@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build machines on boat.dev for GVE builders, so builds don't run on the small VM.
+# Rules: default size (4 vCPU, 8 GB), at most 2 boxes per agent, each stops after
+# 30 min without a boat-box command, and every agent deletes its boxes when done.
+#   scripts/boat-box new <agent>            start a box from the gve-dev snapshot; prints its id
+#   scripts/boat-box sync <id> [dir]        copy a checkout (git-tracked files) to ~/gve on the box
+#   scripts/boat-box run <id> <command>     run a shell command in ~/gve on the box
+#   scripts/boat-box get <id> <remote> <local>   copy a file back (e.g. a rendered frame)
+#   scripts/boat-box rm <id>... | --agent <agent>   delete boxes
+#   scripts/boat-box list                   all GVE boxes
+set -euo pipefail
+boat() { /home/ahmed/.ascii/bin/boat --no-update "$@"; }
+idle=1800
+keepalive() { boat extend "$1" --ttl "$idle" --json >/dev/null; }
+
+case "${1:-}" in
+  new)
+    agent=${2:?agent name}
+    count=$(boat list --label "agent=$agent" --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["sandboxes"]))')
+    (( count < 2 )) || { echo "agent $agent already has $count boxes (max 2)" >&2; exit 1; }
+    boat new --from gve-dev --type default --ttl "$idle" --label project=gve --label "agent=$agent" \
+      --name "gve-$agent" --json | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' ;;
+  sync)
+    keepalive "$2"; boat push "$2" "${3:-.}" --to /home/user/gve >/dev/null ;;
+  run)
+    id=$2; shift 2; keepalive "$id"
+    boat ssh "$id" -- "cd ~/gve && export PATH=\$HOME/.local/bin:\$PATH && $*" ;;
+  get)
+    keepalive "$2"; boat scp "$2:$3" "$4" ;;
+  rm)
+    if [[ "${2:-}" == --agent ]]; then boat delete --label "agent=${3:?agent name}" --yes
+    else shift; for id in "$@"; do boat delete "$id" --yes; done; fi ;;
+  list)
+    boat list --label project=gve ;;
+  *) sed -n 2,11p "$0"; exit 1 ;;
+esac

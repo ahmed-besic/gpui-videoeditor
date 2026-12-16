@@ -64,7 +64,7 @@ pub struct Parsed {
 - `meta.fps` is a number and may be fractional (29.97, 23.976). Frame `i` is at `t = i / fps`.
 
 ## Build rules
-- Every cargo command goes through `scripts/cargo-gate` and uses `--release` (one profile, one GPUI compile; the disk is small). One shared target dir (repo `/target`). The machine has 8 GB RAM and a software GPU (llvmpipe).
+- Builders build and test on boat.dev through `scripts/boat-box` (default boxes from the `gve-dev` snapshot, at most 2 per agent, 30 min idle stop, deleted when done). On the VM, every cargo command goes through `scripts/cargo-gate` and uses `--release` (one profile, one GPUI compile; the disk is small). One shared target dir (repo `/target`). The machine has 8 GB RAM and a software GPU (llvmpipe).
 - Fonts: bundled or project `fonts/` only, never system fonts.
 - GPUI is vendored in `vendor/gpui`. Patches land as separate commits there.
 - Performance budget: every merge runs `scripts/bench-check`. More than 10% slower than `bench/baseline.txt` blocks the merge, unless the change adds a feature that inherently costs time and the commit records a new baseline (`--update`) with the reason.
