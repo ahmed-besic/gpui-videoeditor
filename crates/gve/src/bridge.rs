@@ -79,11 +79,10 @@ pub struct Measured {
     pub mask: Bounds<Pixels>,
     /// The nearest ancestor that clips its content.
     pub clipper: Option<usize>,
-    /// Its own opacity times its ancestors'; 0 if it's not drawn because its back faces the
-    /// viewer (`backface-hidden`).
+    /// Its own opacity times its ancestors'; 0 if it's `unseen`.
     pub opacity: f32,
-    /// Not drawn because its back faces the viewer, or an ancestor's does.
-    pub turned_away: bool,
+    /// Why it isn't drawn, or isn't measured, under a 3D transform (its own or an ancestor's).
+    pub unseen: Option<Unseen>,
     /// Text drawn shorter than written (`truncate`, `line-clamp-*`).
     pub truncated: bool,
     /// It clips its content (`overflow-hidden`).
@@ -104,6 +103,15 @@ pub struct Measured {
     pub color: Option<Hsla>,
     /// Text: spans give parts of it their own background.
     pub spans_paint: bool,
+}
+
+/// Why a box under a 3D transform isn't checked: checks treat it as not drawn.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Unseen {
+    /// Its back faces the viewer, and it (or an ancestor) is `backface-hidden`.
+    TurnedAway,
+    /// Part of it is behind the viewer, so its projected bounds are unbounded.
+    BehindViewer,
 }
 
 /// What an element paints behind its children.
@@ -146,11 +154,30 @@ impl Probe {
                 (transformation.matrix, transformation.hidden)
             },
         );
-        // The bounds of the transformed (projected) box.
+        let mask = window.content_mask().bounds;
+        let behind = |bounds: Bounds<Pixels>| {
+            let bounds = bounds.scale(scale);
+            [
+                bounds.origin,
+                bounds.top_right(),
+                bounds.bottom_left(),
+                bounds.bottom_right(),
+            ]
+            .iter()
+            .any(|corner| !transform.is_in_front(corner.map(|v| v.0)))
+        };
+        let behind_viewer = !transform.is_affine()
+            && (behind(layout) || lines.as_ref().is_some_and(|l| behind(l.ink)));
+        // The bounds of the transformed (projected) box. One reaching behind the viewer is
+        // unbounded: it's reported as its clip instead.
         let to_window = |bounds: Bounds<Pixels>| {
-            transform
+            let projected = transform
                 .transform_bounds(bounds.scale(scale))
-                .map(|v| px(v.0 / scale))
+                .map(|v| px(v.0 / scale));
+            match behind_viewer {
+                true => projected.intersect(&mask),
+                false => projected,
+            }
         };
         let style = self.style.as_deref();
         let clips = style.is_some_and(|s| {
@@ -178,6 +205,11 @@ impl Probe {
         let mut log = self.probes.borrow_mut();
         let parent = log.stack.last().copied();
         let above = parent.map(|i| &log.boxes[i]);
+        let unseen = match (hidden, behind_viewer) {
+            (true, _) => Some(Unseen::TurnedAway),
+            (_, true) => Some(Unseen::BehindViewer),
+            _ => above.and_then(|a| a.unseen),
+        };
         let measured = Measured {
             path: self.path.clone(),
             segment: self.segment.clone(),
@@ -189,15 +221,15 @@ impl Probe {
             bounds: to_window(layout),
             ink: lines.as_ref().map(|l| to_window(l.ink)),
             ink_layout: lines.as_ref().map(|l| l.ink),
-            mask: window.content_mask().bounds,
+            mask,
             clipper: above.and_then(|a| if a.clips { parent } else { a.clipper }),
-            opacity: match hidden {
-                true => 0.,
-                false => {
+            unseen,
+            opacity: match unseen {
+                Some(_) => 0.,
+                None => {
                     above.map_or(1., |a| a.opacity) * style.and_then(|s| s.opacity).unwrap_or(1.)
                 }
             },
-            turned_away: hidden || above.is_some_and(|a| a.turned_away),
             truncated: lines.as_ref().is_some_and(|l| l.truncated),
             clips,
             rotated_clip: clips && (xy.abs() > 1e-4 || yx.abs() > 1e-4 || !transform.is_affine()),

@@ -245,6 +245,21 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
+            "a strip turned into the distance, past the viewer",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               export default () => (
+                 <div class="size-full bg-slate-900 text-white perspective-[300px]">
+                   <div class="absolute left-[-480px] top-[60px] flex w-[1600px] flex-col gap-2 rotate-y-[50deg] bg-slate-700 p-4">
+                     <p class="text-4xl">The first row of a long credits strip</p>
+                     <p class="text-4xl">The second row of a long credits strip</p>
+                     <p class="text-4xl">The third row of a long credits strip</p>
+                   </div>
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
             "a progress bar inset from both sides",
             r#"import { ProgressBar } from "gve/kit"
                export const meta = { width: 1080, height: 1920, fps: 30, duration: 2 }

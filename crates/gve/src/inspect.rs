@@ -4,7 +4,7 @@
 use gpui::{Bounds, Pixels, Size, point, px};
 use serde::Serialize;
 
-use crate::bridge::Measured;
+use crate::bridge::{Measured, Unseen};
 
 /// What can be wrong with a box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -87,10 +87,16 @@ pub fn issues(boxes: &[Measured], index: usize, canvas: Size<f32>) -> Vec<Issue>
     if b.layout.size.width < px(0.5) || b.layout.size.height < px(0.5) {
         issue(Flag::ZeroSize, "has no area".into());
     }
-    if b.turned_away {
+    if b.unseen == Some(Unseen::TurnedAway) {
         issue(
             Flag::Transparent,
             "isn't drawn: its back faces the viewer (backface-hidden)".into(),
+        );
+    } else if b.unseen == Some(Unseen::BehindViewer) {
+        issue(
+            Flag::Transparent,
+            "reaches behind the viewer, so it isn't measured (only what's in front is drawn)"
+                .into(),
         );
     } else if b.opacity < 1e-3 {
         issue(Flag::Transparent, "has opacity 0".into());
