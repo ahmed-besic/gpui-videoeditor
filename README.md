@@ -46,6 +46,8 @@ gve render scene.tsx -o hello.mp4
 
 ### Studio
 
+![Studio playing the product-launch template; the chart's title and last bar change live when scene.tsx is saved](docs/media/studio.webp)
+
 | Preview with timeline | Errors show over the last good frame |
 |---|---|
 | ![Studio playing the explainer template, with the timeline of its sections](docs/media/studio-07-playing-3s.png) | ![Studio showing a syntax error with the source line, over the last good frame](docs/media/studio-04-syntax-error-overlay.png) |
