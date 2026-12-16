@@ -2,6 +2,7 @@
 .x43/
 /out/
 /bench/hyperframes/.hyperframes/
+/bench/hyperframes-explainer/.hyperframes/
 x43.json
 .claude/
 *.actual.png

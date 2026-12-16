@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <!-- HyperFrames serves this pinned GSAP from its own vendored copy; no network at render time. -->
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <!--
+      templates/explainer/scene.tsx (GVE), ported by hand to HTML/CSS/GSAP: same fonts, sizes,
+      colors (Tailwind v4 oklch), layout, timings and easings. GVE's Easing.out(cubic) is GSAP's
+      power2.out, inOut(cubic) is power2.inOut, inOut(quad) is power1.inOut. Scene windows follow
+      <TransitionSeries>: Title 0-3.8, Points 3.2-11.4, Chart 10.8-15, Outro 14.4-19 (0.6 s overlaps).
+    -->
+    <style>
+      @font-face { font-family: "IBM Plex Sans"; font-weight: 400; src: url("assets/fonts/IBMPlexSans-Regular.ttf"); }
+      @font-face { font-family: "IBM Plex Sans"; font-weight: 600; src: url("assets/fonts/IBMPlexSans-SemiBold.ttf"); }
+      @font-face { font-family: "IBM Plex Sans"; font-weight: 700; src: url("assets/fonts/IBMPlexSans-Bold.ttf"); }
+      @font-face { font-family: "Lilex"; font-weight: 400; src: url("assets/fonts/Lilex-Regular.ttf"); }
+      :root {
+        --sky-300: oklch(0.828 0.111 230.318);
+        --sky-400: oklch(0.746 0.16 232.661);
+        --amber-400: oklch(0.828 0.189 84.429);
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+      #root { position: relative; width: 100%; height: 100%; color: #fff; font-family: "IBM Plex Sans"; overflow: hidden; }
+      .layer { position: absolute; inset: 0; }
+
+      /* <Background preset="grid">: a drifting two-stop gradient under a panning SVG grid. */
+      #bg { --angle: 160deg; background: linear-gradient(var(--angle), #020617, #172554); overflow: hidden; }
+      #grid { position: absolute; left: 0; top: 0; }
+
+      /* <TitleCard> */
+      .title-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 0 8% 8%; text-align: center; }
+      .eyebrow { font-size: 24px; line-height: 1.3333; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--sky-400); }
+      .headline { font-size: 96px; line-height: 1.25; font-weight: 700; }
+      .subtitle { font-size: 36px; line-height: 1.1111; color: rgb(255 255 255 / 0.7); }
+
+      /* <KineticText>: one flex item per word, so each can move. */
+      .kinetic { display: flex; flex-wrap: wrap; justify-content: center; font-weight: 700; line-height: 1.25; }
+      .kinetic > span { white-space: pre; }
+
+      /* Points */
+      .points { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 64px; padding: 0 8% 8%; }
+      .cards { display: flex; gap: 40px; width: 100%; }
+      .card { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 24px; padding: 40px; border-radius: 24px; background: rgb(255 255 255 / 0.05); border: 1px solid rgb(255 255 255 / 0.1); }
+      .icon { width: 80px; height: 80px; border-radius: 16px; background: oklch(0.746 0.16 232.661 / 0.15); color: var(--sky-300); display: flex; align-items: center; justify-content: center; }
+      .icon svg { width: 44px; height: 44px; }
+      .card-title { font-size: 36px; line-height: 1.1111; font-weight: 700; }
+      .card-body { font-size: 24px; line-height: 1.5; color: rgb(255 255 255 / 0.7); }
+
+      /* Chart: <BarChart data={weekly} highlight={3} delay={0.5} class="h-[600px]" /> */
+      .chart-scene { display: flex; flex-direction: column; padding: 6% 8% 0; gap: 32px; }
+      .chart-title { font-size: 48px; line-height: 1; font-weight: 700; }
+      .chart { display: flex; flex-direction: column; width: 100%; height: 600px; padding-left: 176px; }
+      .plot { position: relative; flex: 1 1 0%; }
+      .gridline { position: absolute; left: 0; right: 0; height: 0; }
+      .gridline > .rule { position: absolute; left: 0; right: 0; height: 1px; background: rgb(255 255 255 / 0.15); }
+      .gridline > .tick { position: absolute; right: 100%; margin-right: 20px; top: -20px; height: 40px; width: 144px; display: flex; align-items: center; justify-content: flex-end; font-size: 24px; line-height: 1.3333; color: rgb(255 255 255 / 0.5); font-variant-numeric: tabular-nums; }
+      .bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 40px; padding: 0 24px; }
+      .column { position: relative; flex: 1 1 0%; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+      .bar { width: 100%; height: 0%; border-radius: 16px 16px 0 0; background: var(--sky-400); }
+      .bar.highlight { background: var(--amber-400); }
+      .value { position: absolute; left: 0; right: 0; top: 100%; height: 48px; margin-top: -64px; display: flex; justify-content: center; font-size: 30px; line-height: 1.2; font-weight: 700; opacity: 0; }
+      .steady { position: relative; display: inline-flex; font-variant-numeric: tabular-nums; }
+      .steady > .widest { visibility: hidden; } /* sizes the box to the widest value */
+      .steady > .count { position: absolute; right: 0; top: 0; white-space: nowrap; }
+      .labels { display: flex; gap: 40px; padding: 20px 24px 0; height: 64px; }
+      .labels > div { flex: 1 1 0%; text-align: center; font-size: 24px; line-height: 1.3333; color: rgb(255 255 255 / 0.7); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+      /* Outro */
+      .outro { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px; padding-bottom: 8%; }
+      .outro .big { font-size: 96px; }
+      .outro .cmd { font-family: "Lilex"; font-weight: 400; font-size: 36px; color: var(--sky-300); }
+
+      /* <Captions look="karaoke" maxChars={42} maxGap={0.25} class="bottom-[5%] text-5xl gap-x-3" highlightClass="text-sky-300" /> */
+      .caption { position: absolute; left: 0; right: 0; bottom: 5%; padding: 0 8%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; column-gap: 12px; row-gap: 8px; font-size: 48px; line-height: 1.25; font-weight: 700; }
+
+      /* <ProgressBar class="absolute top-0 inset-x-0 h-1.5 rounded-none bg-white/10" barClass="bg-sky-400 rounded-none" /> */
+      #progress { position: absolute; top: 0; left: 0; right: 0; height: 6px; background: rgb(255 255 255 / 0.1); overflow: hidden; }
+      #progress-fill { width: 100%; height: 100%; background: var(--sky-400); transform-origin: 0 50%; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="19" data-width="1920" data-height="1080"
+      data-layout-allow-overflow data-layout-allow-overlap>
+      <div id="bg" class="layer">
+        <svg id="grid" width="2080" height="1240" viewBox="0 0 2080 1240">
+          <defs>
+            <pattern id="tile" width="80" height="80" patternUnits="userSpaceOnUse">
+              <path d="M80 0H0V80" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="2" />
+            </pattern>
+          </defs>
+          <rect width="2080" height="1240" fill="url(#tile)" />
+        </svg>
+      </div>
+
+      <div id="scene-title" class="clip layer" data-start="0" data-duration="3.8" data-track-index="1">
+        <div id="title-layer" class="layer title-card">
+          <div id="title-eyebrow" class="eyebrow">Explainer</div>
+          <div id="title-headline" class="headline">How GVE makes videos</div>
+          <div id="title-subtitle" class="subtitle">Code in, MP4 out</div>
+        </div>
+      </div>
+
+      <div id="scene-points" class="clip layer" data-start="3.2" data-duration="8.2" data-track-index="2">
+        <div id="points-layer" class="layer points">
+          <div class="kinetic" style="font-size: 60px">
+            <span class="word" data-at="3.6">Three&nbsp;</span><span class="word" data-at="3.68">ideas</span>
+          </div>
+          <div class="cards">
+            <div class="card" data-at="4.0">
+              <div class="icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14" /></svg>
+              </div>
+              <div class="card-title">Write TSX</div>
+              <div class="card-body">Each scene is a component with Tailwind classes.</div>
+            </div>
+            <div class="card" data-at="6.6">
+              <div class="icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" /></svg>
+              </div>
+              <div class="card-title">Pure time</div>
+              <div class="card-body">Every frame is a function of t, in seconds.</div>
+            </div>
+            <div class="card" data-at="9.4">
+              <div class="icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM10 9l5 3-5 3z" /></svg>
+              </div>
+              <div class="card-title">Render</div>
+              <div class="card-body">One native binary turns it into an MP4.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scene-chart" class="clip layer" data-start="10.8" data-duration="4.2" data-track-index="1">
+        <div id="chart-layer" class="layer chart-scene">
+          <div class="chart-title">Videos shipped per week</div>
+          <div class="chart">
+            <div class="plot">
+              <div id="chart-grid" class="layer" style="opacity: 0">
+                <div class="gridline" style="top: 100%"><div class="rule"></div><div class="tick">0</div></div>
+                <div class="gridline" style="top: 80%"><div class="rule"></div><div class="tick">10</div></div>
+                <div class="gridline" style="top: 60%"><div class="rule"></div><div class="tick">20</div></div>
+                <div class="gridline" style="top: 40%"><div class="rule"></div><div class="tick">30</div></div>
+                <div class="gridline" style="top: 20%"><div class="rule"></div><div class="tick">40</div></div>
+                <div class="gridline" style="top: 0%"><div class="rule"></div><div class="tick">50</div></div>
+              </div>
+              <!-- Axis top is 50 (ticks(0, 46, 4)); each bar grows from 11.3 s + 0.12 s * i. -->
+              <div class="bars">
+                <div class="column" data-value="12" data-at="11.3"><div class="bar"></div><div class="value"><div class="steady"><span class="widest">12</span><div class="count">0</div></div></div></div>
+                <div class="column" data-value="19" data-at="11.42"><div class="bar"></div><div class="value"><div class="steady"><span class="widest">19</span><div class="count">0</div></div></div></div>
+                <div class="column" data-value="31" data-at="11.54"><div class="bar"></div><div class="value"><div class="steady"><span class="widest">31</span><div class="count">0</div></div></div></div>
+                <div class="column" data-value="46" data-at="11.66"><div class="bar highlight"></div><div class="value"><div class="steady"><span class="widest">46</span><div class="count">0</div></div></div></div>
+              </div>
+            </div>
+            <div id="chart-labels" class="labels" style="opacity: 0">
+              <div>Week 1</div><div>Week 2</div><div>Week 3</div><div>Week 4</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scene-outro" class="clip layer" data-start="14.4" data-duration="4.6" data-track-index="2">
+        <div id="outro-layer" class="layer outro">
+          <div class="kinetic big">
+            <span class="word" data-at="14.6">Your&nbsp;</span><span class="word" data-at="14.68">next&nbsp;</span><span class="word" data-at="14.76">video&nbsp;</span><span class="word" data-at="14.84">is&nbsp;</span><span class="word" data-at="14.92">a&nbsp;</span><span class="word" data-at="15">file.</span>
+          </div>
+          <div class="kinetic cmd">
+            <span class="fade" data-at="15.8">gve&nbsp;</span><span class="fade" data-at="15.88">render&nbsp;</span><span class="fade" data-at="15.96">scene.tsx</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Caption pages from paginate(words.json, { maxChars: 42, maxGap: 0.25 }); data-at = word start. -->
+      <div id="cap-1" class="clip caption" data-start="0.4" data-duration="2.8" data-track-index="3">
+        <div data-at="0.4">GVE</div><div data-at="0.81">turns</div><div data-at="1.45">code</div><div data-at="1.98">into</div><div data-at="2.5">video.</div>
+      </div>
+      <div id="cap-2" class="clip caption" data-start="3.8" data-duration="2.5" data-track-index="3">
+        <div data-at="3.8">Write</div><div data-at="4.42">each</div><div data-at="4.94">scene</div><div data-at="5.56">in</div><div data-at="5.85">TSX.</div>
+      </div>
+      <div id="cap-3" class="clip caption" data-start="6.7" data-duration="2.3" data-track-index="3">
+        <div data-at="6.7">Every</div><div data-at="7.11">frame</div><div data-at="7.51">is</div><div data-at="7.71">a</div><div data-at="7.84">function</div><div data-at="8.46">of</div><div data-at="8.65">time.</div>
+      </div>
+      <div id="cap-4" class="clip caption" data-start="9.4" data-duration="2" data-track-index="3">
+        <div data-at="9.4">One</div><div data-at="9.64">native</div><div data-at="10.05">binary</div><div data-at="10.46">renders</div><div data-at="10.93">the</div><div data-at="11.17">MP4.</div>
+      </div>
+      <div id="cap-5" class="clip caption" data-start="11.9" data-duration="3.1" data-track-index="3">
+        <div data-at="11.9">Teams</div><div data-at="12.44">ship</div><div data-at="12.89">more</div><div data-at="13.34">videos</div><div data-at="13.97">every</div><div data-at="14.52">week.</div>
+      </div>
+      <div id="cap-6" class="clip caption" data-start="15.6" data-duration="2.8" data-track-index="3">
+        <div data-at="15.6">Write</div><div data-at="16.13">it.</div><div data-at="16.47">Look</div><div data-at="16.91">at</div><div data-at="17.15">it.</div><div data-at="17.5">Render</div><div data-at="18.12">it.</div>
+      </div>
+
+      <div id="progress"><div id="progress-fill"></div></div>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      const at = (el) => Number(el.dataset.at);
+      const outCubic = "power2.out"; // GSAP powerN is degree N+1: power2 = cubic
+      const inOutCubic = "power2.inOut";
+
+      // Background: angle = 160 + 12 sin(t / 4), as three exact sine-eased quarter/half waves.
+      const q = 2 * Math.PI; // a quarter period, in seconds
+      tl.fromTo("#bg", { "--angle": "160deg" }, { "--angle": "172deg", duration: q, ease: "sine.out" }, 0)
+        .fromTo("#bg", { "--angle": "172deg" }, { "--angle": "148deg", duration: 2 * q, ease: "sine.inOut", immediateRender: false }, q)
+        .fromTo("#bg", { "--angle": "148deg" }, { "--angle": "160deg", duration: q, ease: "sine.in", immediateRender: false }, 3 * q);
+      // Grid pans 12 px/s diagonally, wrapped to one 80 px cell (the SVG is one cell larger each way).
+      const wrap = gsap.utils.unitize((v) => (v % 80) - 80);
+      tl.fromTo("#grid", { x: 0, y: 0 }, { x: 12 * 19, y: 12 * 19, duration: 19, ease: "none", modifiers: { x: wrap, y: wrap } }, 0);
+
+      // Title: eyebrow, headline and subtitle rise in 0.15 s apart (opacity over 0.5 s, y over 0.8 s).
+      [["#title-eyebrow", 0.2, 24], ["#title-headline", 0.35, 48], ["#title-subtitle", 0.5, 32]].forEach(([el, start, distance]) => {
+        tl.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.5, ease: outCubic }, start);
+        tl.fromTo(el, { y: distance }, { y: 0, duration: 0.8, ease: outCubic }, start);
+      });
+
+      // Scene transitions (0.6 s, inOut cubic): slide from right, slide from bottom, crossfade.
+      tl.fromTo("#title-layer", { xPercent: 0 }, { xPercent: -100, duration: 0.6, ease: inOutCubic }, 3.2);
+      tl.fromTo("#points-layer", { xPercent: 100 }, { xPercent: 0, duration: 0.6, ease: inOutCubic }, 3.2);
+      tl.fromTo("#points-layer", { yPercent: 0 }, { yPercent: -100, duration: 0.6, ease: inOutCubic }, 10.8);
+      tl.fromTo("#chart-layer", { yPercent: 100 }, { yPercent: 0, duration: 0.6, ease: inOutCubic }, 10.8);
+      tl.fromTo("#chart-layer", { opacity: 1 }, { opacity: 0, duration: 0.6, ease: inOutCubic }, 14.4);
+      tl.fromTo("#outro-layer", { opacity: 0 }, { opacity: 1, duration: 0.6, ease: inOutCubic }, 14.4);
+
+      // Kinetic words rise (opacity over 0.35 s, y 60 px over 0.6 s); the command fades (0.5 s, inOut quad).
+      document.querySelectorAll(".word").forEach((el) => {
+        tl.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.35, ease: outCubic }, at(el));
+        tl.fromTo(el, { y: 60 }, { y: 0, duration: 0.6, ease: outCubic }, at(el));
+      });
+      document.querySelectorAll(".fade").forEach((el) => {
+        tl.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.inOut" }, at(el));
+      });
+
+      // Point cards rise in when the voiceover reaches them.
+      document.querySelectorAll(".card").forEach((el) => {
+        tl.fromTo(el, { opacity: 0, y: 60 }, { opacity: 1, y: 0, duration: 0.6, ease: outCubic }, at(el));
+      });
+
+      // Chart: gridlines and labels fade in, then bars grow 0.9 s each with labels that ride and count up.
+      tl.fromTo(["#chart-grid", "#chart-labels"], { opacity: 0 }, { opacity: 1, duration: 0.5, ease: outCubic }, 11.0);
+      document.querySelectorAll(".column").forEach((col) => {
+        const share = (100 * Number(col.dataset.value)) / 50;
+        const start = at(col);
+        tl.fromTo(col.querySelector(".bar"), { height: "0%" }, { height: `${share}%`, duration: 0.9, ease: outCubic }, start);
+        // The label rides the bar's top: y over the 536 px plot (600 px chart minus 64 px of labels).
+        tl.fromTo(col.querySelector(".value"), { y: 0 }, { y: (-536 * share) / 100, duration: 0.9, ease: outCubic }, start);
+        tl.fromTo(col.querySelector(".count"), { innerText: 0 }, { innerText: Number(col.dataset.value), snap: { innerText: 1 }, duration: 0.9, ease: outCubic }, start);
+        tl.fromTo(col.querySelector(".value"), { opacity: 0 }, { opacity: 1, duration: 0.3, ease: outCubic }, start + 0.15);
+      });
+
+      // Karaoke: the latest spoken word on the page is sky-300 until the next one starts.
+      document.querySelectorAll(".caption").forEach((page) => {
+        const words = [...page.children];
+        words.forEach((el, i) => {
+          tl.set(el, { color: "oklch(0.828 0.111 230.318)" }, at(el));
+          if (words[i + 1]) tl.set(el, { color: "#fff" }, at(words[i + 1]));
+        });
+      });
+
+      // Progress bar fills linearly over the whole video.
+      tl.fromTo("#progress-fill", { scaleX: 0 }, { scaleX: 1, duration: 19, ease: "none" }, 0);
+
+      window.__timelines["main"] = tl;
+    </script>
+  </body>
+</html>
