@@ -1,6 +1,6 @@
 /**
  * Transitions, Remotion-style: `<TransitionSeries>` overlaps neighbouring scenes while a
- * presentation (fade, slide, wipe, zoom, flip) moves between them, and `<Transition>`
+ * presentation (fade, slide, wipe, zoom, flip, cube) moves between them, and `<Transition>`
  * brings a single element in and out. Presentations are plain style values on wrapper divs.
  * All times are in seconds.
  */
@@ -79,8 +79,9 @@ export type TransitionPhase = "entering" | "exiting";
 /**
  * How a presentation draws one scene: `style` for the scene's layer and, for reveals, a
  * `clip` style for a clipping (overflow-hidden) box around it. Percent `x`/`y` are of the box.
+ * 3D presentations set `perspective`: how far, in px, the viewer is from a box around the layer.
  */
-export type TransitionLayer = { style?: Style; clip?: Style };
+export type TransitionLayer = { style?: Style; clip?: Style; perspective?: number };
 
 /**
  * Draws a scene at `progress` (0 → 1) of a transition. Write your own as a plain function.
@@ -154,19 +155,43 @@ export function zoom({ from = 0.8, to = 1.2 }: { from?: number; to?: number } = 
     phase === "entering" ? { style: { scale: from + (1 - from) * p, opacity: p } } : { style: { scale: 1 + (to - 1) * p } };
 }
 
+// The rotation key for a direction's axis, and the sign that turns the entering scene in from
+// that side (rotateX tips the top away for positive angles, so y flips the sign).
+function turn(direction: SlideDirection): ["rotateY" | "rotateX", number] {
+  const [axis, side] = DIRECTIONS[direction];
+  return axis === "x" ? ["rotateY", side] : ["rotateX", -side];
+}
+
 /**
- * Turns the scene over like a card, without perspective: the exiting scene narrows to an edge,
- * then the entering one widens from it. `from-left`/`from-right` flip around the vertical axis,
- * `from-top`/`from-bottom` around the horizontal one. Needs scale support in the renderer.
+ * Turns the scene over like a card, in perspective, as in Remotion: the exiting scene is the
+ * front, the entering one the back. `from-left`/`from-right` flip around the vertical axis,
+ * `from-top`/`from-bottom` around the horizontal one. `perspective` is the viewer's distance in px.
  * @example <TransitionSeries.Transition presentation={flip()} timing={linearTiming({ duration: 0.6 })} />
  */
-export function flip({ direction = "from-left" }: { direction?: SlideDirection } = {}): TransitionPresentation {
-  const key = DIRECTIONS[direction][0] === "x" ? "scaleX" : "scaleY";
-  return (p, phase) => {
-    const width = Math.cos(p * Math.PI); // 1 → 0 → -1: the exiting face, then the entering one
-    const showing = phase === "entering" ? width < 0 : width > 0;
-    return showing ? { style: { [key]: Math.abs(width) } } : { style: { opacity: 0 } };
-  };
+export function flip({ direction = "from-left", perspective = 1000 }: { direction?: SlideDirection; perspective?: number } = {}): TransitionPresentation {
+  const [key, sign] = turn(direction);
+  return (p, phase) => ({
+    perspective,
+    // Each face hides while it's turned away, so the card shows one at a time.
+    style: { [key]: phase === "entering" ? sign * 180 * (1 - p) : -sign * 180 * p, backfaceVisibility: "hidden" },
+  });
+}
+
+/**
+ * Turns the scenes like the sides of a cube, in perspective: the entering scene comes round from
+ * `direction` as the exiting one turns away, hinged at their shared edge. `perspective` is the
+ * viewer's distance in px.
+ * @example <TransitionSeries.Transition presentation={cube({ direction: "from-right" })} timing={linearTiming({ duration: 0.8, easing: Easing.inOut(Easing.cubic) })} />
+ */
+export function cube({ direction = "from-right", perspective = 1000 }: { direction?: SlideDirection; perspective?: number } = {}): TransitionPresentation {
+  const [axis, side] = DIRECTIONS[direction];
+  const [key, sign] = turn(direction);
+  const origin = axis === "x" ? "originX" : "originY";
+  // The shared edge slides across with the scenes, so the two faces stay a right angle apart.
+  return (p, phase) =>
+    phase === "entering"
+      ? { perspective, style: { [axis]: pct(side * (1 - p)), [origin]: side > 0 ? 0 : 1, [key]: sign * 90 * (1 - p) } }
+      : { perspective, style: { [axis]: pct(-side * p), [origin]: side > 0 ? 1 : 0, [key]: -sign * 90 * p } };
 }
 
 /** Props of `<TransitionSeries.Sequence>`. Times are in seconds. */
@@ -213,8 +238,9 @@ const joinClass = (...classes: unknown[]): string | undefined =>
   classes.filter((c) => typeof c === "string" && c !== "").join(" ") || undefined;
 
 /** Wraps a full-size scene in the layer a presentation asked for. */
-function present({ style, clip }: TransitionLayer, scene: GveElement): GveElement {
-  const layer = jsx("div", { class: "absolute inset-0", style, children: scene });
+function present({ style, clip, perspective }: TransitionLayer, scene: GveElement): GveElement {
+  let layer = jsx("div", { class: "absolute inset-0", style, children: scene });
+  if (perspective !== undefined) layer = jsx("div", { class: "absolute inset-0", style: { perspective }, children: layer });
   return clip ? jsx("div", { class: "absolute inset-0 overflow-hidden", style: clip, children: layer }) : layer;
 }
 
@@ -313,7 +339,8 @@ export type TransitionProps = CommonProps & {
 
 /**
  * A div whose content transitions in when its sequence starts and out when it ends. With a
- * clipping presentation (`wipe`), the content sits in an inner box, so keep flex layout on a child.
+ * clipping or 3D presentation (`wipe`, `flip`, `cube`), the content sits in an inner box, so keep flex
+ * layout on a child.
  * @example
  * <Sequence from={1} duration={3}>
  *   <Transition in={slide({ direction: "from-bottom" })} out={fade()} class="text-6xl font-bold">Hello</Transition>
@@ -340,9 +367,12 @@ export function Transition({
       : enter && t < duration - epsilon
         ? enter(timing.getProgress(t, fps), "entering")
         : {};
-  // The same answer on every frame, so the layout never changes mid-sequence.
-  const clips = [enter, exit].some((presentation) => presentation?.(0.5, "entering").clip);
+  // The same answers on every frame, so the layout never changes mid-sequence.
+  const probes = [enter, exit].map((presentation) => presentation?.(0.5, "entering"));
+  const clips = probes.some((probe) => probe?.clip);
+  const wraps = clips || probes.some((probe) => probe?.perspective !== undefined);
   const outer = joinClass(cls, className, clips ? "overflow-hidden" : undefined);
-  if (!clips) return jsx("div", { ...rest, class: outer, style: { ...style, ...layer.style }, children });
-  return jsx("div", { ...rest, class: outer, style: { ...style, ...layer.clip }, children: jsx("div", { style: layer.style, children }) });
+  if (!wraps) return jsx("div", { ...rest, class: outer, style: { ...style, ...layer.style }, children });
+  const perspective = layer.perspective === undefined ? {} : { perspective: layer.perspective };
+  return jsx("div", { ...rest, class: outer, style: { ...style, ...layer.clip, ...perspective }, children: jsx("div", { style: layer.style, children }) });
 }

@@ -73,18 +73,34 @@ pub struct GradientStop {
     pub position: Option<f32>,
 }
 
-/// CSS individual transforms: translate, then rotate, then scale, all about `origin`.
+/// CSS individual transforms: translate, then rotate, then scale, then Tailwind's `rotateX()`
+/// and `rotateY()`, all about `origin`. The 3D properties a parent sets for its children
+/// (`perspective`, `transform-style`) and `backface-visibility` ride along.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     pub translate_x: Offset,
     pub translate_y: Offset,
+    /// px, toward the viewer.
+    pub translate_z: f32,
     /// Degrees, clockwise.
     pub rotate: f32,
+    /// Degrees: a positive angle tips the top away.
+    pub rotate_x: f32,
+    /// Degrees: a positive angle turns the right side away.
+    pub rotate_y: f32,
     pub scale_x: f32,
     pub scale_y: f32,
     /// Fractions of the element's own box; (0.5, 0.5) is the center.
     pub origin_x: f32,
     pub origin_y: f32,
+    /// How far, in px, the viewer is from the children; `None` for none.
+    pub perspective: Option<f32>,
+    /// Where the viewer looks at the children from, in fractions of the box.
+    pub perspective_origin: [f32; 2],
+    /// `transform-3d`: the children stay in this element's 3D space.
+    pub preserve_3d: bool,
+    /// `backface-hidden`.
+    pub backface_hidden: bool,
 }
 
 impl Default for Transform {
@@ -92,11 +108,18 @@ impl Default for Transform {
         Self {
             translate_x: Offset::Px(0.),
             translate_y: Offset::Px(0.),
+            translate_z: 0.,
             rotate: 0.,
+            rotate_x: 0.,
+            rotate_y: 0.,
             scale_x: 1.,
             scale_y: 1.,
             origin_x: 0.5,
             origin_y: 0.5,
+            perspective: None,
+            perspective_origin: [0.5, 0.5],
+            preserve_3d: false,
+            backface_hidden: false,
         }
     }
 }
@@ -241,6 +264,7 @@ enum LenProp {
     MaxSize(Axis),
     Basis,
     Translate(Axis),
+    TranslateZ,
     FontSize,
     LineHeight,
     LetterSpacing,
@@ -250,6 +274,8 @@ enum LenProp {
 enum NumProp {
     Opacity,
     Rotate,
+    RotateX,
+    RotateY,
     Scale(Axis),
     Grow,
     Shrink,
@@ -440,6 +466,10 @@ impl Parsed {
                     self.transform.translate_y = offset;
                 }
             }
+            LenProp::TranslateZ => match len {
+                Len::Px(v) => self.transform.translate_z = v,
+                _ => return Err("translate-z takes px or rem".into()),
+            },
             LenProp::FontSize => s.text.font_size = Some(absolute(len)?),
             // A fraction (unitless or em) is a multiple of the font size, as in CSS.
             LenProp::LineHeight => {
@@ -466,6 +496,8 @@ impl Parsed {
         match prop {
             NumProp::Opacity => s.opacity = Some(n.clamp(0., 1.)),
             NumProp::Rotate => self.transform.rotate = n,
+            NumProp::RotateX => self.transform.rotate_x = n,
+            NumProp::RotateY => self.transform.rotate_y = n,
             NumProp::Scale(axis) => {
                 let [x, y] = axis.axes();
                 if x {

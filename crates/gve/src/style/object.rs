@@ -1,13 +1,16 @@
 //! The `style` prop: camelCase CSS-like keys that override classes.
-//! Numbers are px (degrees for `rotate`), except where CSS/React treat them as unitless:
-//! `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`, and
-//! `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
+//! Numbers are px (degrees for `rotate`, `rotateX` and `rotateY`), except where CSS/React treat
+//! them as unitless: `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`,
+//! and `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
+//! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
+//! "hidden" or "visible".
 
 use std::cmp::Reverse;
 
 use gpui::{BoxShadow, Hsla, TextShadow, point, px};
 use serde_json::{Map, Value};
 
+use super::class::origin_pair;
 use super::color::css_color;
 use super::{
     Axis, ColorProp, Corners, Diagnostic, Len, LenProp, NumProp, Parsed, Side, angle, css_len, num,
@@ -24,6 +27,9 @@ enum Key {
     TextShadow,
     Blur,
     BackdropBlur,
+    Perspective,
+    PerspectiveOrigin,
+    BackfaceVisibility,
 }
 
 const KEYS: &[(&str, Key)] = {
@@ -33,6 +39,12 @@ const KEYS: &[(&str, Key)] = {
         ("x", Key::Len(Translate(Axis::X))),
         ("y", Key::Len(Translate(Axis::Y))),
         ("rotate", Key::Num(NumProp::Rotate)),
+        ("rotateX", Key::Num(NumProp::RotateX)),
+        ("rotateY", Key::Num(NumProp::RotateY)),
+        ("translateZ", Key::Len(TranslateZ)),
+        ("perspective", Key::Perspective),
+        ("perspectiveOrigin", Key::PerspectiveOrigin),
+        ("backfaceVisibility", Key::BackfaceVisibility),
         ("scale", Key::Num(NumProp::Scale(Axis::Both))),
         ("scaleX", Key::Num(NumProp::Scale(Axis::X))),
         ("scaleY", Key::Num(NumProp::Scale(Axis::Y))),
@@ -86,7 +98,7 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "transform",
-        "use the x, y, rotate, scale and originX/originY keys",
+        "use the x, y, translateZ, rotate, rotateX, rotateY, scale and originX/originY keys",
     ),
     ("translateX", "use x"),
     ("translateY", "use y"),
@@ -179,7 +191,9 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
         Key::Num(prop) => {
             let n = match (prop, value) {
                 (_, Value::Number(n)) => n.as_f64().map(|n| n as f32),
-                (NumProp::Rotate, Value::String(s)) => angle(s),
+                (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, Value::String(s)) => {
+                    angle(s)
+                }
                 (NumProp::FontWeight, Value::String(s)) => match s.as_str() {
                     "normal" => Some(400.),
                     "bold" => Some(700.),
@@ -218,6 +232,39 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
             if y {
                 out.transform.origin_y = fraction;
             }
+            Ok(())
+        }
+        Key::Perspective => {
+            out.transform.perspective = match value {
+                Value::String(s) if s == "none" => None,
+                _ => Some(
+                    match value {
+                        Value::Number(n) => n.as_f64().map(|n| n as f32),
+                        Value::String(s) => match css_len(s) {
+                            Some(Len::Px(v)) => Some(v),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                    .filter(|distance| *distance > 0.)
+                    .ok_or("expected a distance in px (a number, or a string like \"800px\"), or \"none\"")?,
+                ),
+            };
+            Ok(())
+        }
+        Key::PerspectiveOrigin => {
+            out.transform.perspective_origin = value
+                .as_str()
+                .and_then(origin_pair)
+                .ok_or("expected a CSS position like \"50% 0%\" or \"top left\"")?;
+            Ok(())
+        }
+        Key::BackfaceVisibility => {
+            out.transform.backface_hidden = match value.as_str() {
+                Some("hidden") => true,
+                Some("visible") => false,
+                _ => return Err("expected \"hidden\" or \"visible\"".into()),
+            };
             Ok(())
         }
         Key::BoxShadow => {

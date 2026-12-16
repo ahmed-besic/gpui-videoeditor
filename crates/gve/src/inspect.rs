@@ -87,7 +87,12 @@ pub fn issues(boxes: &[Measured], index: usize, canvas: Size<f32>) -> Vec<Issue>
     if b.layout.size.width < px(0.5) || b.layout.size.height < px(0.5) {
         issue(Flag::ZeroSize, "has no area".into());
     }
-    if b.opacity < 1e-3 {
+    if b.turned_away {
+        issue(
+            Flag::Transparent,
+            "isn't drawn: its back faces the viewer (backface-hidden)".into(),
+        );
+    } else if b.opacity < 1e-3 {
         issue(Flag::Transparent, "has opacity 0".into());
     }
     // What an ancestor's overflow-hidden cuts off can't stick out of the canvas.

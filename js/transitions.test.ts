@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { jsx, render, useFrame } from "./jsx-runtime.ts";
 import type { Child, Component, Node } from "./jsx-runtime.ts";
 import { Sequence } from "./time.ts";
-import { fade, flip, linearTiming, slide, springTiming, Transition, TransitionSeries, wipe, zoom } from "./transitions.ts";
+import { cube, fade, flip, linearTiming, slide, springTiming, Transition, TransitionSeries, wipe, zoom } from "./transitions.ts";
 import type { TransitionLayer, TransitionPresentation } from "./transitions.ts";
 import type { SpringConfig } from "./animation.ts";
 
@@ -89,9 +89,30 @@ test("presentations at progress 0, 0.5 and 1", () => {
     ["wipe from top", wipe({ direction: "from-top" }), "entering", [{ clip: { y: "-100%" }, style: { y: "100%" } }, { clip: { y: "-50%" }, style: { y: "50%" } }, { clip: { y: "0%" }, style: { y: "0%" } }]],
     ["zoom in", zoom(), "entering", [{ style: { scale: 0.8, opacity: 0 } }, { style: { scale: 0.9, opacity: 0.5 } }, { style: { scale: 1, opacity: 1 } }]],
     ["zoom out", zoom({ to: 2 }), "exiting", [{ style: { scale: 1 } }, { style: { scale: 1.5 } }, { style: { scale: 2 } }]],
-    // At the midpoint the card is edge-on: the exiting face has zero width, the entering one is hidden.
-    ["flip in", flip(), "entering", [{ style: { opacity: 0 } }, { style: { opacity: 0 } }, { style: { scaleX: 1 } }]],
-    ["flip out", flip({ direction: "from-top" }), "exiting", [{ style: { scaleY: 1 } }, { style: { scaleY: 0 } }, { style: { opacity: 0 } }]],
+    // At the midpoint the card is edge-on; each face hides while it's turned away.
+    ["flip in", flip(), "entering", [-180, -90, 0].map((rotateY) => ({ perspective: 1000, style: { rotateY, backfaceVisibility: "hidden" } }))],
+    ["flip out", flip({ direction: "from-top" }), "exiting", [0, -90, -180].map((rotateX) => ({ perspective: 1000, style: { rotateX, backfaceVisibility: "hidden" } }))],
+    // The faces stay a right angle apart, hinged at the edge they share as it slides across.
+    [
+      "cube in",
+      cube(),
+      "entering",
+      [
+        { perspective: 1000, style: { x: "100%", originX: 0, rotateY: 90 } },
+        { perspective: 1000, style: { x: "50%", originX: 0, rotateY: 45 } },
+        { perspective: 1000, style: { x: "0%", originX: 0, rotateY: 0 } },
+      ],
+    ],
+    [
+      "cube out from bottom",
+      cube({ direction: "from-bottom", perspective: 800 }),
+      "exiting",
+      [
+        { perspective: 800, style: { y: "0%", originY: 1, rotateX: 0 } },
+        { perspective: 800, style: { y: "-50%", originY: 1, rotateX: 45 } },
+        { perspective: 800, style: { y: "-100%", originY: 1, rotateX: 90 } },
+      ],
+    ],
   ];
   for (const [name, presentation, phase, expected] of cases) {
     assert.deepEqual([0, 0.5, 1].map((p) => round(presentation(p, phase))), expected, name);

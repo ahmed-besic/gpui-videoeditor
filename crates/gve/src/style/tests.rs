@@ -300,8 +300,34 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
                 scale_y: 1.1,
                 origin_x: 0.,
                 origin_y: 0.,
+                ..identity
             },
         ),
+        // 3D: Tailwind v4's rotate-x/y/z, translate-z, perspective and the flags.
+        (
+            "rotate-x-45 -rotate-y-[0.25turn] rotate-z-12 -translate-z-4 perspective-midrange \
+             perspective-origin-top-left transform-3d backface-hidden",
+            Transform {
+                rotate_x: 45.,
+                rotate_y: -90.,
+                rotate: 12.,
+                translate_z: -16.,
+                perspective: Some(800.),
+                perspective_origin: [0., 0.],
+                preserve_3d: true,
+                backface_hidden: true,
+                ..identity
+            },
+        ),
+        (
+            "perspective-[650px] perspective-origin-[25%_75%] transform-flat backface-visible",
+            Transform {
+                perspective: Some(650.),
+                perspective_origin: [0.25, 0.75],
+                ..identity
+            },
+        ),
+        ("perspective-none", identity),
         // CSS transform-origin keywords: a lone vertical keyword sets y.
         (
             "origin-[top]",
@@ -425,6 +451,12 @@ fn style_object_overrides_classes() {
             "blur": 3.5,
             "backdropBlur": "12px",
             "textShadow": "0 1px 4px #000, 2px 2px #f00",
+            "rotateX": 30,
+            "rotateY": "-0.5turn",
+            "translateZ": "2rem",
+            "perspective": 900,
+            "perspectiveOrigin": "top left",
+            "backfaceVisibility": "hidden",
         })),
     );
     assert_eq!(p.diagnostics, []);
@@ -437,6 +469,17 @@ fn style_object_overrides_classes() {
     assert_eq!(p.transform.rotate, 90.);
     assert_eq!(p.transform.translate_x, Offset::Fraction(0.5));
     assert_eq!(p.transform.translate_y, Offset::Px(-20.));
+    assert_eq!(
+        (
+            p.transform.rotate_x,
+            p.transform.rotate_y,
+            p.transform.translate_z
+        ),
+        (30., -180., 32.)
+    );
+    assert_eq!(p.transform.perspective, Some(900.));
+    assert_eq!(p.transform.perspective_origin, [0., 0.]);
+    assert!(p.transform.backface_hidden);
     assert_eq!(p.letter_spacing, Some(LetterSpacing::Em(0.05)));
     let shadows = s.box_shadow.as_ref().unwrap();
     assert_eq!(shadows.len(), 2);
@@ -506,6 +549,15 @@ fn unsupported_input_explains_itself() {
             "text-shadow-lg",
         ),
         ("blur-[2em]", json!({}), "blur-[2em]", "[10px]"),
+        ("scale-z-50", json!({}), "scale-z-50", "translate-z"),
+        ("perspective-far", json!({}), "perspective-far", "midrange"),
+        ("translate-z-1/2", json!({}), "translate-z-1/2", "px or rem"),
+        (
+            "",
+            json!({ "backfaceVisibility": "none" }),
+            "style.backfaceVisibility: \"none\"",
+            "hidden",
+        ),
         (
             "",
             json!({ "filter": "blur(4px)" }),

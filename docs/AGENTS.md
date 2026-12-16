@@ -109,10 +109,10 @@ Every command takes `--json` for machine-readable output on stdout. Times are se
   - `offscreen` / `partly-offscreen`: text off the canvas, and unrotated, unscaled boxes cut by its edge (a background that bleeds past every edge is fine).
   - `overlap`: two visible text blocks drawn over each other (not while a transition shows two scenes).
   - `contrast`: text below 3:1 against a solid background behind it (an opaque ancestor background, with translucent ones composited over it; skipped over gradients, images and video).
-  - `playback-rate` (a media key whose rate changes), `rotated-clip` (`overflow-hidden` on a rotated element clips to its bounding box), `audio-cut` (audio still playing when the video ends), `slow` (JS and layout over 25 ms a frame).
+  - `playback-rate` (a media key whose rate changes), `rotated-clip` (`overflow-hidden` on a rotated or 3D-turned element clips to its bounding box), `audio-cut` (audio still playing when the video ends), `slow` (JS and layout over 25 ms a frame).
 - Only the outermost box with a problem is reported; what's inside it follows from it. Offscreen, clipped, overlap and contrast problems must stay put (the same in two samples about 0.5 s apart), so text sliding in or out, rolling digits, reveals and fades aren't reported. Overflow and truncation are relative to their box, so they're reported at once, even under a camera move.
 
-`gve inspect` flags: `offscreen` (entirely outside the canvas), `partly-offscreen`, `clipped` (partly cut by an ancestor's `overflow-hidden`), `hidden` (entirely hidden by one), `truncated` (text cut short by `truncate` or `line-clamp-*`), `overflow` (as above), `zero-size`, `transparent` (opacity 0, its own or an ancestor's), `rotated-clip`. Bounds are the box each element paints in after transforms (for a rotated box, its axis-aligned bounds). The JSON always has every key: `name`, `text` (`null` when absent), `flags` and `children` (`[]`).
+`gve inspect` flags: `offscreen` (entirely outside the canvas), `partly-offscreen`, `clipped` (partly cut by an ancestor's `overflow-hidden`), `hidden` (entirely hidden by one), `truncated` (text cut short by `truncate` or `line-clamp-*`), `overflow` (as above), `zero-size`, `transparent` (opacity 0, its own or an ancestor's), `rotated-clip`. Bounds are the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners); `transparent` also marks an element whose back faces the viewer under `backface-hidden`. The JSON always has every key: `name`, `text` (`null` when absent), `flags` and `children` (`[]`).
 
 ```
 $ gve check scene.tsx
@@ -143,11 +143,31 @@ div[0] 0,0 640×360
 
 Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) are errors.
 
-`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (px, the CSS `blur()` length). Animate with `style`; lay out with `class`.
+`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`, `rotateX`, `rotateY`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `rotateX`, `rotateY`, `translateZ`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`), `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (px, the CSS `blur()` length). Animate with `style`; lay out with `class`.
 
 ## Styling: Tailwind v4, the useful subset
 
-Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*`, `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`, `blur-*`, `backdrop-blur-*`, `text-shadow-*` (v4.1 sizes, `text-shadow-<color>`, `/opacity`). Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
+Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*`, `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`, 3D (below), `blur-*`, `backdrop-blur-*`, `text-shadow-*` (v4.1 sizes, `text-shadow-<color>`, `/opacity`). Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
+
+### 3D: perspective, rotate-x/y, flips and cubes
+
+Like CSS: the **parent** sets the viewer with `perspective-*` (`dramatic` 100px, `near` 300px, `normal` 500px, `midrange` 800px, `distant` 1200px, `perspective-[900px]`, `none`) and `perspective-origin-*` (`top-left`, …, `[25%_75%]`); a child turns with `rotate-x-*` / `rotate-y-*` (degrees, negative too, `rotate-y-[0.25turn]`) and moves with `translate-z-*` (spacing scale or `[40px]`). `rotate-z-*` is `rotate-*`. Without a parent's perspective, a turn only narrows the element (no foreshortening). Positive `rotate-y` turns the right side away; positive `rotate-x` tips the top away. They apply after `translate`, `rotate` and `scale`, about `origin-*`.
+
+```tsx
+<div class="perspective-[1000px]">            {/* the viewer */}
+  <div class="relative size-64 transform-3d" style={{ rotateY: 180 * p }}>   {/* the card */}
+    <div class="absolute inset-0 backface-hidden bg-white">Front</div>
+    <div class="absolute inset-0 backface-hidden rotate-y-180 bg-indigo-600">Back</div>
+  </div>
+</div>
+```
+
+- `transform-3d` keeps an element's children in its 3D space, so their turns continue its own (cards with two faces, cubes); without it (`transform-flat`, the default) its children are drawn flat on its plane, as in CSS.
+- `backface-hidden` hides an element while its back faces the viewer. That's how a card shows one face at a time, and how a cube hides its far sides.
+- **No depth sorting**: inside `transform-3d`, later siblings still paint on top. Hide back faces with `backface-hidden` (then a card or a cube needs no sorting) or order the faces yourself.
+- What's behind the viewer (a plane tipped through the camera, or `translate-z` past the perspective distance) isn't drawn.
+- `overflow-hidden` on a turned element clips to its projected box's bounds, like on a rotated one (`rotated-clip`). Text on a turned element is drawn grayscale, like rotated text.
+- Transitions: `flip()` is a perspective card flip, `cube()` turns the scenes like the sides of a cube.
 
 Gotchas:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children top to bottom and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` (or `grid`) on the same element.
@@ -178,7 +198,7 @@ All from `"gve"`. Inside any of them, `useTime()` restarts at 0.
 | `<TransitionSeries>` | Like `Series`, with `<TransitionSeries.Transition presentation timing />` between sequences. Each transition overlaps its neighbours, so it shortens the total by its duration. |
 | `<Transition in={…} out={…}>` | One element that transitions in when its sequence starts and out when it ends. |
 
-Presentations: `fade()`, `slide({ direction: "from-left" | "from-right" | "from-top" | "from-bottom", mode: "push" | "cover" })`, `wipe({ direction })`, `zoom({ from, to })`, `flip({ direction })`. Timings: `linearTiming({ duration, easing })`, `springTiming({ config, duration })`. These match Remotion's semantics: `fade()` only fades the entering scene in; `slide()` pushes the exiting scene out.
+Presentations: `fade()`, `slide({ direction: "from-left" | "from-right" | "from-top" | "from-bottom", mode: "push" | "cover" })`, `wipe({ direction })`, `zoom({ from, to })`, `flip({ direction, perspective })` (a card flip in perspective, as in Remotion), `cube({ direction, perspective })` (the scenes turn like the sides of a cube; `perspective` defaults to 1000 px for both). Timings: `linearTiming({ duration, easing })`, `springTiming({ config, duration })`. These match Remotion's semantics: `fade()` only fades the entering scene in; `slide()` pushes the exiting scene out.
 
 **Scenes over a shared background** (transparent scenes on one `<Background>`): use `fade({ shouldFadeOutExitingScene: true })` and `slide` in push mode, or give each scene its own opaque background. Otherwise `fade()` and `slide({ mode: "cover" })` show both scenes at once, then cut.
 
@@ -381,7 +401,7 @@ export default function Video() {
 ## Coming from Remotion
 
 - **Seconds, not frames.** `useTime()` instead of `useCurrentFrame()`; `from`, `duration`, `delay` are seconds. `spring({ t })` takes seconds.
-- `class` and Tailwind instead of CSS-in-JS; the `style` keys are `x`, `y`, `scale`, `rotate` (not `transform`).
+- `class` and Tailwind instead of CSS-in-JS; the `style` keys are `x`, `y`, `scale`, `rotate`, `rotateX`, `rotateY`, `translateZ` (not `transform`); `perspective` goes on the parent.
 - `<Sequence>`, `<Series>`, `<Loop>`, `<TransitionSeries>`, `interpolate`, `spring`, `Easing`, `fade`, `slide`, `wipe` behave like Remotion's (slide pushes, `fade()` only fades in).
 - `<video>`/`<audio>` instead of `<OffthreadVideo>`/`<Audio>`; `trimStart` in seconds; volume as a value computed from `t`, not a callback.
 - No `useState`, `useEffect`, `delayRender`, `staticFile` or `<Img>`: there is nothing to wait for; paths are project-relative.

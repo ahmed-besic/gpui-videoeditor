@@ -18,13 +18,13 @@
 use std::{cell::RefCell, fmt, ops::Range, rc::Rc};
 
 use gpui::{
-    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, Bounds, Corners, DefiniteLength,
-    DevicePixels, Display, Div, Edges, ElementId, FlexDirection, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length, Overflow,
-    ParentElement as _, Pixels, Point, Position, Radians, Refineable as _, SharedString, Size,
-    Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign, TextStyleRefinement,
-    TransformationMatrix, Window, black, div, fill, linear_color_stop, linear_gradient, point, px,
-    relative, size,
+    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
+    Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId, FlexDirection,
+    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    Length, Overflow, ParentElement as _, Pixels, Position, Radians, Refineable as _, SharedString,
+    Size, Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign,
+    TextStyleRefinement, TransformStyle, Window, black, div, fill, linear_color_stop,
+    linear_gradient, point, px, relative, size,
 };
 
 use crate::{
@@ -79,8 +79,11 @@ pub struct Measured {
     pub mask: Bounds<Pixels>,
     /// The nearest ancestor that clips its content.
     pub clipper: Option<usize>,
-    /// Its own opacity times its ancestors'.
+    /// Its own opacity times its ancestors'; 0 if it's not drawn because its back faces the
+    /// viewer (`backface-hidden`).
     pub opacity: f32,
+    /// Not drawn because its back faces the viewer, or an ancestor's does.
+    pub turned_away: bool,
     /// Text drawn shorter than written (`truncate`, `line-clamp-*`).
     pub truncated: bool,
     /// It clips its content (`overflow-hidden`).
@@ -136,31 +139,18 @@ impl Probe {
     /// Records the box laid out at `layout`, in the transformation and clip in effect.
     fn record(&self, layout: Bounds<Pixels>, lines: Option<Lines>, window: &Window) -> usize {
         let scale = window.scale_factor();
-        let own = self
-            .style
-            .as_ref()
-            .map_or(TransformationMatrix::unit(), |style| {
-                style.transformation(layout, REM, scale)
-            });
-        let transform = window.element_transformation().compose(own);
+        let (transform, hidden) = self.style.as_ref().map_or_else(
+            || (window.element_transformation(), false),
+            |style| {
+                let transformation = window.style_transformation(style, layout);
+                (transformation.matrix, transformation.hidden)
+            },
+        );
+        // The bounds of the transformed (projected) box.
         let to_window = |bounds: Bounds<Pixels>| {
-            let corners = [
-                bounds.origin,
-                bounds.top_right(),
-                bounds.bottom_left(),
-                bounds.bottom_right(),
-            ]
-            .map(|corner| transform.apply(corner.scale(scale).map(|v| px(v.0))));
-            let min = |f: fn(&Point<Pixels>) -> Pixels| {
-                corners.iter().map(f).fold(px(f32::MAX), Pixels::min) / scale
-            };
-            let max = |f: fn(&Point<Pixels>) -> Pixels| {
-                corners.iter().map(f).fold(px(f32::MIN), Pixels::max) / scale
-            };
-            Bounds::from_corners(
-                point(min(|p| p.x), min(|p| p.y)),
-                point(max(|p| p.x), max(|p| p.y)),
-            )
+            transform
+                .transform_bounds(bounds.scale(scale))
+                .map(|v| px(v.0 / scale))
         };
         let style = self.style.as_deref();
         let clips = style.is_some_and(|s| {
@@ -201,11 +191,18 @@ impl Probe {
             ink_layout: lines.as_ref().map(|l| l.ink),
             mask: window.content_mask().bounds,
             clipper: above.and_then(|a| if a.clips { parent } else { a.clipper }),
-            opacity: above.map_or(1., |a| a.opacity) * style.and_then(|s| s.opacity).unwrap_or(1.),
+            opacity: match hidden {
+                true => 0.,
+                false => {
+                    above.map_or(1., |a| a.opacity) * style.and_then(|s| s.opacity).unwrap_or(1.)
+                }
+            },
+            turned_away: hidden || above.is_some_and(|a| a.turned_away),
             truncated: lines.as_ref().is_some_and(|l| l.truncated),
             clips,
-            rotated_clip: clips && (xy.abs() > 1e-4 || yx.abs() > 1e-4),
-            warped: [xx - 1., xy, yx, yy - 1.].iter().any(|v| v.abs() > 1e-4),
+            rotated_clip: clips && (xy.abs() > 1e-4 || yx.abs() > 1e-4 || !transform.is_affine()),
+            warped: !transform.is_affine()
+                || [xx - 1., xy, yx, yy - 1.].iter().any(|v| v.abs() > 1e-4),
             in_flow: style.is_none_or(|s| s.position != Position::Absolute),
             sized: style.map_or([false; 2], |s| [sized(s.size.width), sized(s.size.height)]),
             content,
@@ -1401,8 +1398,10 @@ impl gpui::Element for RichText {
     }
 }
 
-/// Sets CSS `translate`, `rotate`, `scale` and `transform-origin` (applied in that order, about
-/// the origin) as GPUI style properties. An identity transform leaves the style untouched.
+/// Sets CSS `translate`, `rotate`, `scale`, Tailwind's `rotateX()`/`rotateY()` and
+/// `transform-origin` (applied in that order, about the origin), and the 3D properties
+/// (`perspective`, `transform-style`, `backface-visibility`), as GPUI style properties. An
+/// identity transform leaves the style untouched.
 fn transform_style(style: &mut StyleRefinement, transform: Transform) {
     if transform == Transform::default() {
         return;
@@ -1420,4 +1419,19 @@ fn transform_style(style: &mut StyleRefinement, transform: Transform) {
     style.scale.height = Some(transform.scale_y);
     style.transform_origin.x = Some(relative(transform.origin_x));
     style.transform_origin.y = Some(relative(transform.origin_y));
+    style.rotate_x = Some(Radians(transform.rotate_x.to_radians()));
+    style.rotate_y = Some(Radians(transform.rotate_y.to_radians()));
+    style.translate_z = Some(px(transform.translate_z));
+    style.perspective = transform.perspective.map(px);
+    let [x, y] = transform.perspective_origin;
+    style.perspective_origin.x = Some(relative(x));
+    style.perspective_origin.y = Some(relative(y));
+    style.transform_style = Some(match transform.preserve_3d {
+        true => TransformStyle::Preserve3d,
+        false => TransformStyle::Flat,
+    });
+    style.backface_visibility = Some(match transform.backface_hidden {
+        true => BackfaceVisibility::Hidden,
+        false => BackfaceVisibility::Visible,
+    });
 }

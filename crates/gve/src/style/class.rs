@@ -98,6 +98,9 @@ enum Rule {
     RowSpan,
     LineClamp,
     Aspect,
+    /// `perspective-*`: how far the viewer is from the children.
+    Perspective,
+    PerspectiveOrigin,
     /// `backdrop-blur-*`: what's behind the element, within its rounded box.
     BackdropBlur,
     /// `blur-*`: the element and its children.
@@ -109,9 +112,14 @@ impl Rule {
     fn allows_negative(self) -> bool {
         matches!(
             self,
-            Rule::Len(LenProp::Margin(_) | LenProp::Inset(_) | LenProp::Translate(_))
-                | Rule::Num(NumProp::Rotate | NumProp::Scale(_))
-                | Rule::Linear { legacy: false }
+            Rule::Len(
+                LenProp::Margin(_)
+                    | LenProp::Inset(_)
+                    | LenProp::Translate(_)
+                    | LenProp::TranslateZ
+            ) | Rule::Num(
+                NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::Scale(_)
+            ) | Rule::Linear { legacy: false }
                 | Rule::Tracking
         )
     }
@@ -120,7 +128,7 @@ impl Rule {
 /// Utility prefixes; a bare prefix (`border`, `rounded`, `shadow`, `grow`) gets value "".
 const RULES: &[(&str, Rule)] = {
     use LenProp::*;
-    use NumProp::{Grow, Opacity, Rotate, Scale, Shrink};
+    use NumProp::{Grow, Opacity, Rotate, RotateX, RotateY, Scale, Shrink};
     use Side::{All, Bottom, Left, Right, Top};
     &[
         ("p", Rule::Len(Padding(All))),
@@ -164,6 +172,7 @@ const RULES: &[(&str, Rule)] = {
         ("translate", Rule::Len(Translate(Both))),
         ("translate-x", Rule::Len(Translate(X))),
         ("translate-y", Rule::Len(Translate(Y))),
+        ("translate-z", Rule::Len(TranslateZ)),
         ("rounded", Rule::Len(Radius(Corners::All))),
         ("rounded-t", Rule::Len(Radius(Corners::Top))),
         ("rounded-r", Rule::Len(Radius(Corners::Right))),
@@ -182,6 +191,11 @@ const RULES: &[(&str, Rule)] = {
         ("border-l", Rule::Border(Left)),
         ("opacity", Rule::Num(Opacity)),
         ("rotate", Rule::Num(Rotate)),
+        ("rotate-x", Rule::Num(RotateX)),
+        ("rotate-y", Rule::Num(RotateY)),
+        ("rotate-z", Rule::Num(Rotate)),
+        ("perspective", Rule::Perspective),
+        ("perspective-origin", Rule::PerspectiveOrigin),
         ("scale", Rule::Num(Scale(Both))),
         ("scale-x", Rule::Num(Scale(X))),
         ("scale-y", Rule::Num(Scale(Y))),
@@ -298,6 +312,10 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("object-fill", |p| p.object_fit = Some(ObjectFit::Fill)),
     ("object-none", |p| p.object_fit = Some(ObjectFit::None)),
     ("object-scale-down", |p| p.object_fit = Some(ObjectFit::ScaleDown)),
+    ("transform-3d", |p| p.transform.preserve_3d = true),
+    ("transform-flat", |p| p.transform.preserve_3d = false),
+    ("backface-hidden", |p| p.transform.backface_hidden = true),
+    ("backface-visible", |p| p.transform.backface_hidden = false),
 ];
 
 /// Digit spacing as an OpenType feature; `None` is the font's default. A font without the
@@ -335,7 +353,6 @@ const FILTERS: &str = "only blur-* and backdrop-blur-* filters are supported";
 const INTERACTIVE: &str = "interaction classes have no meaning in video";
 const SCROLL: &str = "scrolling has no meaning in video; use overflow-hidden";
 const OPACITY_V3: &str = "v3 opacity utilities are gone; use a modifier like bg-black/50";
-const THREE_D: &str = "3D transforms aren't supported in v1";
 
 /// Known-unsupported class prefixes, with what to do instead.
 const UNSUPPORTED: &[(&str, &str)] = &[
@@ -430,14 +447,10 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "decoration styles aren't supported; underline uses the text color",
     ),
     ("skew-", "skew isn't supported; use rotate-* and scale-*"),
-    ("rotate-x-", THREE_D),
-    ("rotate-y-", THREE_D),
-    ("rotate-z-", THREE_D),
-    ("translate-z-", THREE_D),
-    ("scale-z-", THREE_D),
-    ("perspective", THREE_D),
-    ("transform-3d", THREE_D),
-    ("backface-", THREE_D),
+    (
+        "scale-z-",
+        "scale-z isn't supported; scale the children's translate-z instead",
+    ),
 ];
 
 fn resolve(token: &str) -> Result<Class<'_>, String> {
@@ -676,6 +689,15 @@ const DIRECTIONS: &[(&str, GradientDirection)] = &[
     ("tl", GradientDirection::Corner(Corner::TopLeft)),
 ];
 
+/// `perspective-*`, px.
+const PERSPECTIVES: &[(&str, f32)] = &[
+    ("dramatic", 100.),
+    ("near", 300.),
+    ("normal", 500.),
+    ("midrange", 800.),
+    ("distant", 1200.),
+];
+
 /// (x, y) as fractions of the box.
 const ORIGINS: &[(&str, [f32; 2])] = &[
     ("center", [0.5, 0.5]),
@@ -793,8 +815,8 @@ impl State {
             Rule::Num(prop) => {
                 let n = match (prop, arbitrary(v)) {
                     (NumProp::Grow | NumProp::Shrink, _) if v.is_empty() => Some(1.),
-                    (NumProp::Rotate, Some(a)) => angle(&a),
-                    (NumProp::Rotate, None) => num(v),
+                    (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, Some(a)) => angle(&a),
+                    (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, None) => num(v),
                     (_, Some(a)) => ratio(&a),
                     (NumProp::Grow | NumProp::Shrink, None) => num(v),
                     // opacity-50, scale-110
@@ -959,6 +981,29 @@ impl State {
                     .ok_or("expected center, top, top-right, …, or [25%_75%]")?;
                 self.out.transform.origin_x = x;
                 self.out.transform.origin_y = y;
+                Ok(())
+            }
+            Rule::Perspective => {
+                self.out.transform.perspective = match v {
+                    "none" => None,
+                    _ => Some(
+                        lookup(PERSPECTIVES, v)
+                            .or_else(|| match arbitrary(v).and_then(|a| css_len(&a)) {
+                                Some(Len::Px(px)) if px > 0. => Some(px),
+                                _ => None,
+                            })
+                            .ok_or(
+                                "expected dramatic, near, normal, midrange, distant, none or \
+                                 [800px]",
+                            )?,
+                    ),
+                };
+                Ok(())
+            }
+            Rule::PerspectiveOrigin => {
+                self.out.transform.perspective_origin = lookup(ORIGINS, v)
+                    .or_else(|| arbitrary(v).and_then(|a| origin_pair(&a)))
+                    .ok_or("expected center, top, top-right, …, or [25%_75%]")?;
                 Ok(())
             }
             Rule::GridCols | Rule::GridRows => {
@@ -1180,7 +1225,7 @@ fn count(v: &str) -> Result<u16, String> {
 }
 
 /// CSS `transform-origin`: one or two keywords/percentages, e.g. `top`, `25% 75%`, `top left`.
-fn origin_pair(s: &str) -> Option<[f32; 2]> {
+pub(super) fn origin_pair(s: &str) -> Option<[f32; 2]> {
     let parts: Vec<&str> = s.split_whitespace().collect();
     let keyword = |k: &str| match k {
         "left" | "top" => Some(0.),
