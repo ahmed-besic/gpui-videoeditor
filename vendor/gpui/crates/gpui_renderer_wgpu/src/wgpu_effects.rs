@@ -15,14 +15,11 @@ const MAX_LEVEL: usize = 6;
 /// that the 2x2 averages and the bilinear stretch don't show.
 const MIN_LEVEL_SIGMA: f32 = 3.0;
 
-/// How a blur reads past the edges of its region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum BlurEdge {
-    /// Reflected back into the region, as browsers blur a backdrop.
-    Mirror = 0,
-    /// Transparent, as CSS blurs an element.
-    Transparent = 1,
+/// Which edges of a blurred region reflect what's inside it when the blur reads past them,
+/// as a bit per edge (left, top, right, bottom): as browsers blur a backdrop, and where a
+/// layer goes on past the target. Reads past the other edges are transparent.
+pub(crate) fn mirrored_edges([left, top, right, bottom]: [bool; 4]) -> u32 {
+    left as u32 | (top as u32) << 1 | (right as u32) << 2 | (bottom as u32) << 3
 }
 
 /// How a Gaussian blur of standard deviation `sigma` device pixels is drawn: at which level,
@@ -72,7 +69,7 @@ pub(crate) struct BlurPass {
     pub(crate) direction: [i32; 2],
     pub(crate) sigma: f32,
     pub(crate) radius: i32,
-    pub(crate) edge: u32,
+    pub(crate) edges: u32,
     pub(crate) pad: [u32; 3],
 }
 

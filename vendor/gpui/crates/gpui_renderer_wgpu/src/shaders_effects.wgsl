@@ -13,14 +13,13 @@ struct BlurPass {
     direction: vec2<i32>,
     sigma: f32,
     radius: i32,
-    edge: u32,
+    // A bit per edge (left, top, right, bottom) whose reads past it are mirrored back into
+    // the region, as browsers blur backdrops; past the others they're transparent.
+    edges: u32,
     pad0: u32,
     pad1: u32,
     pad2: u32,
 }
-
-// Reads past the region's edges reflect back into it, as browsers blur backdrops.
-const BLUR_EDGE_MIRROR: u32 = 0u;
 
 @group(1) @binding(0) var<storage, read> b_blur_pass: BlurPass;
 
@@ -34,14 +33,17 @@ fn vs_blur_pass(@builtin(vertex_index) vertex_id: u32) -> @builtin(position) vec
 // A texel of the region; outside it, a mirrored one, or transparent.
 fn load_region(texel: vec2<i32>) -> vec4<f32> {
     let size = b_blur_pass.src_size;
-    var p = texel;
-    if (b_blur_pass.edge == BLUR_EDGE_MIRROR) {
-        p = select(p, -p - 1, p < vec2<i32>(0));
-        p = select(p, 2 * size - p - 1, p >= size);
-        p = clamp(p, vec2<i32>(0), size - 1);
-    } else if (any(p < vec2<i32>(0)) || any(p >= size)) {
+    let edges = b_blur_pass.edges;
+    let below = texel < vec2<i32>(0);
+    let above = texel >= size;
+    let mirror_below = vec2<bool>((edges & 1u) != 0u, (edges & 2u) != 0u);
+    let mirror_above = vec2<bool>((edges & 4u) != 0u, (edges & 8u) != 0u);
+    if (any(below & !mirror_below) || any(above & !mirror_above)) {
         return vec4<f32>(0.0);
     }
+    var p = select(texel, -texel - 1, below);
+    p = select(p, 2 * size - p - 1, above);
+    p = clamp(p, vec2<i32>(0), size - 1);
     return textureLoad(t_sprite, b_blur_pass.src_origin + p, 0);
 }
 

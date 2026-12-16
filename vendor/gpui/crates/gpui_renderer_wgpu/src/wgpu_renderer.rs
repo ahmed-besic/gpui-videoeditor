@@ -1,5 +1,6 @@
 use crate::wgpu_effects::{
-    BlurComposite, BlurEdge, BlurPass, BlurPlan, EffectPipelines, EffectTexture, EffectTextures,
+    BlurComposite, BlurPass, BlurPlan, EffectPipelines, EffectTexture, EffectTextures,
+    mirrored_edges,
 };
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
@@ -217,6 +218,84 @@ fn collect_atlas_textures(scene: &Scene, texture_ids: &mut SmallVec<[AtlasTextur
     for layer in &scene.effect_layers {
         collect_atlas_textures(&layer.scene, texture_ids);
     }
+}
+
+/// What ends a pass to be drawn offscreen.
+#[derive(Clone, Copy)]
+enum Offscreen<'a> {
+    Layer(&'a EffectLayer),
+    Backdrop(&'a BackdropBlur),
+}
+
+/// The part of a batch `offscreen_items` reads; batches aren't `Clone`.
+enum OffscreenBatch {
+    Layers(Range<usize>),
+    Backdrops(Range<usize>),
+    Other,
+}
+
+fn offscreen_batch(batch: &PrimitiveBatch) -> OffscreenBatch {
+    match batch {
+        PrimitiveBatch::EffectLayers(range) => OffscreenBatch::Layers(range.clone()),
+        PrimitiveBatch::BackdropBlurs(range) => OffscreenBatch::Backdrops(range.clone()),
+        _ => OffscreenBatch::Other,
+    }
+}
+
+/// The backdrop blurs and effect layers of a batch that are drawn: those the target can
+/// draw and that draw something on it.
+fn offscreen_items<'a>(
+    scene: &'a Scene,
+    batch: &OffscreenBatch,
+    can_blur: bool,
+    can_draw_layers: bool,
+    size: Size<DevicePixels>,
+) -> impl Iterator<Item = Offscreen<'a>> + use<'a> {
+    let (layers, backdrops) = match batch {
+        OffscreenBatch::Layers(range) if can_draw_layers => {
+            (&scene.effect_layers[range.clone()], &[][..])
+        }
+        OffscreenBatch::Backdrops(range) if can_blur => {
+            (&[][..], &scene.backdrop_blurs[range.clone()])
+        }
+        _ => (&[][..], &[][..]),
+    };
+    let draws = move |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
+        pixel_region(bounds.intersect(&mask), size).is_some()
+    };
+    layers
+        .iter()
+        .filter(move |layer| draws(layer.bounds, layer.effect.content_mask.bounds))
+        .map(Offscreen::Layer)
+        .chain(
+            backdrops
+                .iter()
+                .filter(move |blur| draws(backdrop_bounds(blur), blur.content_mask.bounds))
+                .map(Offscreen::Backdrop),
+        )
+}
+
+/// The bounds of a backdrop blur's transformed box, which it reads.
+fn backdrop_bounds(blur: &BackdropBlur) -> Bounds<ScaledPixels> {
+    let [[xx, xy], [yx, yy]] = blur.transformation.rotation_scale;
+    let [tx, ty] = blur.transformation.translation;
+    let bounds = blur.bounds;
+    let [first, rest @ ..] = [
+        (bounds.left().0, bounds.top().0),
+        (bounds.right().0, bounds.top().0),
+        (bounds.left().0, bounds.bottom().0),
+        (bounds.right().0, bounds.bottom().0),
+    ]
+    .map(|(x, y)| {
+        gpui::point(
+            ScaledPixels(xx * x + xy * y + tx),
+            ScaledPixels(yx * x + yy * y + ty),
+        )
+    });
+    let (min, max) = rest.iter().fold((first, first), |(min, max), corner| {
+        (min.min(corner), max.max(corner))
+    });
+    Bounds::from_corners(min, max)
 }
 
 /// `bounds` rounded out to whole pixels within a target of `size`, as left, top, right and
@@ -1725,7 +1804,7 @@ impl WgpuRendererCore {
         let can_draw_layers = self.resources().pipelines.effects.is_some();
         // Opaque quads are drawn first in each pass, so a pass draws those before its end,
         // which is how many quads are drawn before what ends it.
-        let pass_ends = self.pass_end_quad_cursors(scene, can_blur, can_draw_layers);
+        let pass_ends = Self::pass_end_quad_cursors(scene, can_blur, can_draw_layers, size);
         let quad_count = scene.quads.len() as u32;
         // The opaque quad pass draws front to back, so its instances count quads from the last.
         let opaque_quads = |pass: usize| {
@@ -1751,6 +1830,7 @@ impl WgpuRendererCore {
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
         for batch in scene.batches() {
+            let batch_copy = offscreen_batch(&batch);
             // Quad shaders assign each quad its own depth.
             // In every other batch type, the depth is fixed to the position of the quad cursor.
             let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
@@ -1840,81 +1920,51 @@ impl WgpuRendererCore {
                 PrimitiveBatch::Surfaces(_surfaces) => {}
                 // Native views are only composited by the Metal renderer.
                 PrimitiveBatch::NativeViews(_) => {}
-                PrimitiveBatch::EffectLayers(range) if can_draw_layers => {
-                    for layer in &scene.effect_layers[range] {
-                        Self::end_pass(pass, queries);
-                        let composite =
-                            self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?;
-                        pass_index += 1;
-                        pass = self.begin_scene_pass(
-                            encoder,
-                            target_view,
-                            &depth_view,
-                            wgpu::LoadOp::Load,
-                            globals,
-                            queries,
-                        );
-                        self.draw_instances(
-                            &bindings.quads,
-                            &self.resources().pipelines.opaque_quads,
-                            opaque_quads(pass_index),
-                            &mut pass,
-                        );
-                        pass.set_viewport(
-                            0.0,
-                            0.0,
-                            viewport_width,
-                            viewport_height,
-                            minimum_depth,
-                            maximum_depth,
-                        );
-                        if let Some(composite) = composite {
-                            self.draw_blur_composite(&composite, &mut pass)?;
-                        }
+                PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => {}
+            }
+
+            // Each backdrop blur or effect layer ends the pass to draw offscreen, then is
+            // composited at the start of the next, after its share of opaque quads.
+            for item in offscreen_items(scene, &batch_copy, can_blur, can_draw_layers, size) {
+                Self::end_pass(pass, queries);
+                let composite = match item {
+                    Offscreen::Layer(layer) => {
+                        self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?
                     }
-                }
-                PrimitiveBatch::EffectLayers(_) => {}
-                PrimitiveBatch::BackdropBlurs(range) if can_blur => {
-                    for blur in &scene.backdrop_blurs[range] {
-                        Self::end_pass(pass, queries);
-                        let composite = self.blur_backdrop(
-                            encoder,
-                            &mut frame.instance_offset,
-                            queries,
-                            globals,
-                            blur,
-                            target,
-                            size,
-                        )?;
-                        pass_index += 1;
-                        pass = self.begin_scene_pass(
-                            encoder,
-                            target_view,
-                            &depth_view,
-                            wgpu::LoadOp::Load,
-                            globals,
-                            queries,
-                        );
-                        self.draw_instances(
-                            &bindings.quads,
-                            &self.resources().pipelines.opaque_quads,
-                            opaque_quads(pass_index),
-                            &mut pass,
-                        );
-                        pass.set_viewport(
-                            0.0,
-                            0.0,
-                            viewport_width,
-                            viewport_height,
-                            minimum_depth,
-                            maximum_depth,
-                        );
-                        if let Some(composite) = composite {
-                            self.draw_blur_composite(&composite, &mut pass)?;
-                        }
-                    }
-                }
-                PrimitiveBatch::BackdropBlurs(_) => {}
+                    Offscreen::Backdrop(blur) => self.blur_backdrop(
+                        encoder,
+                        &mut frame.instance_offset,
+                        queries,
+                        globals,
+                        blur,
+                        target,
+                        size,
+                    )?,
+                };
+                pass_index += 1;
+                pass = self.begin_scene_pass(
+                    encoder,
+                    target_view,
+                    &depth_view,
+                    wgpu::LoadOp::Load,
+                    globals,
+                    queries,
+                );
+                self.draw_instances(
+                    &bindings.quads,
+                    &self.resources().pipelines.opaque_quads,
+                    opaque_quads(pass_index),
+                    &mut pass,
+                );
+                pass.set_viewport(
+                    0.0,
+                    0.0,
+                    viewport_width,
+                    viewport_height,
+                    minimum_depth,
+                    maximum_depth,
+                );
+                self.draw_blur_composite(&composite, &mut pass)?;
             }
         }
         Self::end_pass(pass, queries);
@@ -1983,10 +2033,10 @@ impl WgpuRendererCore {
 
     /// How many quads are drawn before each backdrop blur and effect layer that ends a pass.
     fn pass_end_quad_cursors(
-        &self,
         scene: &Scene,
         can_blur: bool,
         can_draw_layers: bool,
+        size: Size<DevicePixels>,
     ) -> SmallVec<[u32; 4]> {
         let mut cursors = SmallVec::new();
         if !scene.has_effects() {
@@ -1994,22 +2044,18 @@ impl WgpuRendererCore {
         }
         let mut quad_cursor = 0;
         for batch in scene.batches() {
-            match batch {
-                PrimitiveBatch::Quads(range) => quad_cursor += range.len() as u32,
-                PrimitiveBatch::BackdropBlurs(range) if can_blur => {
-                    cursors.extend(std::iter::repeat_n(quad_cursor, range.len()))
-                }
-                PrimitiveBatch::EffectLayers(range) if can_draw_layers => {
-                    cursors.extend(std::iter::repeat_n(quad_cursor, range.len()))
-                }
-                _ => {}
+            if let PrimitiveBatch::Quads(range) = &batch {
+                quad_cursor += range.len() as u32;
             }
+            let batch = offscreen_batch(&batch);
+            let items = offscreen_items(scene, &batch, can_blur, can_draw_layers, size).count();
+            cursors.extend(std::iter::repeat_n(quad_cursor, items));
         }
         cursors
     }
 
     /// Draws an effect layer's scene into the offscreen texture for its nesting, and blurs
-    /// it, returning what composites it, or `None` if it's outside the target.
+    /// it, returning what composites it. See `offscreen_items` for when it's drawn.
     fn draw_effect_layer(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2018,10 +2064,9 @@ impl WgpuRendererCore {
         layer: &EffectLayer,
         size: Size<DevicePixels>,
         nesting: usize,
-    ) -> Result<Option<BlurDraw>> {
-        let Some([left, top, right, bottom]) = pixel_region(layer.bounds, size) else {
-            return Ok(None);
-        };
+    ) -> Result<BlurDraw> {
+        let [left, top, right, bottom] =
+            pixel_region(layer.bounds, size).context("effect layer off the target")?;
         let scene = &layer.scene;
         let bindings = self.write_scene_instances(scene, &mut frame.instance_offset)?;
         let globals = self.scene_globals(scene, &bindings, size);
@@ -2061,7 +2106,15 @@ impl WgpuRendererCore {
                 [left, top],
                 [right - left, bottom - top],
                 layer.effect.blur_radius.0,
-                BlurEdge::Transparent,
+                // Where the target cut the layer off, what's past its edge is drawn as a
+                // reflection of what's before it, rather than nothing, so an oversized blurred
+                // background doesn't fade at the frame's edges.
+                mirrored_edges([
+                    layer.bounds.left().0 < 0.,
+                    layer.bounds.top().0 < 0.,
+                    layer.bounds.right().0 > size.width.0 as f32,
+                    layer.bounds.bottom().0 > size.height.0 as f32,
+                ]),
             )?;
             (blurred.view, [left, top], blurred.size, blurred.scale)
         } else {
@@ -2082,14 +2135,14 @@ impl WgpuRendererCore {
             level_scale,
             opacity: layer.effect.opacity,
         };
-        Ok(Some(BlurDraw {
+        Ok(BlurDraw {
             composite: self.write_instance_binding(
                 "layer_composite_bind_group",
                 &mut frame.instance_offset,
                 &[composite],
             )?,
             image: self.create_texture_bind_group("layer_image_bind_group", &image),
-        }))
+        })
     }
 
     fn ensure_effect_textures(&mut self, size: Size<DevicePixels>) {
@@ -2132,31 +2185,9 @@ impl WgpuRendererCore {
         blur: &BackdropBlur,
         target: &wgpu::Texture,
         size: Size<DevicePixels>,
-    ) -> Result<Option<BlurDraw>> {
-        // The box's bounds on the target, in whole pixels.
-        let [[xx, xy], [yx, yy]] = blur.transformation.rotation_scale;
-        let [tx, ty] = blur.transformation.translation;
-        let bounds = blur.bounds;
-        let corners = [
-            (bounds.left().0, bounds.top().0),
-            (bounds.right().0, bounds.top().0),
-            (bounds.left().0, bounds.bottom().0),
-            (bounds.right().0, bounds.bottom().0),
-        ]
-        .map(|(x, y)| {
-            gpui::point(
-                ScaledPixels(xx * x + xy * y + tx),
-                ScaledPixels(yx * x + yy * y + ty),
-            )
-        });
-        let [first, rest @ ..] = corners;
-        let (min, max) = rest.iter().fold((first, first), |(min, max), corner| {
-            (min.min(corner), max.max(corner))
-        });
-        let transformed = Bounds::from_corners(min, max);
-        let Some([left, top, right, bottom]) = pixel_region(transformed, size) else {
-            return Ok(None);
-        };
+    ) -> Result<BlurDraw> {
+        let [left, top, right, bottom] =
+            pixel_region(backdrop_bounds(blur), size).context("backdrop blur off the target")?;
         let region_size = [right - left, bottom - top];
 
         let [copy, _] = self.effect_level(0)?;
@@ -2192,7 +2223,7 @@ impl WgpuRendererCore {
             [0, 0],
             region_size,
             blur.blur_radius.0,
-            BlurEdge::Mirror,
+            mirrored_edges([true; 4]),
         )?;
         let composite = BlurComposite {
             bounds: bounds_array(blur.bounds),
@@ -2210,14 +2241,14 @@ impl WgpuRendererCore {
             level_scale: blurred.scale,
             opacity: blur.opacity,
         };
-        Ok(Some(BlurDraw {
+        Ok(BlurDraw {
             composite: self.write_instance_binding(
                 "blur_composite_bind_group",
                 instance_offset,
                 &[composite],
             )?,
             image: self.create_texture_bind_group("blurred_bind_group", &blurred.view),
-        }))
+        })
     }
 
     /// Blurs `size` texels of `source` from `origin` into the blur textures.
@@ -2232,7 +2263,7 @@ impl WgpuRendererCore {
         origin: [i32; 2],
         size: [i32; 2],
         sigma: f32,
-        edge: BlurEdge,
+        edges: u32,
     ) -> Result<Blurred> {
         let plan = BlurPlan::new(sigma);
         let mut pass = BlurPass {
@@ -2243,7 +2274,7 @@ impl WgpuRendererCore {
             direction: [0, 0],
             sigma: plan.sigma,
             radius: plan.radius(),
-            edge: edge as u32,
+            edges,
             pad: [0; 3],
         };
         let mut source = source.clone();
@@ -3938,6 +3969,51 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// A blurred layer that runs past the target is as solid at the target's edge as in its
+    /// middle, while it still fades where it ends inside the target.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_blurred_layer_past_the_target_stays_solid_at_its_edges() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 32., gpui::white()));
+        scene.push_effect_layer();
+        scene.insert_primitive(solid_quad(-40., -40., 80., 112., gpui::black()));
+        let target = solid_quad(0., 0., 64., 32., gpui::black()).bounds;
+        scene.pop_effect_layer(gpui::LayerEffect {
+            blur_radius: 6f32.into(),
+            opacity: 1.,
+            content_mask: ContentMask { bounds: target },
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
+        for (x, y) in [(0, 0), (0, 31), (20, 16)] {
+            assert_eq!(rgb(&image, x, y), [0, 0, 0], "({x}, {y})");
+        }
+        let fading = rgb(&image, 40, 16)[0];
+        assert!(fading > 100 && fading < 155, "{fading}");
+        Ok(())
+    }
+
+    /// Only backdrop blurs and layers that draw something on the target end a pass.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_draws_nothing_on_the_target_doesnt_end_a_pass() {
+        let off_target = |x: f32| ContentMask {
+            bounds: solid_quad(x, 0., 16., 16., gpui::black()).bounds,
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(gpui::BackdropBlur {
+            content_mask: off_target(100.),
+            ..backdrop_blur(90., 20., 16., 4.)
+        });
+        scene.insert_primitive(backdrop_blur(0., 16., 16., 4.));
+        scene.finish();
+        let cursors =
+            WgpuRendererCore::pass_end_quad_cursors(&scene, true, true, device_size(64, 32));
+        assert_eq!(cursors.len(), 1);
     }
 
     /// A blur that isn't in the scene costs nothing and changes nothing.
