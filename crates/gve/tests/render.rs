@@ -327,7 +327,14 @@ fn a_variable_font_draws_each_weight_on_its_axis() {
         assert!(!stderr.contains("warning:"), "{weight}: {stderr}");
         frame.pixels().map(|p| u64::from(255 - p.0[0])).sum::<u64>()
     };
-    let inks = ["font-normal", "font-medium", "font-semibold", "font-[650]", "font-bold"].map(ink);
+    let inks = [
+        "font-normal",
+        "font-medium",
+        "font-semibold",
+        "font-[650]",
+        "font-bold",
+    ]
+    .map(ink);
 
     // then each is drawn heavier than the one before, without a missing-face warning.
     assert!(inks.is_sorted_by(|a, b| a < b), "{inks:?}");
@@ -338,7 +345,8 @@ fn font_feature_classes_turn_on_opentype_features() {
     // Given Inter, whose cv11 feature draws a single-storey a,
     let dir = font_project("features");
     let frame = |class: &str| {
-        let (frame, stderr) = text_frame(&dir, &format!(r#"<p class="font-[Inter] {class}">aaa</p>"#));
+        let (frame, stderr) =
+            text_frame(&dir, &format!(r#"<p class="font-[Inter] {class}">aaa</p>"#));
         assert!(!stderr.contains("warning:"), "{class}: {stderr}");
         frame
     };
@@ -372,7 +380,10 @@ fn a_centred_wrapped_row_sits_where_its_words_would_alone() {
     let (alone, _) = text_frame(&dir, &p("Revenue grew"));
 
     // then the row is centred the same: the space it wrapped at doesn't count.
-    assert!(ink_columns(&wrapped, 48..96).is_some(), "the text should wrap");
+    assert!(
+        ink_columns(&wrapped, 48..96).is_some(),
+        "the text should wrap"
+    );
     assert_eq!(ink_columns(&wrapped, 0..48), ink_columns(&alone, 0..48));
 }
 
@@ -384,9 +395,27 @@ fn balanced_text_splits_into_even_rows() {
         let body = format!(r#"<p class="w-[220px] {class}">Revenue grew forty</p>"#);
         let (frame, _) = text_frame(&dir, &body);
         let width = |rows| ink_columns(&frame, rows).map(|(left, right)| right - left);
-        width(0..48).unwrap().abs_diff(width(48..96).expect("two rows"))
+        width(0..48)
+            .unwrap()
+            .abs_diff(width(48..96).expect("two rows"))
     };
 
     // when it's balanced, then its two rows come out closer in length.
     assert!(unevenness("text-balance") < unevenness("") / 2);
+}
+
+#[test]
+fn a_clamp_on_balanced_text_keeps_its_balanced_rows() {
+    // Given balanced text that takes two rows,
+    let dir = TempDir::new("balance-clamp");
+    let p = |class: &str| {
+        format!(r#"<p class="w-[220px] text-balance {class}">Revenue grew forty</p>"#)
+    };
+    let (balanced, _) = text_frame(&dir, &p(""));
+
+    // when it's also clamped to two rows,
+    let (clamped, _) = text_frame(&dir, &p("line-clamp-2"));
+
+    // then it's drawn as without the clamp.
+    assert!(clamped == balanced, "the clamp changed the rows");
 }
