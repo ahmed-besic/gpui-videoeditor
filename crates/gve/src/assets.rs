@@ -183,6 +183,8 @@ pub struct Assets {
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
     /// a shared media key); it must not be captured.
     failure: Option<String>,
+    /// Parsed Tailwind class strings, reused across frames.
+    classes: HashMap<String, Rc<crate::style::Parsed>>,
     /// Diagnostics already reported; each is reported once per run.
     reported: HashSet<String>,
     /// Where warnings go instead of stderr while `gve check` collects them.
@@ -249,9 +251,23 @@ impl Assets {
             decoders: HashMap::new(),
             media_keys: HashSet::new(),
             failure: None,
+            classes: HashMap::new(),
             reported: HashSet::new(),
             collected: None,
         }
+    }
+
+    /// Parses a Tailwind `class` string, caching the result across frames.
+    pub fn parse_class(&mut self, class: &str) -> Rc<crate::style::Parsed> {
+        if let Some(parsed) = self.classes.get(class) {
+            return parsed.clone();
+        }
+        if self.classes.len() >= 2048 {
+            self.classes.clear();
+        }
+        let parsed = Rc::new(crate::style::parse_class(class));
+        self.classes.insert(class.to_owned(), parsed.clone());
+        parsed
     }
 
     /// Reports a warning about `at` unless `key` was reported before: to stderr, or to

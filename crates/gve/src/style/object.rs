@@ -129,27 +129,107 @@ const HINTS: &[(&str, &str)] = &[
     ),
 ];
 
+fn lookup_key(name: &str) -> Option<Key> {
+    use LenProp::*;
+    use Side::{All, Bottom, Left, Right, Top};
+    Some(match name {
+        "x" => Key::Len(Translate(Axis::X)),
+        "y" => Key::Len(Translate(Axis::Y)),
+        "rotate" => Key::Num(NumProp::Rotate),
+        "rotateX" => Key::Num(NumProp::RotateX),
+        "rotateY" => Key::Num(NumProp::RotateY),
+        "rotateZ" => Key::Num(NumProp::RotateZ),
+        "translateZ" => Key::Len(TranslateZ),
+        "perspective" => Key::Perspective,
+        "perspectiveOrigin" => Key::PerspectiveOrigin,
+        "backfaceVisibility" => Key::BackfaceVisibility,
+        "scale" => Key::Num(NumProp::Scale(Axis::Both)),
+        "scaleX" => Key::Num(NumProp::Scale(Axis::X)),
+        "scaleY" => Key::Num(NumProp::Scale(Axis::Y)),
+        "originX" => Key::Origin(Axis::X),
+        "originY" => Key::Origin(Axis::Y),
+        "opacity" => Key::Num(NumProp::Opacity),
+        "width" => Key::Len(Size(Axis::X)),
+        "height" => Key::Len(Size(Axis::Y)),
+        "left" => Key::Len(Inset(Left)),
+        "top" => Key::Len(Inset(Top)),
+        "right" => Key::Len(Inset(Right)),
+        "bottom" => Key::Len(Inset(Bottom)),
+        "backgroundColor" => Key::Color(ColorProp::Background),
+        "color" => Key::Color(ColorProp::Text),
+        "borderColor" => Key::Color(ColorProp::Border),
+        "fontSize" => Key::Len(FontSize),
+        "fontWeight" => Key::Num(NumProp::FontWeight),
+        "letterSpacing" => Key::Len(LetterSpacing),
+        "lineHeight" => Key::Len(LineHeight),
+        "borderRadius" => Key::Len(Radius(Corners::All)),
+        "borderWidth" => Key::Len(BorderWidth(All)),
+        "padding" => Key::Len(Padding(All)),
+        "paddingX" => Key::Len(Padding(Side::X)),
+        "paddingY" => Key::Len(Padding(Side::Y)),
+        "paddingTop" => Key::Len(Padding(Top)),
+        "paddingRight" => Key::Len(Padding(Right)),
+        "paddingBottom" => Key::Len(Padding(Bottom)),
+        "paddingLeft" => Key::Len(Padding(Left)),
+        "margin" => Key::Len(Margin(All)),
+        "marginX" => Key::Len(Margin(Side::X)),
+        "marginY" => Key::Len(Margin(Side::Y)),
+        "marginTop" => Key::Len(Margin(Top)),
+        "marginRight" => Key::Len(Margin(Right)),
+        "marginBottom" => Key::Len(Margin(Bottom)),
+        "marginLeft" => Key::Len(Margin(Left)),
+        "gap" => Key::Len(Gap(Axis::Both)),
+        "columnGap" => Key::Len(Gap(Axis::X)),
+        "rowGap" => Key::Len(Gap(Axis::Y)),
+        "boxShadow" => Key::BoxShadow,
+        "textShadow" => Key::TextShadow,
+        "blur" => Key::Blur,
+        "backdropBlur" => Key::BackdropBlur,
+        _ => return None,
+    })
+}
+
+fn key_rank(key: Option<Key>) -> u8 {
+    match key {
+        Some(Key::Len(prop)) => prop.rank(),
+        Some(Key::Num(prop)) => prop.rank(),
+        _ => 1,
+    }
+}
+
 pub(super) fn apply(out: &mut Parsed, style: &Map<String, Value>) {
+    if style.is_empty() {
+        return;
+    }
+    if style.len() == 1 {
+        let (name, value) = style.iter().next().unwrap();
+        let result = match lookup_key(name) {
+            Some(key) => apply_key(out, key, value),
+            None => Err(unknown_key(name)),
+        };
+        if let Err(message) = result {
+            out.diagnostics.push(Diagnostic {
+                input: format!("style.{name}: {value}"),
+                message,
+            });
+        }
+        return;
+    }
+    let mut needs_sort = false;
     let mut entries: Vec<_> = style
         .iter()
         .map(|(name, value)| {
-            (
-                name,
-                value,
-                KEYS.iter()
-                    .find(|(k, _)| *k == name.as_str())
-                    .map(|(_, key)| *key),
-            )
+            let key = lookup_key(name);
+            if key_rank(key) > 1 {
+                needs_sort = true;
+            }
+            (name, value, key)
         })
         .collect();
-    // Broader keys first, so `paddingTop` beats `padding` whatever the order.
-    entries.sort_by_key(|(_, _, key)| {
-        Reverse(match key {
-            Some(Key::Len(prop)) => prop.rank(),
-            Some(Key::Num(prop)) => prop.rank(),
-            _ => 1,
-        })
-    });
+    if needs_sort {
+        // Broader keys first, so `paddingTop` beats `padding` whatever the order.
+        entries.sort_by_key(|(_, _, key)| Reverse(key_rank(*key)));
+    }
     for (name, value, key) in entries {
         let result = match key {
             Some(key) => apply_key(out, key, value),

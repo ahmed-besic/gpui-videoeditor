@@ -367,18 +367,6 @@ fn tag(kind: &Kind) -> &'static str {
     }
 }
 
-/// Text, or a span that stays in the line: no display class and not absolutely positioned.
-fn is_inline(node: &Node) -> bool {
-    match node {
-        Node::Text(_) => true,
-        Node::Element(e) if matches!(e.kind, Kind::Span {}) => {
-            let s = style::parse(&e.class, &e.style).refinement;
-            s.display.is_none() && s.position != Some(Position::Absolute)
-        }
-        Node::Element(_) => false,
-    }
-}
-
 /// An element's box; block siblings still adjust its margins.
 struct Boxed {
     div: Div,
@@ -459,11 +447,26 @@ impl<'a> Bridge<'a> {
 
     /// Parses an element's styles, reporting its diagnostics.
     fn parse(&mut self, element: &Element, trail: &Trail) -> Parsed {
-        let mut parsed = style::parse(&element.class, &element.style);
+        let base = self.assets.parse_class(&element.class);
+        let mut parsed = style::finish((*base).clone(), &element.class, &element.style);
         for d in std::mem::take(&mut parsed.diagnostics) {
             self.warn(trail, &d.input, &d.message);
         }
         parsed
+    }
+
+    /// Text, or a span that stays in the line: no display class and not absolutely positioned.
+    /// Inline `style` objects never set `display` or `position`, so only `class` matters.
+    fn is_inline(&mut self, node: &Node) -> bool {
+        match node {
+            Node::Text(_) => true,
+            Node::Element(e) if matches!(e.kind, Kind::Span {}) => {
+                let base = self.assets.parse_class(&e.class);
+                let s = &base.refinement;
+                s.display.is_none() && s.position != Some(Position::Absolute)
+            }
+            Node::Element(_) => false,
+        }
     }
 
     /// Warns once per face when `family` has no face at this weight and style, naming the one
@@ -528,8 +531,7 @@ impl<'a> Bridge<'a> {
             Done(AnyElement),
             Box(Boxed),
         }
-        let inline: Vec<bool> = nodes.iter().map(is_inline).collect();
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(nodes.len());
         // The block box just before, whose bottom margin collapses with the next one's top.
         let mut previous_box: Option<usize> = None;
         let mut i = 0;
@@ -540,8 +542,11 @@ impl<'a> Bridge<'a> {
                 index: i,
                 id: None,
             };
-            if flow == Flow::Block && inline[i] {
-                let end = i + inline[i..].iter().take_while(|inline| **inline).count();
+            if flow == Flow::Block && self.is_inline(&nodes[i]) {
+                let mut end = i + 1;
+                while end < nodes.len() && self.is_inline(&nodes[end]) {
+                    end += 1;
+                }
                 let mut text = TextBlock::default();
                 let base = TextStyleRefinement::default();
                 self.inline(&nodes[i..end], &base, inherited, &mut text, &trail);
@@ -727,20 +732,17 @@ impl<'a> Bridge<'a> {
             ..
         } = self.parse(element, trail);
 
-        let mut style = StyleRefinement::default();
+        let mut style = refinement;
         if let Kind::Sequence { .. } = element.kind {
-            style.position = Some(Position::Absolute);
-            style.inset = gpui::EdgesRefinement {
-                top: Some(px(0.).into()),
-                right: Some(px(0.).into()),
-                bottom: Some(px(0.).into()),
-                left: Some(px(0.).into()),
-            };
+            style.position.get_or_insert(Position::Absolute);
+            style.inset.top.get_or_insert(px(0.).into());
+            style.inset.right.get_or_insert(px(0.).into());
+            style.inset.bottom.get_or_insert(px(0.).into());
+            style.inset.left.get_or_insert(px(0.).into());
         }
         if let Kind::Img { .. } | Kind::Video { .. } = element.kind {
-            style.max_size.width = Some(relative(1.).into());
+            style.max_size.width.get_or_insert(relative(1.).into());
         }
-        style.refine(&refinement);
         transform_style(&mut style, transform);
 
         let flow = match style.display {
