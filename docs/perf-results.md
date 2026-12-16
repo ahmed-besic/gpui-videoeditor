@@ -103,7 +103,7 @@ All checks run on the final simplified release binary (`target/release/gve`):
 3. **Atomic failure safety:** A JS scene throwing on frame 5 exited non-zero, left a pre-existing `out.mp4` byte-identical, killed `ffmpeg`, and left zero `.gve-tmp` files.
 4. **Unit tests (`--release`):**
    ```sh
-   /home/ahmed/.t3/projects/gpui-videoeditor/scripts/cargo-gate test --release --bin gve
+   scripts/cargo-gate test --release --bin gve
    # test render::tests::bgra_to_yuv420p_matches_scalar_exact ... ok
    # test render::tests::temp_output_path_preserves_extension_and_skips_special_paths ... ok
    # test render::tests::validate_range_rejects_invalid_bounds ... ok
@@ -113,8 +113,8 @@ All checks run on the final simplified release binary (`target/release/gve`):
 
 ```sh
 # Build & unit tests (via shared VM build gate, --release only)
-/home/ahmed/.t3/projects/gpui-videoeditor/scripts/cargo-gate test --release --bin gve
-/home/ahmed/.t3/projects/gpui-videoeditor/scripts/cargo-gate build --release
+scripts/cargo-gate test --release --bin gve
+scripts/cargo-gate build --release
 
 # Verify no cargo builds are running before benchmarking
 pgrep -x rustc && echo "wait for builds" || echo "idle"

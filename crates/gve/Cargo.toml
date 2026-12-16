@@ -1,7 +1,10 @@
 [package]
 name = "gve"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
+description = "Videos as code: TSX scenes rendered natively on the GPU with GPUI"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahmed-besic/gpui-videoeditor"
 publish = false
 
 [dependencies]

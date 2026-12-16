@@ -1,5 +1,136 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# GPUI-videoEditor
+# GVE
 
-Created in [T3 Code](https://t3.codes).
+**Videos as code, rendered natively on the GPU.** A video is one TSX file: a component that is a pure function of time, styled with Tailwind classes. `gve` renders it frame by frame with [GPUI](https://github.com/zed-industries/gpui) (Zed's UI framework) and ffmpeg. No browser, no Node, no build step.
+
+GVE is built for AI agents first: one small binary, plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md)).
+
+![Contact sheet of the explainer template](docs/media/explainer-sheet.jpg)
+
+```tsx
+import { interpolate, useTime } from "gve"
+
+export const meta = { width: 1920, height: 1080, fps: 30, duration: 4 }
+
+export default function Video() {
+  const t = useTime() // seconds
+  const opacity = interpolate(t, [0, 1], [0, 1], { extrapolateRight: "clamp" })
+  return (
+    <div class="size-full flex items-center justify-center bg-slate-950 text-white">
+      <h1 class="text-8xl font-bold" style={{ opacity, y: (1 - opacity) * 40 }}>Hello</h1>
+    </div>
+  )
+}
+```
+
+```sh
+gve render scene.tsx -o hello.mp4
+```
+
+## Features
+
+- **TSX + Tailwind v4** on an embedded QuickJS runtime (transpiled with oxc, source-mapped errors). A React-like API in seconds: `useTime`, `<Sequence>`, `interpolate`, `spring`, easing, transitions, captions.
+- **npm packages** (ESM and CommonJS), JSON/CSV/SRT/VTT imports, a component kit (titles, charts, counters, code blocks, backgrounds) and 5 templates.
+- **Deterministic**: seeded `Math.random`, frozen `Date`, no network or file access from scripts. The same frame always gives the same bytes.
+- **Rendering**: 2D and perspective transforms, gradients, shadows, text shadows, element blur, backdrop blur, inline SVG, images, motion blur.
+- **Media**: frame-accurate video decoding, a sample-accurate audio mixer, A/V mux.
+- **Outputs**: MP4 (H.264, BT.709), ProRes 4444, WebM VP9 with alpha, PNG sequence, GIF.
+- **Agent tools**: `gve check` (overflow, overlap, contrast, off-canvas, nondeterminism…), `gve inspect` (layout tree at a time), `gve sheet` (contact sheet), `gve types` (TypeScript declarations).
+- **Studio**: `gve studio scene.tsx` opens a live-reloading preview with playback, a timeline and audio. It shows exactly the frames `render` exports.
+
+## Performance
+
+### Render speed
+
+1080p at 30 fps, default MP4 settings (x264 superfast, CRF 21), wall time including encoding. The short video is `bench/scene.tsx`; the long one is `bench/long.sh` (three templates back to back, twice).
+
+| Machine | 10 s video (300 frames) | 1 min 42 s video (3,060 frames) | Speed |
+|---|---|---|---|
+| MacBook Pro, M1 Pro (Metal) | **0.9 s** | **8.3 s** | ~370 fps, 12× real time |
+| Linux VM, 5 cores, no GPU (software Vulkan) | 4.0 s | ~55 s | ~57 fps, 2× real time |
+
+On the M1 Pro, drawing, reading back and converting a frame together take about 1.5 ms; the x264 encoder is the limit.
+
+### Against HyperFrames
+
+[HyperFrames](https://github.com/heygen-com/hyperframes) renders HTML/CSS/GSAP in headless Chrome. Both tools rendered the same content on the same Linux VM (no GPU for either): `bench/scene` and GVE's explainer template ported to HyperFrames without simplifications. Medians of 5 interleaved runs.
+
+| | GVE | HyperFrames | GVE advantage |
+|---|---|---|---|
+| Scene, 300 frames, defaults | **4.5 s** | 14.4 s | 3.2× |
+| Explainer, 570 frames, defaults | **12.8 s** | 29.7 s | 2.3× |
+| Explainer, same x264 settings (HyperFrames with 3 workers) | **17.0 s** | 28.7 s | 1.7× |
+| Peak memory (explainer, defaults) | **431 MB** | 1,019 MB | 2.4× less |
+| CPU time (explainer, defaults) | **47 s** | 102 s | 2.2× less |
+| One frame (`gve frame` vs `hyperframes snapshot`) | **0.28 s** | 2.67 s | ~10× |
+| Check a scene (`gve check` vs `hyperframes check`) | **0.12 s** | 6.04 s | ~50× |
+| Install size | **37 MB** | 549 MB | 15× smaller |
+
+Quality is a tie: at the same x264 settings, measured against each tool's own lossless render, the two are within 0.9 dB PSNR of each other. HyperFrames is faster at exporting PNG sequences (28.2 s vs 31.8 s on the explainer). Method, raw numbers and caveats: [docs/hyperframes-comparison.md](docs/hyperframes-comparison.md).
+
+## Install
+
+Build from source. Requirements:
+
+- Rust (the version pinned in `rust-toolchain.toml` is installed automatically by rustup)
+- ffmpeg 7 or newer, with `ffprobe`, on `PATH`
+- Linux with a Vulkan driver (a software one like lavapipe/llvmpipe works), or macOS (Metal). Windows is untested.
+
+```sh
+cargo build --release
+./target/release/gve new my-video --template explainer
+./target/release/gve render my-video/scene.tsx -o my-video.mp4
+```
+
+Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`.
+
+## Commands
+
+```
+gve new <dir> [--template NAME]       start a project (includes AGENTS.md and gve.d.ts)
+gve check <scene.tsx>                 find layout, contrast and determinism problems
+gve frame <scene.tsx> --t 2.5         render one frame to PNG
+gve sheet <scene.tsx> --every 1s      contact sheet of the whole video
+gve inspect <scene.tsx> --t 2.5       laid-out node tree at a time
+gve render <scene.tsx> -o out.mp4     render (--range, --quality, --format, --motion-blur)
+gve studio <scene.tsx>                live preview
+gve probe <media>                     media info
+gve types                             TypeScript declarations for the gve library
+```
+
+Every command takes `--json` for machine-readable output.
+
+## How it works
+
+`scene.tsx` → oxc → QuickJS resolves the component tree for time `t` → a plain-data node tree → GPUI elements → wgpu renders offscreen → frames are piped to ffmpeg. Nothing animates by itself and nothing is kept between frames, so any frame can be rendered on its own. See [docs/architecture.md](docs/architecture.md).
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `crates/gve` | The `gve` binary: CLI, JS runtime, Tailwind parser, bridge to GPUI, renderer, media, Studio |
+| `js/` | The `gve` and `gve/kit` TypeScript library, embedded in the binary |
+| `templates/` | Project templates for `gve new` |
+| `vendor/gpui` | A patched copy of GPUI (see [vendor/gpui/PATCHES.md](vendor/gpui/PATCHES.md)) |
+| `bench/` | Benchmarks, including the HyperFrames comparison |
+| `docs/` | Architecture, the agent guide, benchmark results, open follow-ups |
+
+## Development
+
+```sh
+cargo test --release            # Rust tests, including golden frames
+node --test js/*.test.ts js/kit/*.test.ts   # JS library tests
+scripts/bench-check             # performance budget against bench/baseline.txt
+```
+
+Known gaps and planned work are in [docs/review-followups.md](docs/review-followups.md).
+
+## License
+
+GVE is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+
+Third-party code and assets keep their own licenses:
+
+- `vendor/gpui`: GPUI by Zed Industries, Apache-2.0 ([vendor/gpui/LICENSE-APACHE](vendor/gpui/LICENSE-APACHE)), with the changes listed in [vendor/gpui/PATCHES.md](vendor/gpui/PATCHES.md).
+- Fonts: IBM Plex Sans and Serif, and Lilex, under the SIL Open Font License 1.1 (license files next to the fonts in `assets/fonts` and `vendor/gpui/assets/fonts`).

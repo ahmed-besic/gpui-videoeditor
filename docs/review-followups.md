@@ -9,7 +9,7 @@
 - [ ] **3D known gaps:** no depth sorting inside `transform-3d` (paint order is document order; `backface-hidden` covers cards and cubes), no `scale-z-*`, no `transform-origin` z. Metal/D3D11 ignore the projective row (GVE renders with wgpu everywhere). Paths reaching behind the viewer aren't drawn.
 - [ ] **Goldens on Metal:** `perspective` (3 edge pixels, max diff 120) and `blur` (69 halo pixels, diff 3–4) exceed the per-channel tolerance on macOS; it's antialiasing/rounding noise, not a rendering difference. Needs a small outlier-pixel allowance.
 - [ ] **media-demo fixtures on ffmpeg 9.1:** `bench/media-demo/make-fixtures.sh` hangs (aac at 192k on the near-silent click track).
-- [ ] **Parked (M7):** real 3D scenes (`<Scene3D>`, glTF) until Ahmed asks.
+- [ ] **Parked (M7):** real 3D scenes (`<Scene3D>`, glTF) on hold.
 
 ## Wrap-up (next)
 - [ ] Mac: Studio not yet tried on the MacBook (render verified: Metal fix, NEON convert, pipelined readback).
