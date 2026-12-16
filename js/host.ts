@@ -64,6 +64,14 @@ Object.assign(globalThis, { console: { log: print, info: print, warn: print, err
  * `frameT` (a motion blur subframe; otherwise `frameT` is `t`).
  */
 export function frame(component: Component, t: number, video: VideoInfo, frameT: number): string {
+  return JSON.stringify(frameNode(component, t, video, frameT));
+}
+
+/**
+ * Renders time `t` (seconds) of `component` directly to the plain node tree (decoded in Rust
+ * without a JSON round-trip).
+ */
+export function frameNode(component: Component, t: number, video: VideoInfo, frameT: number): ReturnType<typeof render> {
   next = prng(`frame:${Math.floor(frameT * video.fps + 1e-6)}`);
-  return JSON.stringify(render(component, t, video, frameT));
+  return render(component, t, video, frameT);
 }
