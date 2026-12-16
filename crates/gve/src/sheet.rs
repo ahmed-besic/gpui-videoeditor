@@ -107,6 +107,7 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
             height: rows * (tile_h + LABEL) + rows.saturating_sub(1) * GAP + 2 * PAD,
             fps: 1.,
             duration: 1.,
+            motion_blur: None,
         };
         let tree = json!({
             "type": "div",

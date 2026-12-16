@@ -69,6 +69,12 @@ export type VideoInfo = { width: number; height: number; fps: number; duration: 
 type Scope = {
   /** Local time in seconds. */
   t: number;
+  /**
+   * Local time of the output frame: `t` at the shutter's opening. With motion blur a frame is
+   * drawn at several `t`s, but what's active (sequences, loops, transitions) follows the frame,
+   * so cuts stay hard. Without motion blur it's `t`.
+   */
+  frameT: number;
   /** Absolute time, in seconds, where local time is 0. */
   start: number;
   /** Absolute end of the enclosing sequence's window, in seconds. */
@@ -101,8 +107,8 @@ export function useTime(): number {
  * @example const frame = useFrame() // 0, 1, 2, ... at 30 fps
  */
 export function useFrame(): number {
-  const { t, video } = currentScope("useFrame()");
-  return Math.floor(t * video.fps + 1e-6);
+  const { frameT, video } = currentScope("useFrame()");
+  return Math.floor(frameT * video.fps + 1e-6);
 }
 
 /**
@@ -316,14 +322,15 @@ function svgMarkup(child: unknown): string {
 
 /**
  * @internal Resolves one frame: renders `component` at time `t` into the plain node tree.
- * A component that returns several nodes (or none) is wrapped in a `div`.
+ * A component that returns several nodes (or none) is wrapped in a `div`. With motion blur, `t`
+ * is a subframe's time and `frameT` the output frame's (see `Scope.frameT`).
  */
-export function render(component: Component, t: number, video: VideoInfo): Node {
+export function render(component: Component, t: number, video: VideoInfo, frameT = t): Node {
   const outer = scope;
-  scope = { t, start: 0, end: video.duration, path: "", video };
+  scope = { t, frameT, start: 0, end: video.duration, path: "", video };
   try {
     const { fps, width, height } = video;
-    const frame = Math.floor(t * fps + 1e-6);
+    const frame = Math.floor(frameT * fps + 1e-6);
     const out = resolveChildren(new GveElement(component, { t, frame, fps, width, height }));
     const [only] = out;
     return out.length === 1 && only !== undefined && typeof only !== "string"

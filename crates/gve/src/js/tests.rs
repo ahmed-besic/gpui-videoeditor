@@ -135,7 +135,8 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
         ),
         (
             "memory",
-            "export default () => { const a = []; while (true) a.push(new Array(1e6).fill(0)); };",
+            // 64 MB buffers reach the limit in a few steps, well inside the time budget under load.
+            "export default () => { const a = []; while (true) a.push(new ArrayBuffer(64 << 20)); };",
             "frame(t=0) exceeded the 512 MB memory limit",
         ),
         (
@@ -151,7 +152,7 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
         (
             "unsupported",
             "import x from \"./logo.PNG\";\nexport default () => <p>{x}</p>;",
-            "can't import a .png file; import code (.tsx, .ts, .jsx, .js), .json or text",
+            "can't import a .png file; import code (.tsx, .ts, .jsx, .js, .mjs, .cjs), .json or text",
         ),
     ];
     for (name, body, expected) in cases {
@@ -171,6 +172,303 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
             error.contains(expected),
             "{name}: expected {expected:?} in:\n{error}"
         );
+    }
+}
+
+#[test]
+fn imports_npm_packages_from_node_modules() {
+    let scene = project(
+        "packages",
+        &[
+            (
+                "node_modules/esm-pkg/package.json",
+                r#"{ "type": "module", "exports": {
+                  ".": { "types": "./index.d.ts", "node": "./node.js", "require": "./main.cjs", "import": "./main.mjs", "default": "./wrong.js" },
+                  "./feature": { "import": "./feature.js" },
+                  "./icons/*": "./icons/*.js"
+                } }"#,
+            ),
+            (
+                "node_modules/esm-pkg/main.mjs",
+                "export const kind = \"esm\";",
+            ),
+            (
+                "node_modules/esm-pkg/feature.js",
+                "export default \"feature\";",
+            ),
+            (
+                "node_modules/esm-pkg/icons/star.js",
+                "export default \"star\";",
+            ),
+            // CommonJS: extensionless `main`, a cycle, JSON, a nested package, globals.
+            (
+                "node_modules/cjs-pkg/package.json",
+                r#"{ "name": "cjs-pkg", "main": "lib/index" }"#,
+            ),
+            (
+                "node_modules/cjs-pkg/lib/index.js",
+                r#"exports.early = true;
+                const a = require("./a");
+                module.exports = { sawEarly: a.sawEarly, sum: require("helper").add(1, 2), now: Date.now(), name: require("../package.json").name };"#,
+            ),
+            (
+                "node_modules/cjs-pkg/lib/a.js",
+                r#"exports.sawEarly = require("./index").early;"#,
+            ),
+            (
+                "node_modules/cjs-pkg/node_modules/helper/index.js",
+                "module.exports = { add: (x, y) => x + y };",
+            ),
+            (
+                "node_modules/@scope/pkg/package.json",
+                r#"{ "module": "esm.js", "main": "missing.cjs" }"#,
+            ),
+            (
+                "node_modules/@scope/pkg/esm.js",
+                "export default \"scoped\";",
+            ),
+            (
+                "node_modules/@scope/pkg/extra/index.js",
+                "export const extra = \"deep\";",
+            ),
+            // pnpm: `pnpm-b` is only reachable from `pnpm-a`'s real location.
+            (
+                "node_modules/.pnpm/pnpm-a@1.0.0/node_modules/pnpm-a/index.js",
+                "import b from \"pnpm-b\";\nexport default `a+${b}`;",
+            ),
+            (
+                "node_modules/.pnpm/pnpm-b@1.0.0/node_modules/pnpm-b/index.js",
+                "export default \"b\";",
+            ),
+            (
+                "node_modules/uses-fs/index.js",
+                "import { readFileSync } from \"fs\";\nexport default readFileSync;",
+            ),
+            (
+                "node_modules/uses-window/index.js",
+                "export default window.innerWidth;",
+            ),
+            // CommonJS runs where it's imported, after `setup` ran.
+            ("setup.ts", "Reflect.set(globalThis, \"CONFIG\", 42);"),
+            (
+                "node_modules/reads-config/index.js",
+                "module.exports = globalThis.CONFIG;",
+            ),
+            // Named exports found statically, through a re-export.
+            (
+                "node_modules/reexport/index.js",
+                "module.exports = require(\"./impl\");",
+            ),
+            (
+                "node_modules/reexport/impl.js",
+                r#"Object.defineProperty(exports, "defined", { enumerable: true, value: "d" });
+                module.exports.plain = "p";"#,
+            ),
+            // Node-isms: `#!`, `process.env.NODE_ENV`, `global`, folder `main`, `require.resolve`.
+            (
+                "node_modules/cjs-extras/index.js",
+                r#"#!/usr/bin/env node
+                exports.env = process.env.NODE_ENV;
+                exports.global = global === globalThis;
+                exports.lib = require("./lib");
+                exports.resolved = require.resolve("./lib").endsWith("node_modules/cjs-extras/lib/entry.js");
+                exports.same = module.require("./lib") === require("./lib");"#,
+            ),
+            (
+                "node_modules/cjs-extras/lib/package.json",
+                r#"{ "main": "entry.js" }"#,
+            ),
+            (
+                "node_modules/cjs-extras/lib/entry.js",
+                "module.exports = \"entry\";",
+            ),
+            // package.json `imports`, with the `node` condition skipped.
+            (
+                "node_modules/hash-imports/package.json",
+                r##"{ "imports": { "#dep": { "node": "./node.js", "default": "./browser.js" } } }"##,
+            ),
+            (
+                "node_modules/hash-imports/index.js",
+                "import dep from \"#dep\";\nexport default dep;",
+            ),
+            (
+                "node_modules/hash-imports/browser.js",
+                "export default \"browser\";",
+            ),
+            // A dual package (no `exports`): imported and required, it's one instance.
+            (
+                "node_modules/dual/package.json",
+                r#"{ "module": "esm.js", "main": "cjs.js" }"#,
+            ),
+            ("node_modules/dual/esm.js", "export const id = {};"),
+            ("node_modules/dual/cjs.js", "exports.id = {};"),
+            (
+                "node_modules/requires-dual/index.js",
+                "module.exports = require(\"dual\");",
+            ),
+            // Exports a static scan can't see.
+            (
+                "node_modules/hidden/index.js",
+                "Object.assign(module.exports, { secret: 1 });",
+            ),
+            // `"type": "module"`: ES module semantics without `import`/`export`.
+            ("node_modules/typed/package.json", r#"{ "type": "module" }"#),
+            (
+                "node_modules/typed/index.js",
+                "globalThis.TOP_THIS = typeof this;",
+            ),
+        ],
+    );
+    let root = scene.parent().unwrap();
+    let outside = std::env::temp_dir().join(format!("gve-test-outside-pkg-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("index.js"), "export default \"escaped\";").unwrap();
+    let modules = root.join("node_modules");
+    for (target, link) in [
+        (
+            PathBuf::from(".pnpm/pnpm-a@1.0.0/node_modules/pnpm-a"),
+            modules.join("pnpm-a"),
+        ),
+        (
+            PathBuf::from("../../pnpm-b@1.0.0/node_modules/pnpm-b"),
+            modules.join(".pnpm/pnpm-a@1.0.0/node_modules/pnpm-b"),
+        ),
+        (outside.clone(), modules.join("escapee")),
+    ] {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+    let cases: [(&str, &str, &str, Result<&str, &str>); 16] = [
+        (
+            "esm",
+            r#"import { kind } from "esm-pkg"; import feature from "esm-pkg/feature"; import star from "esm-pkg/icons/star";"#,
+            "[kind, feature, star]",
+            Ok("esm,feature,star"),
+        ),
+        (
+            "cjs",
+            r#"import cjs, { sawEarly, sum } from "cjs-pkg";"#,
+            "[sawEarly, sum, cjs.now, cjs.name]",
+            Ok("true,3,0,cjs-pkg"),
+        ),
+        (
+            "scoped",
+            r#"import scoped from "@scope/pkg"; import { extra } from "@scope/pkg/extra";"#,
+            "[scoped, extra]",
+            Ok("scoped,deep"),
+        ),
+        ("pnpm", r#"import a from "pnpm-a";"#, "a", Ok("a+b")),
+        (
+            "builtin",
+            r#"import f from "uses-fs";"#,
+            "f",
+            Err(
+                "GVE scenes run without Node or a browser: uses-fs needs \"fs\"; use a DOM-free package",
+            ),
+        ),
+        (
+            "dom",
+            r#"import w from "uses-window";"#,
+            "w",
+            Err(
+                "GVE scenes run without Node or a browser: uses-window needs `window`; use a DOM-free package",
+            ),
+        ),
+        (
+            "escape",
+            r#"import x from "escapee";"#,
+            "x",
+            Err("can't import \"escapee\": it's outside the project folder"),
+        ),
+        (
+            "order",
+            r#"import "./setup"; import config from "reads-config";"#,
+            "config",
+            Ok("42"),
+        ),
+        (
+            "reexport",
+            r#"import { defined, plain } from "reexport";"#,
+            "[defined, plain]",
+            Ok("d,p"),
+        ),
+        (
+            "node-isms",
+            r#"import { env, global as g, lib, resolved, same } from "cjs-extras";"#,
+            "[env, g, lib, resolved, same]",
+            Ok("production,true,entry,true,true"),
+        ),
+        (
+            "hash-imports",
+            r#"import dep from "hash-imports";"#,
+            "dep",
+            Ok("browser"),
+        ),
+        (
+            "dual",
+            r#"import { id } from "dual"; import required from "requires-dual";"#,
+            "id === required.id",
+            Ok("true"),
+        ),
+        (
+            "type-module",
+            r#"import "typed";"#,
+            "Reflect.get(globalThis, \"TOP_THIS\")",
+            Ok("undefined"),
+        ),
+        (
+            "hidden",
+            r#"import { secret } from "hidden";"#,
+            "secret",
+            Err("is CommonJS and doesn't visibly export `secret`: import its default export"),
+        ),
+        (
+            // The CommonJS runtime reads files: scene code must not reach it.
+            "no-require-global",
+            "",
+            "Object.getOwnPropertyNames(globalThis).filter((name) => name.includes(\"require\"))",
+            Ok(""),
+        ),
+        (
+            "missing",
+            r#"import x from "left-pad";"#,
+            "x",
+            Err(
+                "can't find the package \"left-pad\": run `npm install left-pad` in the project folder",
+            ),
+        ),
+    ];
+    for (name, imports, value, expected) in cases {
+        let path = root.join(format!("{name}.tsx"));
+        std::fs::write(
+            &path,
+            format!("{imports}\n{META}\nexport default () => <p>{{String({value})}}</p>;\n"),
+        )
+        .unwrap();
+        let text = Scene::load(&path)
+            .and_then(|scene| scene.frame(0.0))
+            .map(|node| {
+                let Node::Element(p) = node else {
+                    panic!("{name}: expected an element")
+                };
+                let [Node::Text(text)] = p.children.as_slice() else {
+                    panic!("{name}: expected text")
+                };
+                text.clone()
+            });
+        match (text, expected) {
+            (Ok(text), Ok(expected)) => assert_eq!(text, expected, "{name}"),
+            (Err(error), Err(expected)) => {
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains(expected),
+                    "{name}: expected {expected:?} in:\n{error}"
+                );
+            }
+            (text, _) => panic!("{name}: expected {expected:?}, got {text:?}"),
+        }
+    }
+    for dir in [root, &outside] {
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

@@ -59,8 +59,11 @@ const format = (value: unknown): string => {
 const print = (...args: unknown[]): void => __gve_print(args.map(format).join(" "));
 Object.assign(globalThis, { console: { log: print, info: print, warn: print, error: print, debug: print } });
 
-/** Renders frame time `t` (seconds) of `component` to the JSON node tree. */
-export function frame(component: Component, t: number, video: VideoInfo): string {
-  next = prng(`frame:${Math.floor(t * video.fps + 1e-6)}`);
-  return JSON.stringify(render(component, t, video));
+/**
+ * Renders time `t` (seconds) of `component` to the JSON node tree, as part of the output frame at
+ * `frameT` (a motion blur subframe; otherwise `frameT` is `t`).
+ */
+export function frame(component: Component, t: number, video: VideoInfo, frameT: number): string {
+  next = prng(`frame:${Math.floor(frameT * video.fps + 1e-6)}`);
+  return JSON.stringify(render(component, t, video, frameT));
 }

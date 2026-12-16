@@ -33,9 +33,17 @@ export function Sequence({ from = 0, duration, name = "Sequence", children, ...r
   const markerFrom = Math.max(absoluteFrom, parent.start);
   // Same frame tolerance as `useFrame`, so float noise (0.1 + 0.2) never makes an edge a frame late.
   const epsilon = 1e-6 / parent.video.fps;
-  const local = parent.t - from;
-  const active = local >= -epsilon && absoluteFrom + local < end - epsilon;
-  const scope = { ...parent, t: Math.max(0, local), start: absoluteFrom, end, path: `${parent.path}/${name}@${absoluteFrom}` };
+  // Whether it shows follows the output frame, so a motion-blurred cut stays hard.
+  const frameLocal = parent.frameT - from;
+  const active = frameLocal >= -epsilon && absoluteFrom + frameLocal < end - epsilon;
+  const scope = {
+    ...parent,
+    t: Math.max(0, parent.t - from),
+    frameT: Math.max(0, frameLocal),
+    start: absoluteFrom,
+    end,
+    path: `${parent.path}/${name}@${absoluteFrom}`,
+  };
   return jsx("sequence", {
     ...rest,
     name,
@@ -109,8 +117,8 @@ export type LoopProps = Omit<SequenceProps, "from" | "duration"> & {
  */
 export function Loop({ duration, times = Infinity, name = "Loop", ...rest }: LoopProps): GveElement | null {
   if (!(times > 0)) return null;
-  const { t, video } = currentScope("<Loop>");
-  const iteration = Math.max(0, Math.min(Math.ceil(times) - 1, Math.floor(t / duration + 1e-6 / video.fps / duration)));
+  const { frameT, video } = currentScope("<Loop>");
+  const iteration = Math.max(0, Math.min(Math.ceil(times) - 1, Math.floor(frameT / duration + 1e-6 / video.fps / duration)));
   const from = iteration * duration;
   // A fractional `times` plays that fraction of the last iteration.
   return jsx(Sequence, { ...rest, name, from, duration: Math.min(duration, times * duration - from) });

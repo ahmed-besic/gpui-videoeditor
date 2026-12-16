@@ -8,24 +8,25 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, mpsc},
+    sync::{Arc, LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::{
     AnyWindowHandle, AppContext as _, BgraImage, Context, Entity, HeadlessAppContext, IntoElement,
     ParentElement as _, Render, Styled as _, Window, black, div, px, relative, size,
 };
 use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+use serde::Deserialize;
 
 use crate::{
     assets::{self, Assets, Warning},
     bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
     media::{self, AudioEvent, Format},
-    tree::Node,
+    tree::{Element, Kind, Node},
 };
 
 /// Recycled frame buffers shared between the render thread and async writer thread.
@@ -172,6 +173,8 @@ enum PixelPipe {
 pub struct RenderConfig {
     pub quality: Quality,
     pub format: OutputFormat,
+    /// `None` keeps the scene's `meta.motionBlur`.
+    pub blur: Option<BlurFlags>,
 }
 
 impl RenderConfig {
@@ -182,6 +185,112 @@ impl RenderConfig {
             (OutputFormat::Encoded(_), _) => PixelPipe::Yuv420p,
         }
     }
+}
+
+/// Motion blur: each frame is the mean, in linear light, of `samples` subframes spread over the
+/// shutter. Like a film camera's, the shutter opens at the frame's time and stays open for
+/// `shutter / 360` of a frame. Time moves on between subframes, but what's active (sequences,
+/// loops, transitions), `useFrame()` and the `Math.random` seed follow the frame's time, so cuts
+/// stay hard and the last frame stays whole.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MotionBlur {
+    pub samples: u32,
+    /// Degrees.
+    pub shutter: f64,
+}
+
+impl Default for MotionBlur {
+    fn default() -> Self {
+        Self {
+            samples: 8,
+            shutter: 180.,
+        }
+    }
+}
+
+/// `--motion-blur [S]` and `--shutter DEG`. Either one turns motion blur on; what they give
+/// overrides the scene's `meta.motionBlur`.
+#[derive(Clone, Copy, Debug)]
+pub struct BlurFlags {
+    pub samples: Option<u32>,
+    pub shutter: Option<f64>,
+}
+
+impl MotionBlur {
+    pub fn validate(self) -> Result<Self> {
+        ensure!(
+            (1..=64).contains(&self.samples),
+            "motion blur samples must be 1 to 64, not {}",
+            self.samples
+        );
+        ensure!(
+            self.shutter > 0. && self.shutter <= 360.,
+            "the shutter angle must be more than 0 and at most 360 degrees, not {}",
+            self.shutter
+        );
+        Ok(self)
+    }
+
+    /// The blur to render with: the scene's, with the command line's `flags` on top.
+    pub fn choose(scene: Option<Self>, flags: Option<BlurFlags>) -> Result<Option<Self>> {
+        let Some(flags) = flags else {
+            return Ok(scene);
+        };
+        let base = scene.unwrap_or_default();
+        let blur = Self {
+            samples: flags.samples.unwrap_or(base.samples),
+            shutter: flags.shutter.unwrap_or(base.shutter),
+        };
+        blur.validate().map(Some)
+    }
+}
+
+/// What to draw for one frame: one tree, or with motion blur, runs of identical subframes, each
+/// drawn once and weighted by its length.
+pub type Exposure = Vec<(Node, u32)>;
+
+/// The exposure of the frame at `t`. Static stretches give one run, so they cost one draw.
+pub fn exposure(scene: &Scene, t: f64, blur: Option<MotionBlur>) -> Result<Exposure> {
+    let Some(blur) = blur else {
+        return Ok(vec![(scene.frame(t)?, 1)]);
+    };
+    let step = blur.shutter / 360. / f64::from(blur.samples) / scene.meta.fps;
+    let mut runs: Exposure = Vec::new();
+    for k in 0..blur.samples {
+        let tree = scene.subframe(t + f64::from(k) * step, t)?;
+        match runs.last_mut() {
+            Some((last, n)) if same_picture(last, &tree) => *n += 1,
+            _ => runs.push((tree, 1)),
+        }
+    }
+    Ok(runs)
+}
+
+/// Whether two trees draw the same picture: equal but for audio, which isn't drawn (and whose
+/// times move on even when nothing on screen does).
+fn same_picture(a: &Node, b: &Node) -> bool {
+    let (Node::Element(a), Node::Element(b)) = (a, b) else {
+        return a == b;
+    };
+    fn drawn(e: &Element) -> impl Iterator<Item = &Node> {
+        let audio = |c: &&Node| {
+            matches!(
+                c,
+                Node::Element(Element {
+                    kind: Kind::Audio { .. },
+                    ..
+                })
+            )
+        };
+        e.children.iter().filter(move |c| !audio(c))
+    }
+    a.kind == b.kind
+        && a.class == b.class
+        && a.style == b.style
+        && a.id == b.id
+        && drawn(a).count() == drawn(b).count()
+        && drawn(a).zip(drawn(b)).all(|(a, b)| same_picture(a, b))
 }
 
 fn x264_threads() -> u32 {
@@ -227,6 +336,8 @@ pub struct Renderer {
     window: AnyWindowHandle,
     root: Entity<Root>,
     transparent: bool,
+    /// Motion blur's running sums, kept to reuse their memory.
+    sums: Accumulator,
     pub timings: Timings,
 }
 
@@ -295,6 +406,7 @@ impl Renderer {
             window,
             root,
             transparent,
+            sums: Accumulator::default(),
             timings: Timings::default(),
         })
     }
@@ -303,12 +415,18 @@ impl Renderer {
     /// load synchronously while drawing, so the first draw is complete: there's no pending work
     /// to settle.
     pub fn render_frame(&mut self, tree: Node) -> Result<BgraImage> {
+        self.render_exposure(vec![(tree, 1)])
+    }
+
+    /// Like `render_frame`, for a frame's [`exposure`]: with motion blur, the mean of its
+    /// subframes.
+    pub fn render_exposure(&mut self, exposure: Exposure) -> Result<BgraImage> {
         let pipe = match self.transparent {
             true => PixelPipe::StraightBgra,
             false => PixelPipe::Bgra,
         };
         let mut pixels = Vec::new();
-        let (width, height) = self.render_frame_into(tree, pipe, &mut pixels)?;
+        let (width, height) = self.render_frame_into(exposure, pipe, &mut pixels)?;
         BgraImage::from_bgra(width, height, pixels)
     }
 
@@ -361,12 +479,55 @@ impl Renderer {
         }
     }
 
-    /// Returns the frame's size in device pixels.
+    /// Draws `exposure` into `dst` as `pipe`. Returns the frame's size in device pixels.
     fn render_frame_into(
         &mut self,
-        tree: Node,
+        exposure: Exposure,
         pipe: PixelPipe,
         dst: &mut Vec<u8>,
+    ) -> Result<(u32, u32)> {
+        self.timings.frames += 1;
+        let runs = match <[_; 1]>::try_from(exposure) {
+            Ok([(tree, _)]) => {
+                return self.draw_and_read(tree, |mapped, width, height, stride, is_rgba| {
+                    convert(pipe, mapped, width, height, stride, is_rgba, dst)
+                });
+            }
+            Err(runs) => runs,
+        };
+        // Taken, so a failed draw drops a half-summed frame.
+        let mut sums = std::mem::take(&mut self.sums);
+        let premultiplied = self.transparent;
+        let mut size = (0, 0);
+        for (tree, weight) in runs {
+            size = self.draw_and_read(tree, |mapped, width, height, stride, is_rgba| {
+                sums.add(
+                    mapped,
+                    (width, height, stride),
+                    is_rgba,
+                    premultiplied,
+                    weight,
+                );
+            })?;
+        }
+        let start = Instant::now();
+        let mean = sums.finish();
+        // The mean has straight alpha already.
+        let pipe = match pipe {
+            PixelPipe::StraightBgra => PixelPipe::Bgra,
+            pipe => pipe,
+        };
+        convert(pipe, mean, size.0, size.1, size.0 * 4, false, dst);
+        self.timings.color_convert += start.elapsed();
+        self.sums = sums;
+        Ok(size)
+    }
+
+    /// Draws `tree` and hands the mapped frame to `read`, timing both.
+    fn draw_and_read(
+        &mut self,
+        tree: Node,
+        mut read: impl FnMut(&[u8], u32, u32, u32, bool),
     ) -> Result<(u32, u32)> {
         let start = Instant::now();
         self.draw_tree(tree)?;
@@ -378,29 +539,37 @@ impl Renderer {
             .capture_screenshot_with(self.window, |mapped, width, height, stride, is_rgba| {
                 let c_start = Instant::now();
                 size = (width, height);
-                match pipe {
-                    PixelPipe::Yuv420p => {
-                        bgra_to_yuv420p(mapped, width, height, stride, is_rgba, dst);
-                    }
-                    PixelPipe::Bgra => {
-                        copy_bgra_unpadded(mapped, width, height, stride, is_rgba, dst);
-                    }
-                    PixelPipe::StraightBgra => {
-                        copy_bgra_unpadded(mapped, width, height, stride, is_rgba, dst);
-                        unpremultiply(dst);
-                    }
-                }
+                read(mapped, width, height, stride, is_rgba);
                 convert_dur = c_start.elapsed();
                 Ok(())
             })?;
         let after_readback = Instant::now();
 
         let timings = &mut self.timings;
-        timings.frames += 1;
         timings.layout_paint += after_draw - start;
         timings.color_convert += convert_dur;
         timings.gpu_readback += (after_readback - after_draw).saturating_sub(convert_dur);
         Ok(size)
+    }
+}
+
+/// Converts a mapped frame for `pipe` into `dst`.
+fn convert(
+    pipe: PixelPipe,
+    src: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    is_rgba: bool,
+    dst: &mut Vec<u8>,
+) {
+    match pipe {
+        PixelPipe::Yuv420p => bgra_to_yuv420p(src, width, height, stride, is_rgba, dst),
+        PixelPipe::Bgra => copy_bgra_unpadded(src, width, height, stride, is_rgba, dst),
+        PixelPipe::StraightBgra => {
+            copy_bgra_unpadded(src, width, height, stride, is_rgba, dst);
+            unpremultiply(dst);
+        }
     }
 }
 
@@ -733,6 +902,7 @@ pub fn render_video(
 ) -> Result<Timings> {
     let scene = Scene::load(scene_path)?;
     let meta = scene.meta;
+    let blur = MotionBlur::choose(meta.motion_blur, config.blur)?;
     let frames = validate_range(range, meta.total_frames())?;
     config.format.check_output(out)?;
     let audio_problem = config.format.audio_problem(out);
@@ -782,10 +952,11 @@ pub fn render_video(
                 break;
             };
             let start = Instant::now();
-            let tree = scene.frame(f64::from(index) / meta.fps)?;
-            media::collect_audio(&tree, index - frames.start, project, &mut events)?;
+            let exposure = exposure(&scene, f64::from(index) / meta.fps, blur)?;
+            // The first subframe is at the frame's time.
+            media::collect_audio(&exposure[0].0, index - frames.start, project, &mut events)?;
             renderer.timings.js += start.elapsed();
-            renderer.render_frame_into(tree, pipe, &mut buf)?;
+            renderer.render_frame_into(exposure, pipe, &mut buf)?;
             // Fail as soon as the scene turns out to have audio the output can't hold.
             if let (Some(problem), Some(first)) = (&audio_problem, events.first()) {
                 bail!(
@@ -860,6 +1031,199 @@ fn unpremultiply(bgra: &mut [u8]) {
                 *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
             }
         }
+    }
+}
+
+/// An sRGB byte in linear light, 0 to 65535: fine enough that every byte gets its own value.
+static TO_LINEAR: LazyLock<[u16; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|c| {
+        let c = c as f64 / 255.;
+        let linear = match c <= 0.04045 {
+            true => c / 12.92,
+            false => ((c + 0.055) / 1.055).powf(2.4),
+        };
+        (linear * 65535.).round() as u16
+    })
+});
+
+/// Linear light, 0 to 65535, to the nearest sRGB byte. Inverts `TO_LINEAR` exactly.
+static TO_SRGB: LazyLock<Box<[u8; 65536]>> = LazyLock::new(|| {
+    Box::new(std::array::from_fn(|v| {
+        let v = v as f64 / 65535.;
+        let c = match v <= 0.0031308 {
+            true => v * 12.92,
+            false => 1.055 * v.powf(1. / 2.4) - 0.055,
+        };
+        (c * 255.).round() as u8
+    }))
+});
+
+/// Pixels per block that `Accumulator` compares at once.
+const BLOCK: usize = 8;
+
+/// Motion blur's running sums of subframes, in linear light weighted by alpha, so translucent
+/// subframes count by how much they cover. Most pixels don't move between subframes: only
+/// blocks that differ from the first subframe are summed.
+#[derive(Default)]
+struct Accumulator {
+    width: usize,
+    height: usize,
+    is_rgba: bool,
+    /// A transparent render's frames: premultiplied alpha. Otherwise they're opaque.
+    premultiplied: bool,
+    /// The first subframe, unpadded, as read back.
+    first: Vec<u8>,
+    /// The total weight added so far.
+    weight: u32,
+    /// Per block of each row: whether it differed from `first` yet, so `sums` holds it.
+    moved: Vec<bool>,
+    /// Per pixel: B, G, R in linear light × alpha × weight, then alpha × weight.
+    sums: Vec<[u32; 4]>,
+    /// The mean, straight BGRA.
+    mean: Vec<u8>,
+}
+
+impl Accumulator {
+    /// Starts a frame with its first subframe.
+    fn start(&mut self, src: &[u8], (width, height, stride): (u32, u32, u32), is_rgba: bool) {
+        (self.width, self.height) = (width as usize, height as usize);
+        self.is_rgba = is_rgba;
+        copy_bgra_unpadded(src, width, height, stride, false, &mut self.first);
+        self.moved.clear();
+        self.moved
+            .resize(self.height * self.width.div_ceil(BLOCK), false);
+        self.sums.resize(self.width * self.height, [0; 4]);
+    }
+
+    /// Adds a subframe `weight` times; the first one starts the frame.
+    fn add(
+        &mut self,
+        src: &[u8],
+        size: (u32, u32, u32),
+        is_rgba: bool,
+        premultiplied: bool,
+        weight: u32,
+    ) {
+        if self.weight == 0 {
+            self.start(src, size, is_rgba);
+            (self.premultiplied, self.weight) = (premultiplied, weight);
+            return;
+        }
+        let row_len = self.width * 4;
+        let rows = src
+            .chunks(size.2 as usize)
+            .zip(self.first.chunks_exact(row_len));
+        let rows = rows.zip(self.sums.chunks_exact_mut(self.width));
+        let rows = rows.zip(self.moved.chunks_exact_mut(self.width.div_ceil(BLOCK)));
+        for (((src, first), sums), moved) in rows {
+            let blocks = src[..row_len]
+                .chunks(BLOCK * 4)
+                .zip(first.chunks(BLOCK * 4));
+            let blocks = blocks.zip(sums.chunks_mut(BLOCK)).zip(moved);
+            for (((src, first), sums), moved) in blocks {
+                if !*moved {
+                    if same_bytes(src, first) {
+                        continue;
+                    }
+                    // The earlier subframes were all `first` here.
+                    *moved = true;
+                    sums.fill([0; 4]);
+                    sum_into(sums, first, self.weight, is_rgba, self.premultiplied);
+                }
+                sum_into(sums, src, weight, is_rgba, self.premultiplied);
+            }
+        }
+        self.weight += weight;
+    }
+
+    /// The frame: the mean of the subframes added since the last one, as straight BGRA. Where
+    /// they were all the same, it's their bytes exactly.
+    fn finish(&mut self) -> &[u8] {
+        let (w, h) = (self.width as u32, self.height as u32);
+        copy_bgra_unpadded(&self.first, w, h, w * 4, self.is_rgba, &mut self.mean);
+        if self.premultiplied {
+            unpremultiply(&mut self.mean);
+        }
+        let srgb = &**TO_SRGB;
+        let per_sample = 1. / self.weight as f32;
+        // Opaque frames share one total weight: divide once.
+        let (mut weight, mut per_weight) = (0, 0.);
+        let rows = self
+            .sums
+            .chunks_exact(self.width)
+            .zip(self.mean.chunks_exact_mut(self.width * 4));
+        let rows = rows.zip(self.moved.chunks_exact(self.width.div_ceil(BLOCK)));
+        let blocks = rows.flat_map(|((sums, out), moved)| {
+            sums.chunks(BLOCK).zip(out.chunks_mut(BLOCK * 4)).zip(moved)
+        });
+        for ((sums, out), _) in blocks.filter(|(_, moved)| **moved) {
+            for (&[b, g, r, a], out) in sums.iter().zip(out.as_chunks_mut::<4>().0) {
+                if a == 0 {
+                    *out = [0; 4];
+                    continue;
+                }
+                if a != weight {
+                    (weight, per_weight) = (a, 1. / a as f32);
+                }
+                // f32 is exact enough: the rounded quotient is the linear value when all were
+                // equal. It's at most 65535; the mask only spares the bounds check. (`as i32`
+                // converts in one instruction; `as usize` takes several.)
+                let srgb =
+                    |sum: u32| srgb[(sum as f32 * per_weight + 0.5) as i32 as usize & 0xffff];
+                *out = [
+                    srgb(b),
+                    srgb(g),
+                    srgb(r),
+                    (a as f32 * per_sample + 0.5) as i32 as u8,
+                ];
+            }
+        }
+        self.weight = 0;
+        &self.mean
+    }
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    // A whole block compares as an array, inline, several times faster than as a slice.
+    match (
+        <&[u8; BLOCK * 4]>::try_from(a),
+        <&[u8; BLOCK * 4]>::try_from(b),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Adds `pixels` (BGRA, or RGBA when `is_rgba`) `weight` times to `sums`.
+fn sum_into(sums: &mut [[u32; 4]], pixels: &[u8], weight: u32, is_rgba: bool, premultiplied: bool) {
+    let (ri, bi) = if is_rgba { (0, 2) } else { (2, 0) };
+    let lin = &*TO_LINEAR;
+    let pixels = pixels.as_chunks::<4>().0.iter().zip(sums);
+    if !premultiplied {
+        let w = 255 * weight;
+        for (px, sum) in pixels {
+            sum[0] += u32::from(lin[usize::from(px[bi])]) * w;
+            sum[1] += u32::from(lin[usize::from(px[1])]) * w;
+            sum[2] += u32::from(lin[usize::from(px[ri])]) * w;
+            sum[3] += w;
+        }
+        return;
+    }
+    for (px, sum) in pixels {
+        let a = u32::from(px[3]);
+        if a == 0 {
+            continue;
+        }
+        // Straight color, rounded like `unpremultiply`.
+        let straight = |c: u8| match a {
+            255 => usize::from(c),
+            _ => ((u32::from(c) * 255 + a / 2) / a).min(255) as usize,
+        };
+        let w = a * weight;
+        sum[0] += u32::from(lin[straight(px[bi])]) * w;
+        sum[1] += u32::from(lin[straight(px[1])]) * w;
+        sum[2] += u32::from(lin[straight(px[ri])]) * w;
+        sum[3] += w;
     }
 }
 
@@ -1346,6 +1710,231 @@ mod tests {
             assert!(yuv[32..40].iter().all(|&u| u == eu), "U mismatch for ({r},{g},{b})");
             assert!(yuv[40..48].iter().all(|&v| v == ev), "V mismatch for ({r},{g},{b})");
         }
+    }
+
+    /// Writes `source` as a fresh project's scene and loads it.
+    fn scene(name: &str, source: &str) -> Scene {
+        let root = std::env::temp_dir().join(format!("gve-render-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("scene.tsx"), source).unwrap();
+        Scene::load(root.join("scene.tsx")).unwrap()
+    }
+
+    fn renderer(scene: &Scene) -> Renderer {
+        Renderer::new(scene.meta, &std::env::temp_dir(), false).unwrap()
+    }
+
+    fn srgb(linear: f64) -> u8 {
+        let c = match linear <= 0.0031308 {
+            true => linear * 12.92,
+            false => 1.055 * linear.powf(1. / 2.4) - 0.055,
+        };
+        (c * 255.).round() as u8
+    }
+
+    const META: &str = "export const meta = { width: 640, height: 360, fps: 30, duration: 2 }";
+
+    /// A white box moving right at 300 px/s (10 px a frame), over a static card with text.
+    const MOVING_BOX: &str = r#"
+        export default function Video({ t }) {
+          return <div class="size-full bg-black">
+            <div class="absolute bg-white" style={{ left: 100 + 300 * t, top: 100, width: 100, height: 100 }} />
+            <div class="absolute left-[400px] top-[240px] w-[200px] h-[100px] bg-[#3b82f6] text-white text-2xl">Static</div>
+          </div>
+        }"#;
+
+    #[test]
+    fn should_render_static_frames_unchanged_with_motion_blur() {
+        let scene = scene(
+            "static",
+            &format!(
+                r#"{META}
+                export default function Video() {{
+                  return <div class="size-full flex items-center justify-center gap-8 bg-slate-900 text-white">
+                    <div class="text-6xl font-bold">Static</div>
+                    <div class="size-40 rounded-2xl bg-emerald-400" style={{{{ opacity: 0.6, rotate: 12 }}}} />
+                  </div>
+                }}"#
+            ),
+        );
+        let mut renderer = renderer(&scene);
+
+        let sharp = renderer.render_frame(scene.frame(1.).unwrap()).unwrap();
+        let exposure = exposure(&scene, 1., Some(MotionBlur::default())).unwrap();
+        assert_eq!(exposure.len(), 1, "a static frame is drawn once");
+        let blurred = renderer.render_exposure(exposure).unwrap();
+
+        assert!(sharp.as_bytes() == blurred.as_bytes());
+    }
+
+    #[test]
+    fn should_smear_a_moving_box_over_half_a_frame_and_keep_static_pixels() {
+        let scene = scene("smear", &format!("{META}{MOVING_BOX}"));
+        let mut renderer = renderer(&scene);
+        let blur = MotionBlur::default(); // 8 samples, 180°: the box moves 5 px while open
+        let width = 640;
+
+        let sharp = renderer.render_frame(scene.frame(1.).unwrap()).unwrap();
+        let blurred = renderer
+            .render_exposure(exposure(&scene, 1., Some(blur)).unwrap())
+            .unwrap();
+
+        // Green channel of row 150, which crosses the box (x 400..500 when the shutter opens).
+        let row = |image: &BgraImage| -> Vec<u8> {
+            image.as_bytes()[150 * width * 4..151 * width * 4]
+                .chunks_exact(4)
+                .map(|px| px[1])
+                .collect()
+        };
+        let partial =
+            |row: &[u8], xs: Range<usize>| row[xs].iter().filter(|&&v| v > 0 && v < 255).count();
+        let (sharp_row, blurred_row) = (row(&sharp), row(&blurred));
+        assert_eq!(
+            partial(&sharp_row, 380..520),
+            0,
+            "the sharp box has hard edges"
+        );
+        let leading = partial(&blurred_row, 450..520);
+        let trailing = partial(&blurred_row, 380..450);
+        assert!(
+            (4..=6).contains(&leading),
+            "leading smear {leading} px: {:?}",
+            &blurred_row[495..510]
+        );
+        assert!(
+            (4..=6).contains(&trailing),
+            "trailing smear {trailing} px: {:?}",
+            &blurred_row[395..410]
+        );
+
+        // The static card (rows 240..340) is byte for byte the sharp frame's.
+        let card = 240 * width * 4..340 * width * 4;
+        assert!(sharp.as_bytes()[card.clone()] == blurred.as_bytes()[card]);
+    }
+
+    #[test]
+    fn should_keep_cuts_and_the_last_frame_whole_with_motion_blur() {
+        // Red for `red` seconds, then blue, at 24 fps: (red, duration, frame, expected RGB).
+        for (red, duration, frame, rgb) in [
+            (2.1, 3., 50, [255, 0, 0]), // a cut between frames 50 and 51 (2.083 s, 2.125 s)
+            (2., 3., 47, [255, 0, 0]),  // a cut on the frame grid
+            (2., 3., 48, [0, 0, 255]),
+            (2., 4.1, 98, [0, 0, 255]), // the last frame (4.083 s) of 4.1 s
+        ] {
+            let scene = scene(
+                "cut",
+                &format!(
+                    r#"import {{ Series }} from "gve"
+                    export const meta = {{ width: 64, height: 36, fps: 24, duration: {duration} }}
+                    export default () => <div class="size-full"><Series>
+                      <Series.Sequence duration={{{red}}}><div class="size-full bg-[#ff0000]" /></Series.Sequence>
+                      <Series.Sequence duration={{10}}><div class="size-full bg-[#0000ff]" /></Series.Sequence>
+                    </Series></div>"#
+                ),
+            );
+            let mut renderer = renderer(&scene);
+            let t = f64::from(frame) / 24.;
+
+            let sharp = renderer.render_frame(scene.frame(t).unwrap()).unwrap();
+            let blurred = renderer
+                .render_exposure(exposure(&scene, t, Some(MotionBlur::default())).unwrap())
+                .unwrap();
+
+            let center = &blurred.as_bytes()[(18 * 64 + 32) * 4..][..3];
+            assert_eq!(
+                [center[2], center[1], center[0]],
+                rgb,
+                "red {red}s, frame {frame}"
+            );
+            assert!(
+                sharp.as_bytes() == blurred.as_bytes(),
+                "red {red}s, frame {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_average_subframes_in_linear_light() {
+        let scene = scene("linear", &format!("{META}{MOVING_BOX}"));
+        let mut renderer = renderer(&scene);
+        // 5 samples over 180° put the box's subframes 1 px apart: right edges at 500..=504.
+        let blur = MotionBlur {
+            samples: 5,
+            shutter: 180.,
+        };
+
+        let image = renderer
+            .render_exposure(exposure(&scene, 1., Some(blur)).unwrap())
+            .unwrap();
+
+        // Pixel 500 + j is white in 4 - j of the 5 subframes: in linear light, (4 - j) / 5.
+        let bytes = image.as_bytes();
+        let actual: Vec<u8> = (500..505).map(|x| bytes[(150 * 640 + x) * 4 + 1]).collect();
+        let expected: Vec<u8> = (0..5).map(|j| srgb(f64::from(4 - j) / 5.)).collect();
+        assert_eq!(
+            actual, expected,
+            "not the sRGB-space mean [204, 153, 102, 51, 0]"
+        );
+    }
+
+    #[test]
+    fn should_give_back_pixels_that_stay_put_exactly() {
+        // Every byte value, opaque; and premultiplied pixels with partial alpha.
+        let opaque: Vec<u8> = (0..=255).flat_map(|c| [c, 255 - c, c / 2, 255]).collect();
+        let translucent = [
+            [0, 0, 0, 0],
+            [10, 20, 30, 40],
+            [100, 0, 128, 128],
+            [1, 2, 3, 254],
+        ];
+        for (pixels, premultiplied) in [(opaque, false), (translucent.concat(), true)] {
+            // One subframe moves the first pixel of every block, so every block gets summed.
+            let mut moved = pixels.clone();
+            for px in moved.chunks_mut(BLOCK * 4) {
+                px[..4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+            let width = pixels.len() as u32 / 4;
+            let mut sums = Accumulator::default();
+            for (frame, weight) in [(&pixels, 3), (&moved, 1), (&pixels, 4)] {
+                sums.add(frame, (width, 1, width * 4), false, premultiplied, weight);
+            }
+            let mean = sums.finish().to_vec();
+
+            let mut expected = pixels.clone();
+            if premultiplied {
+                unpremultiply(&mut expected);
+            }
+            let kept = |bytes: &[u8]| -> Vec<u8> {
+                bytes
+                    .chunks(4)
+                    .enumerate()
+                    .filter(|(i, _)| i % BLOCK != 0)
+                    .flat_map(|(_, px)| px.to_vec())
+                    .collect()
+            };
+            assert_eq!(
+                kept(&mean),
+                kept(&expected),
+                "premultiplied: {premultiplied}"
+            );
+            assert_ne!(mean[..4], expected[..4], "the moved pixel is blended");
+        }
+    }
+
+    #[test]
+    fn should_compare_pictures_without_audio() {
+        let tree = |left: u32, audio_time: f64| -> Node {
+            serde_json::from_value(serde_json::json!({
+                "type": "div", "props": { "style": { "left": left } }, "children": [
+                    { "type": "audio", "props": { "src": "a.mp3", "time": audio_time, "rate": 1, "volume": 1, "key": "a" }, "children": [] },
+                    "text",
+                ]
+            }))
+            .unwrap()
+        };
+        assert!(same_picture(&tree(0, 1.), &tree(0, 1.1)));
+        assert!(!same_picture(&tree(0, 1.), &tree(1, 1.)));
     }
 
     #[test]

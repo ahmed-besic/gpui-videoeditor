@@ -37,7 +37,45 @@ my-video/
   logo.svg, clip.mp4, music.mp3, words.json, data.csv …   assets, next to the scene
 ```
 
-Media and image `src` paths are relative to the project folder; imports are relative to the importing file. Nothing outside the project folder can be read. Imports: `"gve"`, `"gve/kit"`, relative `.tsx/.ts/.jsx/.js` files, `.json` (parsed), and `.csv/.srt/.vtt/.txt/.md` (as a string).
+Media and image `src` paths are relative to the project folder; imports are relative to the importing file. Nothing outside the project folder can be read. Imports: `"gve"`, `"gve/kit"`, relative `.tsx/.ts/.jsx/.js/.mjs/.cjs` files, `.json` (parsed), `.csv/.srt/.vtt/.txt/.md` (as a string), and npm packages.
+
+### npm packages
+
+DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `chroma-js`, `date-fns`, `lodash-es`, `simplex-noise`, … Add one with `npm install d3-shape` in the project folder (plus `npm install -D @types/d3-shape` when the package doesn't ship its types, so `tsc` checks it), then `import { line } from "d3-shape"`. Node and npm are only needed to install packages; rendering never runs Node.
+
+- Packages load from the project folder's `node_modules` (pnpm's symlinked layout works), resolved like a bundler: `exports` (and `#…` `imports`) with the `import`, `module` or `default` condition, else `module`, else `main`. Nothing outside the project folder loads, even through a symlink.
+- ES modules and CommonJS both work, and run in import order. A CommonJS package's `module.exports` is its default export; the names it visibly assigns (`exports.x = …`, `module.exports = { x, … }`) are also named exports. When a CommonJS package builds its exports some other way (lodash), a named import fails with `Could not find export`: import the default export and read the name from it (`import _ from "lodash"; _.chunk`).
+- Packages see the same seeded `Math.random` and frozen `Date` as the scene, and `process.env.NODE_ENV` is `"production"`, as in a bundled build.
+- No Node and no browser: a package that imports `fs`, `path`, `node:*`, … or touches `window`, `document` or `Buffer` (or any of `process` beyond `process.env.NODE_ENV`) fails, with an error that names the package and what it needs when it can. Pick a DOM-free package (d3's `d3-selection` and `d3-transition` need the DOM; `d3-scale`, `d3-shape` and friends don't).
+- Draw what a package computes with GVE elements, e.g. a d3 path as the `d` of a `<path>` in an inline `<svg>`:
+
+```tsx
+import { useTime } from "gve"
+import { scaleLinear } from "d3-scale"
+import { area, curveMonotoneX } from "d3-shape"
+
+export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+
+const data = [3, 7, 4, 9, 6, 12, 10]
+const x = scaleLinear().domain([0, data.length - 1]).range([0, 1080])
+const y = scaleLinear().domain([0, 12]).range([520, 0])
+const shape = area<number>().x((_, i) => x(i)).y0(520).y1((v) => y(v)).curve(curveMonotoneX)
+
+export default function Video() {
+  const shown = Math.min(1, useTime() / 2) // reveal left to right over 2 s
+  return (
+    <div class="size-full flex items-center justify-center bg-slate-950">
+      <div class="w-[1080px] h-[520px]">
+        <div class="h-full overflow-hidden" style={{ width: 1080 * shown }}>
+          <svg viewBox="0 0 1080 520" class="w-[1080px] h-[520px]">
+            <path d={shape(data) ?? ""} fill="#38bdf8" />
+          </svg>
+        </div>
+      </div>
+    </div>
+  )
+}
+```
 
 ## The work loop
 
@@ -56,9 +94,9 @@ Every command takes `--json` for machine-readable output on stdout. Times are se
 | `gve new <dir> [--template NAME]` | A project folder from a template (default `blank`). The folder must be new or empty. |
 | `gve check <scene>` | Lays out frames every 0.5 s, plus each sequence's first and last frame and the last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and how to fix it. Exit 1 on errors. |
 | `gve sheet <scene> [--every 1s \| --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]` | A contact sheet: frames in a grid, each labelled with its time and the active sequences' names. By default about 12 frames spread over the video plus each top-level sequence's start; tiles are 480 px on their long side. `--at` times must be inside the video. |
-| `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent]` | One frame as a PNG. `--scale 0.5` renders it at half size, faster. |
+| `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent] [--motion-blur [S]] [--shutter DEG]` | One frame as a PNG. `--scale 0.5` renders it at half size, faster. |
 | `gve inspect <scene> --t T` | The laid-out boxes as a tree: path, `x,y w×h` in video px after transforms (the box it paints in), text, and flags. |
-| `gve render <scene> [-o out.mp4] [--range A..B \| --range 2s..4s] [--quality …] [--format …]` | The video. `--quality draft` for quick previews; `--range` in frames, or seconds with a unit; `--format mov-prores4444\|webm-vp9-alpha\|png-seq\|gif` for alpha (`gve frame --transparent` for a transparent PNG). |
+| `gve render <scene> [-o out.mp4] [--range A..B \| --range 2s..4s] [--quality …] [--format …] [--motion-blur [S]] [--shutter DEG]` | The video. `--quality draft` for quick previews; `--range` in frames, or seconds with a unit; `--format mov-prores4444\|webm-vp9-alpha\|png-seq\|gif` for alpha (`gve frame --transparent` for a transparent PNG); `--motion-blur` (see Motion blur). |
 | `gve probe <media>` | A media file's duration, video size and fps, and audio: for timing cuts against real footage. |
 | `gve types [-o gve.d.ts]` | Writes the type declarations again (after updating `gve`). |
 
@@ -122,7 +160,7 @@ Gotchas:
 - `img`, `svg` and `video` keep their aspect ratio like in a browser: insets alone don't stretch them. Set `w-*` and `h-*` (with `object-cover`) to fill a box.
 - In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
 - A span inside a line of text only takes text styles; to move words independently, make each word a flex item (see `splitWords`, `KineticText`).
-- **Blur costs a pass.** `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` draws the element and its children offscreen first (about 15 ms a frame for a full-screen `blur-xl`). Prefer `backdrop-blur` on small regions, blur the smallest element that works, and drop the class (or set `blur: 0`) when it isn't visible. Text shadows are cheap (one more sprite per glyph per shadow).
+- **Blur costs a pass.** `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` draws the element and its children offscreen first (about 15 ms a frame for a full-screen `blur-xl`). Prefer `backdrop-blur` on small regions, blur the smallest element that works, and drop the class (or set `blur: 0`) when it isn't visible. Static text shadows are cheap (one more sprite per glyph per shadow); an animated shadow blur re-blurs its glyphs every few frames (under 1 ms a frame for a 160 px title at 1080p).
 - A blurred element is clipped after it's blurred, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box, so colors just outside a rotated card's corners can tint them.
 - No other filters, blend modes or non-rectangular masks in v1.
 
@@ -199,6 +237,20 @@ export default function Video() {
   )
 }
 ```
+
+## Motion blur
+
+Fast motion strobes without it: a rolling `<Counter>`'s last digit, a `slide()` push, a whip pan, a spin. Turn it on per scene, or per render:
+
+```tsx
+export const meta = { width: 1920, height: 1080, fps: 30, duration: 10, motionBlur: { samples: 8, shutter: 180 } }
+```
+
+`gve render scene.tsx --motion-blur` (8 samples, 180°), `--motion-blur 16`, `--shutter 90`; `gve frame` takes the same flags. They override `meta.motionBlur`, and `--motion-blur 1` turns it off. Each frame is the average, in linear light, of `samples` renders spread over the shutter, which opens at the frame's time and stays open for `shutter / 360` of a frame, like a film camera's: at 180° something moving 300 px/s at 30 fps moves 5 px while it's open, a smear of about 4.4 px with 8 samples (the last is at 7/8 of the shutter). Time moves on between the renders, but what shows (sequences, loops, transitions), `useFrame()` and `Math.random()` follow the frame, so cuts stay hard. Animate with `useTime()` (seconds) to get blur: `useFrame()` is per output frame, so motion driven by it doesn't blur.
+
+- Cost: a moving frame costs about `samples` frames. Frames where nothing moves (the subframes' trees are all the same) render once, so held shots are free; audio doesn't count as moving.
+- Previews skip it: `gve sheet`, `gve check`, `gve inspect` and Studio show sharp frames. Look at a blurred frame with `gve frame --t T --motion-blur`.
+- More samples make smoother smears (fewer visible copies at high speed); 8 suits most motion, 16 for very fast spins. A wider shutter blurs more; 360° leaves no gap between frames.
 
 ## Captions
 

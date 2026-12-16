@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::{
     js::Scene,
-    render::{OutputFormat, Quality, RenderConfig, Renderer},
+    render::{BlurFlags, MotionBlur, OutputFormat, Quality, RenderConfig, Renderer},
 };
 
 const USAGE: &str = "usage:
@@ -27,11 +27,13 @@ const USAGE: &str = "usage:
   gve types [-o gve.d.ts]
   gve check <scene.tsx>
   gve frame <scene.tsx> --t SECONDS [-o frame.png] [--scale 0.5] [--transparent]
+            [--motion-blur [S]] [--shutter DEG]
   gve sheet <scene.tsx> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]
   gve inspect <scene.tsx> --t SECONDS
   gve render <scene.tsx> [-o out.mp4] [--range A..B | --range 2s..4s]
              [--quality draft|standard|high|lossless]
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
+             [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
   gve studio <scene.tsx>
 
@@ -40,7 +42,10 @@ const USAGE: &str = "usage:
   mp4's --quality sets its x264 settings. mov-prores4444, webm-vp9-alpha, png-seq and gif have
   alpha: what the scene doesn't paint is transparent. Each writes its own extension (.mov, .webm,
   .gif); png-seq's -o is a pattern (out-%05d.png) numbered by frame.
-  frame --transparent does the same for the PNG.";
+  frame --transparent does the same for the PNG.
+  --motion-blur averages S subframes (default 8) over the shutter, which opens at each frame's
+  time for DEG/360 of a frame (default 180). Either flag turns it on and overrides the scene's
+  meta.motionBlur; --motion-blur 1 turns it off.";
 
 /// GPUI font-rendering env vars that alter glyph rasterization pixels.
 const FONT_RENDERING_ENV_VARS: &[&str] = &[
@@ -92,7 +97,10 @@ fn main() -> Result<()> {
             }
         }
         "render" => {
-            let args = parse(&["-o", "--range", "--quality", "--format"], &[])?;
+            let args = parse(
+                &["-o", "--range", "--quality", "--format", "--shutter"],
+                &["--motion-blur"],
+            )?;
             let scene = args.positional("a scene")?;
             let format = args
                 .option("--format")
@@ -109,9 +117,13 @@ fn main() -> Result<()> {
                 .option("--range")
                 .map(|s| parse_range(s, || Ok(Scene::load(scene)?.meta.fps)))
                 .transpose()?;
+            let config = RenderConfig {
+                quality,
+                format,
+                blur: args.blur_flags()?,
+            };
             let start = Instant::now();
-            let timings =
-                render::render_video(scene, range, out, RenderConfig { quality, format })?;
+            let timings = render::render_video(scene, range, out, config)?;
             let total = start.elapsed();
             match args.json {
                 true => {
@@ -134,7 +146,10 @@ fn main() -> Result<()> {
             }
         }
         "frame" => {
-            let args = parse(&["--t", "-o", "--scale"], &["--transparent"])?;
+            let args = parse(
+                &["--t", "-o", "--scale", "--shutter"],
+                &["--transparent", "--motion-blur"],
+            )?;
             let scene_path = args.positional("a scene")?;
             let t = args.seconds("--t")?;
             let out = args.option("-o").unwrap_or("frame.png");
@@ -144,12 +159,13 @@ fn main() -> Result<()> {
                 "--scale must be in (0, 4]"
             );
             let scene = Scene::load(scene_path)?;
+            let blur = MotionBlur::choose(scene.meta.motion_blur, args.blur_flags()?)?;
             let project = render::project_dir(scene_path);
             let mut renderer = Renderer::new(scene.meta, project, args.switch("--transparent"))?;
             if let Some(scale) = scale {
                 renderer.set_scale(scale);
             }
-            let image = renderer.render_frame(scene.frame(t)?)?;
+            let image = renderer.render_exposure(render::exposure(&scene, t, blur)?)?;
             let size = image.size();
             save_png(image, Path::new(out))?;
             if args.json {
@@ -287,7 +303,7 @@ impl Args {
             switches: Vec::new(),
             json: false,
         };
-        let mut args = args.iter();
+        let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
             if let Some(&name) = options.iter().find(|o| **o == arg) {
                 let value = args
@@ -296,6 +312,12 @@ impl Args {
                 parsed.options.push((name, value.clone()));
             } else if let Some(&name) = switches.iter().find(|s| **s == arg) {
                 parsed.switches.push(name);
+                // `--motion-blur` may take a sample count (any number, so `8.5` gets a clear error).
+                if name == "--motion-blur"
+                    && let Some(n) = args.next_if(|n| n.parse::<f64>().is_ok())
+                {
+                    parsed.options.push((name, n.clone()));
+                }
             } else if arg == "--json" {
                 parsed.json = true;
             } else if arg.starts_with('-') && arg.parse::<f64>().is_err() {
@@ -317,6 +339,30 @@ impl Args {
 
     fn switch(&self, name: &str) -> bool {
         self.switches.contains(&name)
+    }
+
+    /// `--motion-blur [S]` and `--shutter DEG`, if either was given.
+    fn blur_flags(&self) -> Result<Option<BlurFlags>> {
+        let shutter = self.option("--shutter");
+        if !self.switch("--motion-blur") && shutter.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(BlurFlags {
+            samples: self
+                .option("--motion-blur")
+                .map(|s| {
+                    s.parse()
+                        .ok()
+                        .context("--motion-blur takes a whole number of samples (1–64)")
+                })
+                .transpose()?,
+            shutter: shutter
+                .map(|s| {
+                    s.parse()
+                        .with_context(|| format!("--shutter: '{s}' isn't a number of degrees"))
+                })
+                .transpose()?,
+        }))
     }
 
     /// The one positional argument.
@@ -393,7 +439,33 @@ fn to_rgba(image: BgraImage) -> Result<image::RgbaImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{Args, parse_range};
+
+    #[test]
+    fn motion_blur_takes_an_optional_sample_count() {
+        for (args, samples, scene) in [
+            (&["--motion-blur", "12", "s.tsx"][..], Some(12), "s.tsx"),
+            (&["--motion-blur", "s.tsx"], None, "s.tsx"),
+            (&["s.tsx", "--shutter", "90"], None, "s.tsx"),
+        ] {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let args = Args::parse(&args, &["--shutter"], &["--motion-blur"]).unwrap();
+            let flags = args.blur_flags().unwrap().unwrap();
+            assert_eq!(
+                (flags.samples, args.positional("").unwrap()),
+                (samples, scene)
+            );
+        }
+        for count in ["8.5", "-3"] {
+            let args = ["--motion-blur", count, "s.tsx"].map(String::from);
+            let args = Args::parse(&args, &[], &["--motion-blur"]).unwrap();
+            let error = args.blur_flags().unwrap_err().to_string();
+            assert!(
+                error.contains("whole number of samples"),
+                "{count}: {error}"
+            );
+        }
+    }
 
     #[test]
     fn range_takes_frames_or_seconds() {
