@@ -33,7 +33,7 @@ The default export also receives `{ t, frame, fps, width, height }` as props. `u
 ```
 my-video/
   scene.tsx        the video (any name; pass it to gve)
-  fonts/           optional .ttf/.otf files, used by family name: font-[Inter]
+  fonts/           optional .ttf/.otf/.woff/.woff2 files, used by family name: font-[Inter]
   logo.svg, clip.mp4, music.mp3, words.json, data.csv …   assets, next to the scene
 ```
 

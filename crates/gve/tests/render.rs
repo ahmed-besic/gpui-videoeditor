@@ -269,3 +269,48 @@ fn a_missing_font_weight_warns_once_naming_the_face_used() {
     }
     assert_eq!(warnings.len(), 2, "{stderr}");
 }
+
+/// A project in `dir` with the test fonts (a subset of Inter's variable font, as WOFF2) in its
+/// `fonts/` folder.
+fn font_project(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Inter-subset.woff2");
+    fs::create_dir(dir.0.join("fonts")).unwrap();
+    fs::copy(fixture, dir.0.join("fonts/Inter.woff2")).unwrap();
+    dir
+}
+
+/// Renders `body` (JSX) on a white 160×48 frame in `dir`'s project: the frame and stderr.
+fn text_frame(dir: &TempDir, body: &str) -> (image::RgbaImage, String) {
+    let (scene, out) = (dir.0.join("scene.tsx"), dir.0.join("frame.png"));
+    fs::write(
+        &scene,
+        format!(
+            r#"export const meta = {{ width: 160, height: 48, fps: 30, duration: 1 }};
+               export default () => <div class="size-full bg-white text-black text-[32px]">{body}</div>;"#
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .args(["frame", scene.to_str().unwrap(), "--t", "0", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{stderr}");
+    (image::open(&out).unwrap().into_rgba8(), stderr)
+}
+
+#[test]
+fn a_woff2_font_in_fonts_draws_its_family() {
+    // Given a project whose Inter is a WOFF2 file,
+    let dir = font_project("woff2");
+
+    // when text is drawn in Inter and in the bundled sans,
+    let (inter, stderr) = text_frame(&dir, r#"<p class="font-[Inter]">Hab 12</p>"#);
+    let (sans, _) = text_frame(&dir, r#"<p class="font-sans">Hab 12</p>"#);
+
+    // then Inter is found (no warning) and draws its own glyphs.
+    assert!(!stderr.contains("warning:"), "{stderr}");
+    assert_ne!(inter, sans);
+}

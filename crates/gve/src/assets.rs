@@ -48,8 +48,8 @@ const BUNDLED: &[&[u8]] = &[
     include_bytes!("../../../vendor/gpui/assets/fonts/lilex/Lilex-BoldItalic.ttf"),
 ];
 
-/// The bundled fonts, then every `.ttf`/`.otf` in the project's `fonts/` folder (by name),
-/// along with the paths of those project font files.
+/// The bundled fonts, then every `.ttf`/`.otf`/`.woff`/`.woff2` in the project's `fonts/`
+/// folder (by name), along with the paths of those project font files.
 pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<PathBuf>)> {
     let mut fonts: Vec<_> = BUNDLED.iter().map(|f| Cow::Borrowed(*f)).collect();
     let mut loaded_paths = Vec::new();
@@ -65,13 +65,13 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
     paths.retain(|p| {
         p.extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+            .is_some_and(|e| FONT_EXTENSIONS.iter().any(|f| e.eq_ignore_ascii_case(f)))
     });
     paths.sort();
     for path in paths {
-        let font = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        match ttf_parser::Face::parse(&font, 0) {
-            Ok(_) => {
+        let file = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        match sfnt(file) {
+            Ok(font) => {
                 loaded_paths.push(path);
                 fonts.push(Cow::Owned(font));
             }
@@ -84,7 +84,21 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
     Ok((fonts, loaded_paths))
 }
 
-/// The bundled fonts, then every `.ttf`/`.otf` in the project's `fonts/` folder (by name).
+const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "woff", "woff2"];
+
+/// A font file as TrueType/OpenType bytes, which is all the text system reads: WOFF and WOFF2
+/// (web fonts) are decompressed.
+fn sfnt(file: Vec<u8>) -> Result<Vec<u8>, String> {
+    let font = match file.get(..4) {
+        Some(b"wOF2") => wuff::decompress_woff2(&file).map_err(|_| "invalid WOFF2 data")?,
+        Some(b"wOFF") => wuff::decompress_woff1(&file).map_err(|_| "invalid WOFF data")?,
+        _ => file,
+    };
+    ttf_parser::Face::parse(&font, 0).map_err(|e| e.to_string())?;
+    Ok(font)
+}
+
+/// The bundled fonts, then every font file in the project's `fonts/` folder (by name).
 /// A file that isn't a font is skipped with a warning (GPUI would ignore it silently).
 pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
     Ok(fonts_with_paths(project)?.0)
