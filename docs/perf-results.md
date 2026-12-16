@@ -131,3 +131,146 @@ ffprobe -v error -count_frames -select_streams v:0 \
   -show_entries stream=width,height,pix_fmt,r_frame_rate,nb_read_frames,duration \
   -of default=noprint_wrappers=1 /tmp/simp-std.mp4
 ```
+
+---
+
+# Run #2 — Whole-System Tightening Pass (`neon/opt-2`)
+
+Date: 2026-12-16. Base: `gve-v1` (`9cebeeb`). Machine: 5-core Linux VM (`Intel Core i5-9500 @ 3.00GHz`, AVX2), 8 GB RAM, Mesa llvmpipe (software Vulkan). All measurements are `--release` builds (`scripts/cargo-gate`) with `pgrep -x rustc` empty.
+
+Because the VM rebooted mid-session and background host load shifted by ~15% afterward, all final before/after tables below are **interleaved A/B runs** (3 alternating rounds of base `9cebeeb` vs final `neon/opt-2` back-to-back under identical load, median reported). Per-commit ablation numbers note the session baseline they were measured against.
+
+## 1. Export: Before vs After (`--quality standard`, interleaved median of 3)
+
+| Scene | Frames | Base Wall (s) | Opt-2 Wall (s) | Change | Base fps | Opt-2 fps |
+|---|---|---|---|---|---|---|
+| `templates/product-launch/scene.tsx` | 480 | 9.41 | **7.52** | **-20.1%** | 51.0 | **63.8** |
+| `templates/data-story/scene.tsx` | 480 | 9.61 | **7.83** | **-18.5%** | 50.0 | **61.3** |
+| `templates/blank/scene.tsx` | 120 | 2.65 | **2.19** | **-17.4%** | 45.3 | **54.9** |
+| `templates/explainer/scene.tsx` | 570 | 14.11 | **12.06** | **-14.5%** | 40.4 | **47.3** |
+| `bench/blur.tsx` (1080p, 8 glass cards + 2 orbs) | 60 | 3.55 | **3.06** | **-13.8%** | 16.9 | **19.6** |
+| `templates/vertical-short/scene.tsx` | 390 | 9.56 | **8.35** | **-12.7%** | 40.8 | **46.7** |
+| `bench/scene.tsx` (solid quads, no blur/grad) | 300 | 4.25 | **4.24** | -0.2% | 70.5 | 70.8 |
+| `bench/perspective.tsx` (4 3D cards + 28 lines mono) | 90 | 2.28 | **2.34** | +2.6% | 39.5 | 38.4 |
+
+`scripts/bench-check` (post-reboot load, `bench/baseline.txt` = 4.00s): median **4.19s** (runs: 4.19, 4.15, 4.29; +4.8% vs pre-reboot baseline, within +10% budget; frame t=5 hash `ffcf02c2a50515f9` unchanged). Pre-reboot on the same scene, `bench/scene.tsx` dropped from **3.88s → 3.64s (-6.2%)** after `c8177d8`.
+
+## 2. Per-Frame Timing Split (ms/frame, median run of interleaved A/B)
+
+| Scene | `js` (base → opt2) | `layout+paint` (base → opt2) | `gpu+readback` (base → opt2) | `convert` | `pipe_write` |
+|---|---|---|---|---|---|
+| `templates/product-launch` | 0.81 → **0.65** (-20%) | 0.50 → **0.40** (-20%) | 16.57 → **12.76** (-23%) | 1.32 → 1.43 | 5.95 → 8.15 |
+| `templates/data-story` | 1.22 → **1.00** (-18%) | 0.69 → **0.51** (-26%) | 16.45 → **12.99** (-21%) | 1.24 → 1.35 | 5.37 → 5.73 |
+| `templates/blank` | 0.15 → **0.13** (-13%) | 0.17 → **0.14** (-18%) | 18.90 → **14.92** (-21%) | 1.33 → 1.45 | 9.23 → 9.90 |
+| `templates/explainer` | 1.03 → **0.82** (-20%) | 0.63 → **0.49** (-22%) | 21.46 → **18.15** (-15%) | 1.26 → 1.29 | 6.84 → 7.76 |
+| `bench/blur.tsx` | 0.59 → **0.35** (-41%) | 1.00 → **0.72** (-28%) | 53.11 → **45.50** (-14%) | 1.20 → 1.22 | 2.14 → 2.77 |
+| `templates/vertical-short` | 0.84 → **0.71** (-15%) | 0.55 → **0.46** (-16%) | 21.29 → **18.25** (-14%) | 1.26 → 1.37 | 5.47 → 7.13 |
+| `bench/scene.tsx` | 0.80 → **0.59** (-26%) | 0.71 → **0.60** (-15%) | 10.51 → 10.79 (+2.7%) | 1.47 → 1.46 | 7.26 → 7.68 |
+| `bench/perspective.tsx` | 0.66 → **0.38** (-42%) | 1.30 → **1.15** (-12%) | 19.85 → 20.03 (+0.9%) | 1.27 → 1.32 | 3.27 → 4.48 |
+
+Every single scene saw a **13–42% drop in `js`** and a **12–28% drop in `layout+paint`**. Every template and `bench/blur.tsx` also saw a **14–23% drop in `gpu+readback`**.
+
+## 3. Agent Loop CLI Latency (interleaved median of 3, seconds)
+
+| Template | `gve check` (base → opt2) | `gve sheet` (base → opt2) | `gve frame --t 1` (base → opt2) |
+|---|---|---|---|
+| `blank` | 0.160 → **0.019** (**-88.1%, 8.4×**) | 0.455 → **0.337** (**-25.9%**) | 0.219 → **0.208** (-5.0%) |
+| `explainer` | 0.303 → **0.137** (**-54.8%, 2.2×**) | 0.541 → **0.475** (**-12.2%**) | 0.292 → **0.280** (-4.1%) |
+| `vertical-short` | 0.262 → **0.105** (**-59.9%, 2.5×**) | 0.552 → **0.492** (**-10.9%**) | 0.282 → **0.276** (-2.1%) |
+| `product-launch` | 0.248 → **0.091** (**-63.3%, 2.7×**) | 0.522 → **0.393** (**-24.7%**) | 0.231 → **0.218** (-5.6%) |
+| `data-story` | 0.309 → **0.136** (**-56.0%, 2.3×**) | 0.520 → **0.405** (**-22.1%**) | 0.213 → **0.209** (-1.9%) |
+
+## 4. Studio Playback & Reload Latency
+
+| Metric | Base (`9cebeeb`) | Opt-2 (`HEAD`) | Change |
+|---|---|---|---|
+| Playback fps: `templates/explainer/scene.tsx` (`xvfb-run`, 0.75× scale) | 31 / 30 fps | 29–31 / 30 fps | full real-time |
+| Playback fps: `bench/blur.tsx` (`xvfb-run`, 0.75× scale) | 16 / 30 fps | **18 / 30 fps** | **+12.5%** |
+| Reload latency (`scene.tsx` save → `Event::Frame`, 5 phase-spaced edits) | **130.8 ms** [69.3, 79.3, 130.8, 148.6, 189.8] | **35.4 ms** [26.4, 32.4, 35.4, 42.3, 55.2] | **-73.0% (3.7×)** |
+
+## 5. What Each Kept Change Contributed
+
+1. **`eb7f77e` — `gpui: batch non-overlapping backdrop blurs into one render-pass break`** (`vendor/gpui`)
+   - Partitions each `PrimitiveBatch::BackdropBlurs(range)` into runs whose `read_region`s do not overlap prior `write_region`s and shelf-packs all items of a run into shared blur textures (`EffectTextures::batch_atlas`), reducing 8 main pass breaks → 1, 17 downsample passes → 3, 16 Gaussian passes → 6, and 8 composite draws → 1 on `bench/blur.tsx`.
+   - **Ablation (pre-reboot idle):** `bench/blur.tsx` **3.01s → 2.74s** (`gpu+readback`: **44.43 → 39.39 ms/f**, -11.3% on llvmpipe; larger win on Apple TBDR GPUs where pass breaks flush tile memory).
+2. **`c8177d8` — `gpui: hoist linear gradient setup to vs_quad and fast-path unshaped quads`** (`vendor/gpui`)
+   - Hoisted `cos/sin/length/div` linear gradient math from `fs_quad` (2M pixels/frame) to `vs_quad` (4 vertices) and added `UNSHAPED_PRIMITIVE_FLAG` for axis-aligned unrounded borderless gradient/pattern quads to skip clip/projective/SDF work in `fs_quad`.
+   - **Ablation (pre-reboot idle, all 5 templates):** `blank` **2.37s → 1.94s (-18.1%)**, `product-launch` **8.47s → 7.03s (-17.0%)**, `data-story` **8.62s → 7.24s (-16.0%)**, `explainer` **12.65s → 10.90s (-13.8%)**, `vertical-short` **8.67s → 7.66s (-11.6%)**, `bench/blur.tsx` **2.74s → 2.60s**.
+3. **`3ec3572` — `js: decode QuickJS node tree directly and tighten jsx-runtime props`** (`js/`, `crates/gve`)
+   - Replaced `JSON.stringify` + UTF-8 copy + `serde_json::from_str` + `RawElement` partition + double `from_value` with direct `rquickjs::Value` → `tree::Node` decoding using pre-interned `Atom`s (`frameNode`). Eliminated double object spreads and rest-arg array allocations in `jsx-runtime.ts` (`commonProps`, `joinClass`, shared `EMPTY_CHILDREN`).
+   - **Ablation (pre-reboot idle):** `js` ms/frame dropped **21–40%** across all scenes (`bench/scene.tsx` 0.72 → 0.54 ms, `data-story` 1.16 → 0.91 ms, `explainer` 0.92 → 0.73 ms, `perspective` 0.60 → 0.36 ms).
+4. **`263f59e` — `style, bridge: cache parsed Tailwind classes across frames and fast-path style objects`** (`crates/gve`)
+   - Cached `style::parse_class(class)` per `Assets` across frames (bounded at 2,048 entries), added `match` key lookup + single-entry / rank-1 fast paths in `style/object.rs`, removed `Vec<bool>` and redundant span parsing in `bridge::children`/`is_inline`, and avoided `StyleRefinement::default().refine(&refinement)` per element.
+   - **Ablation:** `layout+paint` ms/frame dropped **12–28%** across all scenes (`data-story` 0.69 → 0.51 ms, `explainer` 0.63 → 0.49 ms, `blur` 1.00 → 0.72 ms).
+5. **`cd2675d` — `cli: layout-only check/inspect, lazy library transpile, and in-memory single-renderer sheet`** (`crates/gve`)
+   - Added `Renderer::new_layout_only` (`HeadlessAppContext::new` without Vulkan/wgpu init or shader compilation) for `gve check` and `gve inspect`, and eliminated `tree.clone()` in `check.rs`.
+   - Made embedded `gve` library transpilation lazy per module (`OnceLock<Transpiled>`) so scenes only transpile the library modules they import.
+   - Rewrote `gve sheet` to resize tiles in-place in BGRA memory, register them as in-memory `RenderImage`s on `Assets`, reuse the single `Renderer` via `Renderer::resize` (zero temp PNGs, zero disk I/O, zero second Vulkan/font init), and reuse frame 0 from `times()`.
+   - **Ablation:** `gve check` **-54.8% to -88.1% (2.2×–8.4× faster)**; `gve sheet` **-10.9% to -25.9%** with bit-identical PNG output (`cmp` exit 0); `gve frame` **-1.9% to -5.6%**.
+6. **`15c7363` — `studio: lower watch poll to 25ms, reuse renderer on resize, skip idle repaints`** (`crates/gve`)
+   - Lowered `worker.rs` watch poll from 200 ms → 25 ms (using remaining interval timeout), reused the existing `Renderer` via `resize` when script edits change video dimensions, lowered `studio/mod.rs` tick from 16 ms → 8 ms, and only called `cx.notify()` during playback when an event arrives or the playhead frame advances.
+   - **Ablation:** reload latency **130.8 ms → 35.4 ms (-73.0%, 3.7× faster)**.
+
+## 6. What We Tried and Rejected (Deleted)
+
+1. **Per-frame transform table (`Scene::transformations` + `transformation_id: u32` in primitives):**
+   - Shrunk `Quad` (208 → 176 B), `Shadow` (152 → 112 B), `Underline` (104 → 72 B), `MonochromeSprite`/`SubpixelSprite` (128 → 96 B), and `PolychromeSprite` (136 → 104 B), binding `b_transforms` at `@group(0) @binding(2)` and fast-pathing `transformation_id == 0u` in vertex shaders.
+   - **Measured on a 6,300-glyph 1080p text stress scene (`/tmp/bench-text.tsx`), `bench/perspective.tsx`, `bench/scene.tsx`, and `templates/explainer`:**
+     - 6,300-glyph text scene: **1.31s → 1.46s** (`layout+paint` 1.24 → 1.39 ms, `gpu+readback` 9.99 → 10.99 ms) — **slower**.
+     - `bench/perspective.tsx`: **2.01s → 2.10s** (`gpu+readback` 17.46 → 18.05 ms) — **slower**.
+     - `bench/scene.tsx`: **3.64s → 3.82s** — **slower**.
+     - `templates/explainer`: **10.90s → 10.72s** (~1% noise).
+   - **Why:** 32 B/glyph at 6,300 glyphs is only ~200 KB/frame (~13 µs memcpy), outweighed by `intern_transformation` + `scene.transformation(id)` lookup during `BoundsTree` insertion and the extra `@group(0)` storage buffer indirection in vertex shaders on llvmpipe, plus cross-backend maintenance across Metal/D3D11/WebGL. Reverted cleanly.
+2. **Early-out on `sample == 0.0` in `fs_mono_sprite` (`shaders.wgsl`):**
+   - **Measured on 6,300-glyph text scene:** **1.31s → 1.41s** (`gpu+readback` 9.99 → 10.72 ms) — **slower**. llvmpipe SIMD-vectorizes 4×2 pixels in lockstep; the branch added mask divergence overhead exceeding the branchless gamma ALU. Reverted cleanly.
+
+## 7. Byte-Identity & Verification Proof
+
+Every golden (`crates/gve/tests/golden/*.png`), the `bench/scene.tsx` t=5 frame hash, `gve sheet` PNGs (`cmp`), and all raw BGRA frames of every template and bench scene are **100% byte-identical** to `9cebeeb`:
+
+| Target | Expected SHA-256 (base `9cebeeb`) | Opt-2 SHA-256 (`HEAD`) | Match |
+|---|---|---|---|
+| `bench/scene.tsx` (300f raw) | `2920bda54d7c4c566eb3d6edded8f9b83766468fc7e5b63b9b535a002e5207d1` | `2920bda54d7c4c566eb3d6edded8f9b83766468fc7e5b63b9b535a002e5207d1` | YES |
+| `templates/blank/scene.tsx` (120f raw) | `eff07f03aeb96bbf90cec3347c3dd46d3258064e56f70f333b536b6e9161a077` | `eff07f03aeb96bbf90cec3347c3dd46d3258064e56f70f333b536b6e9161a077` | YES |
+| `templates/explainer/scene.tsx` (570f raw) | `d0a2f07c4b7b63c0f787cd9d318ec21df2cfeb77f6d1f1bc0cbc9899e430fb36` | `d0a2f07c4b7b63c0f787cd9d318ec21df2cfeb77f6d1f1bc0cbc9899e430fb36` | YES |
+| `templates/vertical-short/scene.tsx` (390f raw) | `763a010d3841e65820f06de95bcd84da901c690488b3767dadfbba10c2aebaf3` | `763a010d3841e65820f06de95bcd84da901c690488b3767dadfbba10c2aebaf3` | YES |
+| `templates/product-launch/scene.tsx` (480f raw) | `1e109fb258ab02d41427e0d9c4f1ab12aca60f160e8f37989227e77c5400aeff` | `1e109fb258ab02d41427e0d9c4f1ab12aca60f160e8f37989227e77c5400aeff` | YES |
+| `templates/data-story/scene.tsx` (480f raw) | `74ae3382dc8236801d2401949af8b50f192f922dff92420e741625564b8c5796` | `74ae3382dc8236801d2401949af8b50f192f922dff92420e741625564b8c5796` | YES |
+| `bench/blur.tsx` (60f raw) | `03c43f4417f0b46e71f14eb41bfcd18335dbd444a1440e630fff4942fb8c565e` | `03c43f4417f0b46e71f14eb41bfcd18335dbd444a1440e630fff4942fb8c565e` | YES |
+| `bench/perspective.tsx` (90f raw) | `4ee5e3bc4f10c5f905639c7cedd1ad0d672f9afe2f6993a7bb569dd3a0a9a473` | `4ee5e3bc4f10c5f905639c7cedd1ad0d672f9afe2f6993a7bb569dd3a0a9a473` | YES |
+| `bench/scene.tsx` t=5 PNG | `ffcf02c2a50515f9` | `ffcf02c2a50515f9` | YES |
+
+- `scripts/cargo-gate test --release -p gve`: **60 passed, 0 failed** (42 unit + 4 cli + 9 golden incl. `same_frame_renders_byte_identical` + 5 render).
+- `node --test js/*.test.ts js/kit/*.test.ts`: **40 passed, 0 failed**.
+- `gve check`: **0 errors, 0 warnings** on all 5 templates plus `bench/blur.tsx` and `bench/perspective.tsx`.
+
+## 8. Exact Reproduction Commands (Run #2)
+
+```sh
+# Tests & release build
+./scripts/cargo-gate test --release -p gve
+node --test js/*.test.ts js/kit/*.test.ts
+./scripts/cargo-gate build --release -p gve
+
+# Export benchmark (all 8 scenes, 3 runs each)
+pgrep -x rustc || echo "idle"
+./scripts/bench-check
+for s in bench/scene.tsx templates/*/scene.tsx bench/blur.tsx bench/perspective.tsx; do
+  for r in 1 2 3; do
+    ./target/release/gve render "$s" -o /tmp/out.mp4 --quality standard 2>&1 | grep "frames="
+  done
+done
+
+# Raw-frame SHA-256 byte-identity proof
+for s in bench/scene.tsx templates/*/scene.tsx bench/blur.tsx bench/perspective.tsx; do
+  printf "%s " "$s"
+  ./target/release/gve render "$s" --format raw -o - 2>/dev/null | sha256sum | awk '{print $1}'
+done
+
+# Agent loop CLI latency (check, sheet, frame)
+for s in templates/*/scene.tsx; do
+  ./target/release/gve check "$s"
+  ./target/release/gve sheet "$s" -o /tmp/sheet.png
+  ./target/release/gve frame "$s" --t 1 -o /tmp/frame.png
+done
+```
