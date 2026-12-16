@@ -486,6 +486,9 @@ pub enum WhiteSpace {
     Normal,
     /// No line wrapping, text will overflow the width of the element
     Nowrap,
+    /// Wrapping with rows of even length, as CSS `text-wrap: balance` (for text of up to six
+    /// rows, like Chrome). The element keeps the width normal wrapping gives it.
+    Balance,
 }
 
 /// How to truncate text that overflows the width of the element

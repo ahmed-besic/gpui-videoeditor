@@ -6,7 +6,7 @@ use crate::{
     Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextAlign, TextOverflow,
     TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrapAffinity, WrappedLine,
-    WrappedLineLayout, taffy::LeafMeasurement,
+    WrappedLineLayout, px, taffy::LeafMeasurement,
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -690,7 +690,7 @@ impl TextMeasure {
         };
         let width = known_dimensions.width.or(available_width);
         let wrap_width = match text_style.white_space {
-            WhiteSpace::Normal => width,
+            WhiteSpace::Normal | WhiteSpace::Balance => width,
             WhiteSpace::Nowrap => None,
         };
 
@@ -792,18 +792,21 @@ impl TextMeasure {
             (text.clone(), Cow::Borrowed(runs.as_slice()))
         };
         // Text that fails to shape is measured as empty.
-        let lines = window
-            .text_system()
-            .shape_text(
-                text,
-                font_size,
-                letter_spacing,
-                &runs,
-                wrap_width,            // Wrap if we know the width.
-                text_style.line_clamp, // Limit the number of lines if line_clamp is set.
-            )
-            .log_err()
-            .unwrap_or_default();
+        let shape = |wrap_width| {
+            window
+                .text_system()
+                .shape_text(
+                    text.clone(),
+                    font_size,
+                    letter_spacing,
+                    &runs,
+                    wrap_width,            // Wrap if we know the width.
+                    text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                )
+                .log_err()
+                .unwrap_or_default()
+        };
+        let mut lines = shape(wrap_width);
 
         let mut size: Size<Pixels> = Size::default();
         let mut len = lines.len().saturating_sub(1);
@@ -812,6 +815,16 @@ impl TextMeasure {
             let line_size = line.size(line_height);
             size.height += line_size.height;
             size.width = size.width.max(line_size.width);
+        }
+        if text_style.white_space == WhiteSpace::Balance
+            && truncate_width.is_none()
+            && let Some(width) = wrap_width
+            && let Some(balanced) = balanced_width(width, |width| {
+                shape(Some(width)).iter().map(|line| line.row_count()).sum()
+            })
+        {
+            // As many rows, narrower; the size stays that of normal wrapping.
+            lines = shape(Some(balanced));
         }
         let first_baseline = first_baseline(&lines, line_height);
         if final_layout || element_state.0.borrow().is_none() {
@@ -830,6 +843,25 @@ impl TextMeasure {
             first_baseline,
         }
     }
+}
+
+/// The narrowest wrap width, to a pixel, at which text takes no more rows than at `width`,
+/// for text that takes 2 to 6 rows there (Chrome balances up to 6).
+fn balanced_width(width: Pixels, rows_at: impl Fn(Pixels) -> usize) -> Option<Pixels> {
+    let rows = rows_at(width);
+    if !(2..=6).contains(&rows) {
+        return None;
+    }
+    let (mut fits, mut overflows) = (width, Pixels::ZERO);
+    while fits - overflows > px(1.) {
+        let middle = (fits + overflows) / 2.;
+        if rows_at(middle) <= rows {
+            fits = middle;
+        } else {
+            overflows = middle;
+        }
+    }
+    Some(fits)
 }
 
 /// The baseline the first of `lines` is painted on, measured from the top of the text.

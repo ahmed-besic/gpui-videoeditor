@@ -2012,7 +2012,7 @@ impl RandomizedTextStyle {
             }
             4 => {
                 self.white_space = match self.white_space {
-                    WhiteSpace::Normal => WhiteSpace::Nowrap,
+                    WhiteSpace::Normal | WhiteSpace::Balance => WhiteSpace::Nowrap,
                     WhiteSpace::Nowrap => WhiteSpace::Normal,
                 };
             }
