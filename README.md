@@ -4,9 +4,14 @@
 
 **Videos as code, rendered natively on the GPU.** A video is one TSX file: a component that is a pure function of time, styled with Tailwind classes. `gve` renders it frame by frame with [GPUI](https://github.com/zed-industries/gpui) (Zed's UI framework) and ffmpeg. No browser, no Node, no build step.
 
-GVE is built for AI agents first: one small binary, plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md)).
+![Demo: the product-launch template, rendered by GVE](docs/media/demo.gif)
 
-![Contact sheet of the explainer template](docs/media/explainer-sheet.jpg)
+- **Fast:** 1 min 42 s of 1080p video in **8.3 s** on an M1 Pro (~370 fps). **2–3× faster** than HyperFrames (HTML in headless Chrome) on the same machine and content, with **~2.4× less memory**.
+- **Small:** one binary of **25–37 MB** (a 10–15 MB download) vs 549 MB for Node + Chrome + HyperFrames. Needs only ffmpeg.
+- **Quick feedback:** a single frame in **0.3 s** (~10× faster), `gve check` in **0.1 s** (~50× faster).
+- **Built for AI agents:** plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md)).
+
+<sub>How these were measured: same Linux VM for both tools (5 cores, no GPU), same scenes, matched x264 settings where noted, medians of 5 interleaved runs. Full method and caveats in [Performance](#performance) and [docs/hyperframes-comparison.md](docs/hyperframes-comparison.md).</sub>
 
 ```tsx
 import { interpolate, useTime } from "gve"
@@ -38,6 +43,16 @@ gve render scene.tsx -o hello.mp4
 - **Outputs**: MP4 (H.264, BT.709), ProRes 4444, WebM VP9 with alpha, PNG sequence, GIF.
 - **Agent tools**: `gve check` (overflow, overlap, contrast, off-canvas, nondeterminism…), `gve inspect` (layout tree at a time), `gve sheet` (contact sheet), `gve types` (TypeScript declarations).
 - **Studio**: `gve studio scene.tsx` opens a live-reloading preview with playback, a timeline and audio. It shows exactly the frames `render` exports.
+
+### Studio
+
+| Preview with timeline | Errors show over the last good frame |
+|---|---|
+| ![Studio playing the explainer template, with the timeline of its sections](docs/media/studio-07-playing-3s.png) | ![Studio showing a syntax error with the source line, over the last good frame](docs/media/studio-04-syntax-error-overlay.png) |
+
+Save the scene file and the preview updates on the next frame. Space plays, arrow keys step frames, the timeline shows each `<Sequence>`.
+
+![Contact sheet of the explainer template, made with gve sheet](docs/media/explainer-sheet.jpg)
 
 ## Performance
 
@@ -71,16 +86,35 @@ Quality is a tie: at the same x264 settings, measured against each tool's own lo
 
 ## Install
 
-Build from source. Requirements:
+### Download
 
-- Rust (the version pinned in `rust-toolchain.toml` is installed automatically by rustup)
-- ffmpeg 7 or newer, with `ffprobe`, on `PATH`
-- Linux with a Vulkan driver (a software one like lavapipe/llvmpipe works), or macOS (Metal). Windows is untested.
+Get a binary from the [latest release](https://github.com/ahmed-besic/gpui-videoeditor/releases/latest). Every platform also needs **ffmpeg 7 or newer** (with `ffprobe`) on `PATH`.
+
+| Platform | File | ffmpeg |
+|---|---|---|
+| macOS 11+ on Apple Silicon | `gve-v0.1.0-aarch64-macos.tar.gz` | `brew install ffmpeg` |
+| Linux x86_64 (with a Vulkan driver; software lavapipe works) | `gve-v0.1.0-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
 
 ```sh
-cargo build --release
+# macOS example
+curl -L https://github.com/ahmed-besic/gpui-videoeditor/releases/download/v0.1.0/gve-v0.1.0-aarch64-macos.tar.gz | tar xz
+cd gve-v0.1.0-aarch64-macos
+./gve new my-video --template explainer
+./gve render my-video/scene.tsx -o my-video.mp4
+```
+
+The macOS binary isn't signed. If you downloaded it with a browser, run `xattr -d com.apple.quarantine gve` once.
+
+### Build from source
+
+Requirements: Rust (rustup installs the version pinned in `rust-toolchain.toml`), ffmpeg 7+, and Linux with a Vulkan driver or macOS.
+
+```sh
+git clone https://github.com/ahmed-besic/gpui-videoeditor
+cd gpui-videoeditor
+cargo build --release          # the first build compiles GPUI and takes a few minutes
 ./target/release/gve new my-video --template explainer
-./target/release/gve render my-video/scene.tsx -o my-video.mp4
+./target/release/gve studio my-video/scene.tsx
 ```
 
 Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`.
