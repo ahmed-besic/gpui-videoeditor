@@ -36,6 +36,7 @@ pub const TEMPLATES: &[(&str, Files)] = &[
 ];
 
 const AGENTS: &str = include_str!("../../../docs/AGENTS.md");
+const REFERENCE: &str = include_str!("../../../docs/REFERENCE.md");
 
 /// Type-checks scenes against `gve.d.ts`, whose ambient modules declare `gve`,
 /// `gve/jsx-runtime` and `gve/kit`.
@@ -76,6 +77,7 @@ pub fn new(dir: &Path, template: &str) -> Result<Vec<String>> {
     let declarations = js::declarations();
     let extra = [
         ("AGENTS.md", AGENTS),
+        ("REFERENCE.md", REFERENCE),
         ("gve.d.ts", declarations.as_str()),
         ("tsconfig.json", TSCONFIG),
     ];

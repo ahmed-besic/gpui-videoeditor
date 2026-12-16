@@ -442,7 +442,7 @@ fn new_projects_check_clean() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        for file in ["scene.tsx", "AGENTS.md", "gve.d.ts", "tsconfig.json"] {
+        for file in ["scene.tsx", "AGENTS.md", "REFERENCE.md", "gve.d.ts", "tsconfig.json"] {
             assert!(
                 Path::new(project).join(file).is_file(),
                 "{template}: {file}"

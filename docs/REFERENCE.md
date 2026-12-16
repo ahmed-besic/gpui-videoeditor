@@ -1,0 +1,169 @@
+# GVE reference
+
+Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and examples for `gve` and `gve/kit` are in `gve.d.ts`; this file covers what the types don't say.
+
+## Commands
+
+`gve help <command>` prints a command's flags. Every command takes `--json` (machine-readable, on stdout). Times are seconds (`2.5` or `2.5s`).
+
+- `gve check <scene>` lays out frames every 0.5 s, plus each sequence's first and last frame and the video's last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and a fix. Exit 1 on errors.
+  - **Errors**: the scene doesn't load (syntax, imports, `meta`); a frame throws (with the source line); a frame can't be drawn (a missing video or audio file, a shared media key); a `<Sequence>` that starts after `meta.duration`; nondeterminism (a time rendered again in a fresh scene gives a different tree).
+  - **Warnings**: `style`, `asset`, `overflow`, `clipped`, `truncated`, `offscreen`, `partly-offscreen`, `overlap` (not while a transition shows two scenes), `contrast`, `playback-rate`, `rotated-clip`, `audio-cut`, `slow` (JS and layout over 25 ms a frame).
+  - `overflow` counts text that sticks out of its box, anything laid out in flow that sticks out of the nearest ancestor with a set size (`w-*`, `h-*`, `size-*`) along that axis, and a full-frame box with more content than room. Absolutely positioned boxes are placed on purpose and don't count.
+  - `offscreen` covers text and unrotated, unscaled boxes cut by the canvas edge (a background that bleeds past every edge is fine). `contrast` is WCAG, against an opaque ancestor background with translucent ones composited over it; skipped over gradients, images and video.
+  - Only the outermost box with a problem is reported. Offscreen, clipped, overlap and contrast problems must hold still (the same in two samples about 0.5 s apart), so text sliding in or out, rolling digits, reveals and fades aren't reported. Overflow and truncation are relative to their box, so they're reported at once, even under a camera move.
+- `gve inspect <scene> --t T` prints the laid-out tree: path, `x,y w×h` in video px of the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners), text, and flags: `offscreen`, `partly-offscreen`, `clipped`, `hidden` (entirely hidden by an `overflow-hidden` ancestor), `truncated`, `overflow`, `zero-size`, `transparent` (opacity 0, or its back faces the viewer under `backface-hidden`), `rotated-clip`. The JSON always has every key: `name`, `text` (`null` when absent), `flags`, `children` (`[]`).
+- `gve sheet <scene> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]`: by default about 12 frames spread over the video plus each top-level sequence's start; tiles 480 px on their long side. `--at` times must be inside the video.
+- `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent] [--motion-blur [S]] [--shutter DEG]`.
+- `gve render <scene> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless] [--preset slow] [--format …] [--motion-blur [S]] [--shutter DEG]`.
+  - `--preset` is any x264 preset (`ultrafast`…`veryslow`, `placebo`): slower gives a smaller mp4 at the same quality.
+  - `--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw`. All but mp4 and raw keep alpha (what the scene doesn't paint is transparent); each writes its own extension, and `png-seq`'s `-o` is a pattern (`out-%05d.png`). `raw` is BGRA bytes. `gve frame --transparent` gives a transparent PNG.
+  - It ends with one line of per-frame timings: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend (`llvmpipe` means software). `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms together at 1080p.
+
+```
+$ gve check scene.tsx
+warning[overflow] t=0.00s #card > text[0] "Revenue grew forty percent across every region this year"
+  text sticks out 80px past the bottom of #card, which has a set size
+  fix: give it more room or make it smaller; let text wrap (no whitespace-nowrap; min-w-0 on flex items), and don't fix the height of boxes that hold text
+scene.tsx: 0 errors, 1 warning in 5 frames (0.00–1.97s)
+
+$ gve inspect scene.tsx --t 1
+t=1.00s on 640×360: x,y w×h in video px, after transforms
+div[0] 0,0 640×360
+  #card 200,140 240×80
+    text[0] 216,156 208×128 [overflow] "Revenue grew forty percent across every region t…"
+```
+
+## Elements and the style prop
+
+| Element | Notes |
+|---|---|
+| `div` and block tags (`p`, `h1`…`h6`, `section`, `main`, `header`, `footer`, `article`, `aside`, `nav`, `ul`, `ol`, `li`, `button`, `figure`, `blockquote`, `pre`, `table`, `tr`, `td`, `hr`, …) | Rendered as `div`. |
+| `span`, `a`, `b`/`strong`, `i`/`em`, `code` | Inline runs inside a text block (`b` is bold, `i` italic, `code` mono): color, weight, italic, decoration, background, family. |
+| `img src` | PNG, JPG, WebP, GIF, SVG. `object-cover`, `object-contain`, `object-fill`, `object-none`, `object-scale-down`. |
+| `svg` (inline) | Any SVG markup (`path`, `linearGradient`, `pattern`, `text`, filters, …), rasterized as one image. Size it with `class`; `currentColor` is the text color; attributes in React camelCase (`strokeWidth`) or as written (`viewBox`). |
+| `video src` | `trimStart`, `playbackRate`, `volume`, `muted`. |
+| `audio src` | `trimStart`, `playbackRate`, `volume`. Not drawn. |
+
+Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) throw. The default export also receives `{ t, frame, fps, width, height }` as props; `useVideo()` returns `meta`'s size, fps and duration.
+
+`style` overrides classes. Numbers are px, degrees for rotations; `opacity`, `scale*` and `fontWeight` are unitless, `lineHeight` a multiple of the font size, `originX`/`originY` fractions of the box. Keys:
+- Transform: `x`, `y` (translate; `"50%"` is of the element's own size), `translateZ`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`).
+- Box: `width`, `height`, `left`, `top`, `right`, `bottom`, `padding`, `paddingTop`/`Right`/`Bottom`/`Left`/`X`/`Y`, the same for `margin`, `gap`, `columnGap`, `rowGap`, `borderWidth`, `borderRadius` (1–4 lengths, like CSS), `borderTopLeftRadius` and the other three corners.
+- Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length).
+- Text: `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`.
+
+## Styling: the Tailwind v4 subset
+
+1rem = 16px; the spacing unit is 4px. Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work everywhere a value goes; underscores are spaces. Unsupported classes warn with what to use instead.
+
+- **Layout**: `flex`, `inline-flex`, `grid`, `inline-grid`, `block`, `hidden`, `invisible`; `flex-row|col(-reverse)`, `flex-wrap`, `flex-1|auto|initial|none`, `grow`, `shrink`, `basis-*`; `items-*`, `self-*`, `justify-*`, `content-*`; `gap-*`, `gap-x-*`, `gap-y-*`; `grid-cols-N`, `grid-rows-N`, `col-span-N|full`, `row-span-N|full`; `relative`, `absolute` with `inset-*`, `inset-x/y-*`, `top/right/bottom/left/start/end-*`; `overflow-hidden|clip|visible` (also `-x-`/`-y-`).
+- **Size and spacing**: `w-*`, `h-*`, `size-*`, `min-w/h-*`, `max-w/h-*` (spacing numbers, fractions `w-1/2`, `full`, `screen`, `px`, container sizes `max-w-3xl`), `aspect-square|video|4/3`; `p*-*`, `m*-*` (negative margins too, logical `ps`/`pe`/`ms`/`me`).
+- **Borders and radius**: `border`, `border-2`, `border-x/y/t/r/b/l-*`, `border-dashed`; a border needs a color class (`border-sky-400`, one color for all sides); `rounded-*` (`xs`…`4xl`, `full`, `[12px]`) per side or corner (`rounded-t-*`, `rounded-tl-*`) and logical (`rounded-s-*`, `rounded-ee-*`).
+- **Color and gradients**: `bg-*`, `text-*`, `border-*` with the Tailwind palette, hex, `rgb()`, `hsl()`, `oklch()`. Linear: `bg-linear-to-r` (any side or corner) or an angle (`bg-linear-45`, `-bg-linear-45`, `bg-linear-[135deg]`) with `from-*`, `via-*`, `to-*` and positions (`from-10%`, `via-30%`); or listed stops, 2 to 4 (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, `bg-[linear-gradient(to_right,…)]`). Radial: `bg-radial` or `bg-radial-[at_25%_25%]` with the same stops (a glow: `bg-radial from-sky-400/60 to-transparent`), or `bg-[radial-gradient(…)]`. `/srgb` or `/oklab` picks the interpolation (`bg-linear-to-r/srgb`); v3's `bg-gradient-to-*` works too.
+- **Text and fonts**: `text-xs`…`text-9xl` (with `/N` line height: `text-4xl/10`), `text-left|center|right`, `font-thin`…`font-black`, `font-[650]`, `font-sans|serif|mono`, `font-[Inter]` (a family in `fonts/`; quote names that look like weights: `font-['Black']`), `leading-*`, `tracking-*`, `italic`, `underline`, `line-through`, `uppercase`, `lowercase`, `capitalize`, `tabular-nums`, `proportional-nums`, `font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`, `whitespace-nowrap`, `text-balance` (rows of even length, for text of 2 to 6 rows), `truncate`, `text-ellipsis`, `line-clamp-N`.
+- **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`).
+- **Transforms**: `translate-*`, `rotate-*`, `scale-*`, `scale-x/y-*` (negative too), `origin-*` (`top-left`, `[25%_75%]`), and 3D below.
+
+Limits:
+- Gradients have at most 4 stops; radial ones are CSS's default ellipse (no `circle` or sizes); no conic gradients or background images (use an absolute `<img>` with `object-cover`).
+- Clips are rectangles: `overflow-hidden` ignores rounded corners, and on a rotated or 3D-turned element clips to its bounding box (`rotated-clip`).
+- No filters besides blur, no blend modes, masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
+- A blurred element is clipped after it's blurred, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box.
+- Use ` ` (non-breaking space) to keep runs of spaces. In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
+
+## 3D
+
+Like CSS: the **parent** sets the viewer with `perspective-*` (`dramatic` 100px, `near` 300px, `normal` 500px, `midrange` 800px, `distant` 1200px, `[900px]`, `none`) and `perspective-origin-*`; a child turns with `rotate-x-*`/`rotate-y-*` (degrees, negative too, `rotate-y-[0.25turn]`) and moves with `translate-z-*`. Without a parent's perspective a turn only narrows the element. Positive `rotate-y` turns the right side away; positive `rotate-x` tips the top away. `rotate-x`, `rotate-y` and `rotate-z` apply in that order after `translate`, `rotate` and `scale`, about `origin-*` (so `rotate-z-*` isn't `rotate-*`: after `scale-x-200` it shears).
+
+```tsx
+<div class="perspective-[1000px]">
+  <div class="relative size-64 transform-3d" style={{ rotateY: 180 * p }}>
+    <div class="absolute inset-0 backface-hidden bg-white">Front</div>
+    <div class="absolute inset-0 backface-hidden rotate-y-180 bg-indigo-600">Back</div>
+  </div>
+</div>
+```
+
+- `transform-3d` keeps children in the element's 3D space (cards with two faces, cubes); without it (`transform-flat`, the default) they're drawn flat on its plane.
+- `backface-hidden` hides an element while its back faces the viewer.
+- **No depth sorting**: later siblings paint on top. Hide back faces or order the faces yourself.
+- What's behind the viewer (tipped through the camera, or `translate-z` past the perspective distance) isn't drawn.
+
+## Time and transitions
+
+Signatures in `gve.d.ts`. Inside any sequence, `useTime()` restarts at 0. A `<Sequence>`'s children may be a function `(t) => …`; `name` labels it on the sheet and in Studio. `<AbsoluteFill>` is `absolute inset-0 flex flex-col` plus your classes.
+
+Presentations match Remotion: `fade()` only fades the entering scene in (a crossfade only when scenes paint their own opaque background); `slide()` pushes the exiting scene out (`mode: "cover"` slides over it); `wipe` is a straight edge; `zoom` moves through the cut; `flip` turns the scene over like a card; `cube` turns the scenes like a cube's sides. Write your own as `(progress, phase) => ({ style })`. **Over a shared background** (transparent scenes on one `<Background>`), `fade()` and `slide({ mode: "cover" })` show both scenes, then cut: use `fade({ shouldFadeOutExitingScene: true })` or push mode.
+
+## Animation helpers
+
+All pure, from `"gve"`, documented in `gve.d.ts`: `interpolate` (extrapolation `extend` by default, `clamp`, `identity`, `wrap`), `interpolateColors`, `spring` (closed form, Remotion's config), `Easing` (`linear`, `ease`, `quad`, `cubic`, `quart`, `quint`, `sine`, `expo`, `circ`, `back(s)`, `elastic(b)`, `bounce`, `bezier(…)`, wrapped by `in`/`out`/`inOut`), `stagger`, `random`, `noise2D`, `noise3D`, `splitWords`, `splitChars`, `typewriter`, `parseCSV`.
+
+## Motion blur
+
+Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan). Turn it on per scene with `meta.motionBlur: { samples: 8, shutter: 180 }`, or per render with `--motion-blur [S]` (default 8 samples) and `--shutter DEG` (default 180, at most 360); the flags override `meta`, and `--motion-blur 1` turns it off. Each frame averages, in linear light, `samples` renders spread over a shutter that opens at the frame's time for `shutter / 360` of a frame.
+
+- What shows (sequences, loops, transitions), `useFrame()` and `Math.random()` follow the frame, so cuts stay hard. Motion driven by `useFrame()` doesn't blur; animate with `useTime()`.
+- A moving frame costs about `samples` frames; frames where nothing moves render once.
+- `sheet`, `check`, `inspect` and Studio show sharp frames; look at a blurred one with `gve frame --t T --motion-blur`.
+- 8 samples suit most motion, 16 very fast spins.
+
+## Captions
+
+`<Captions words={words} look="karaoke" />`: `words` is `{ text, start, end }[]` in seconds relative to the enclosing sequence (a transcriber's word timestamps, or `cuesToWords(parseSRT(srt))`). Pages split at `maxChars` (default 32), `maxWords` and pauses over `maxGap` (default 0.6 s); `paginate` gives the pages themselves. Defaults: `text-7xl` bold white, centered at `bottom-[12%]`; override with `class` (`bottom-[20%] text-5xl gap-x-3`) and `highlightClass`. Keep `words` a module-level constant (pages are cached per array).
+
+## Media
+
+- A `<video>` shows `trimStart + t * playbackRate` of its file, where `t` is the enclosing sequence's time. `gve probe` gives a file's real length.
+- `playbackRate` is constant per clip: for a speed change, cut into two sequences with matching `trimStart`.
+- `volume` is read every frame, so any function of `t` works: fades, ducking music under a voiceover.
+- Give two copies of the same file in one sequence different `key`s.
+- Images and video frames are cheap to draw.
+
+## The kit: `gve/kit`
+
+Props and defaults for every component are in `gve.d.ts`. Each reads time from its enclosing sequence; `TitleCard`, `LogoReveal` and `Background` fill the frame. `LowerThird` wipes in when its sequence starts and out when it ends. `KineticText` wraps like text (align with `justify-start`). `BarChart` fills its parent's width (set its height with `class`); `LineChart` takes plot `width`/`height` in px. `Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
+
+## Templates
+
+`gve new <dir> --template NAME`; each renders as is and checks clean, and has a `README.md`.
+
+| Template | Format | What's in it |
+|---|---|---|
+| `blank` | 16:9, 4 s | A title and subtitle that rise in over a dark gradient. |
+| `explainer` | 16:9, 19 s | Title → three points with icons → bar chart → outro; karaoke captions from `words.json`. |
+| `vertical-short` | 9:16, 13 s | Popping hook, three quick beats, CTA, boxed captions, progress bar; safe margins for platform UI. |
+| `product-launch` | 16:9, 16 s | Logo reveal → feature slides (callout, chart, code) → CTA. |
+| `data-story` | 16:9, 16 s | Charts and totals computed from `data.csv`, a callout on the peak. |
+
+## npm packages
+
+DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `chroma-js`, `date-fns`, `lodash-es`, `simplex-noise`, … Run `npm install d3-shape` in the project folder (plus `npm install -D @types/d3-shape` if it ships no types), then `import { line } from "d3-shape"`. Node is only needed to install; rendering never runs it.
+
+- Packages load from the project's `node_modules` (pnpm's layout works), resolved like a bundler: `exports`/`imports` with the `import`, `module` or `default` condition, else `module`, else `main`. Nothing outside the project folder loads, even through a symlink.
+- ESM and CommonJS both work. A CommonJS package's `module.exports` is its default export, and names it visibly assigns are named exports. When a named import fails with `Could not find export` (lodash), import the default and read the name from it: `import _ from "lodash"; _.chunk`.
+- Packages see the same seeded `Math.random` and frozen `Date`; `process.env.NODE_ENV` is `"production"`.
+- A package that imports `fs`, `path`, `node:*`, … or touches `window`, `document`, `Buffer` or `process` (beyond `env.NODE_ENV`) fails, with an error naming the package. `d3-selection` and `d3-transition` need the DOM; `d3-scale` and `d3-shape` don't.
+- Draw what a package computes with GVE elements, e.g. a d3 path as the `d` of a `<path>` in an inline `<svg>`: `<path d={area<number>().x(…).y0(520).y1(…)(data) ?? ""} fill="#38bdf8" />`.
+
+## Performance
+
+- Thousands of nodes per frame are slow. Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>` and move it with `style={{ x, y }}`.
+- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame. Animate its position, opacity or a clipping wrapper rather than its attributes.
+- Very large text blocks are costly; images and video frames are not.
+- Blur costs a pass. `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` draws the element offscreen first (about 15 ms for a full-screen `blur-xl`). Blur small regions, and drop the class (or `blur: 0`) when it isn't visible. Static text shadows are cheap; an animated shadow blur costs under 1 ms a frame for a 160 px title.
+
+## Errors and warnings
+
+- **Errors stop the frame** and point at your source: `TypeError: cannot read property 'map' of undefined at Video (scene.tsx:6:84)`, then the line with a caret. Fix the line it names.
+- **Warnings don't stop anything.** Each names the element path (`div[0] > div[2]`, counting element children from the root, or `#id` when it has one: add `id`s to find things quickly) and the input: `warning: div[0] > div[2]: z-10: z-index isn't supported; later siblings paint on top`. Treat every warning as a bug.
+- A frame renders the same every time. If something looks wrong only sometimes, look for module-level state.
+
+## Coming from Remotion
+
+- **Seconds, not frames.** `useTime()` instead of `useCurrentFrame()`; `from`, `duration`, `delay`, `trimStart` and `spring({ t })` take seconds.
+- `class` and Tailwind instead of CSS-in-JS; transforms are the `style` keys `x`, `y`, `scale`, `rotate`, `rotateX`… (not `transform`); `perspective` goes on the parent.
+- `<Sequence>`, `<Series>`, `<Loop>`, `<TransitionSeries>`, `<AbsoluteFill>`, `interpolate`, `spring`, `Easing`, `fade`, `slide`, `wipe`, `flip` behave like Remotion's.
+- `<video>`/`<audio>` instead of `<OffthreadVideo>`/`<Audio>`; volume is a value computed from `t`, not a callback.
+- No `useState`, `useEffect`, `delayRender`, `staticFile` or `<Img>`: there's nothing to wait for, and paths are project-relative.

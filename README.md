@@ -9,7 +9,7 @@
 - **Fast:** 1 min 42 s of 1080p video in **8.3 s** on an M1 Pro (~370 fps). **2–3× faster** than HyperFrames (HTML in headless Chrome) on the same machine and content, with **~2.4× less memory**.
 - **Small:** one binary of **25–37 MB** (a 10–15 MB download) vs 549 MB for Node + Chrome + HyperFrames. Needs only ffmpeg.
 - **Quick feedback:** a single frame in **0.3 s** (~10× faster), `gve check` in **0.1 s** (~50× faster).
-- **Built for AI agents:** plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md)).
+- **Built for AI agents:** plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md), with [docs/REFERENCE.md](docs/REFERENCE.md)).
 
 <sub>How these were measured: same Linux VM for both tools (5 cores, no GPU), same scenes, matched x264 settings where noted, medians of 5 interleaved runs. Full method and caveats in [Performance](#performance) and [docs/hyperframes-comparison.md](docs/hyperframes-comparison.md).</sub>
 
@@ -125,7 +125,7 @@ Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story
 ## Commands
 
 ```
-gve new <dir> [--template NAME]       start a project (includes AGENTS.md and gve.d.ts)
+gve new <dir> [--template NAME]       start a project (includes AGENTS.md, REFERENCE.md, gve.d.ts)
 gve check <scene.tsx>                 find layout, contrast and determinism problems
 gve frame <scene.tsx> --t 2.5         render one frame to PNG
 gve sheet <scene.tsx> --every 1s      contact sheet of the whole video
