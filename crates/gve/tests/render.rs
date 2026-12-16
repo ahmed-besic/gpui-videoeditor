@@ -280,13 +280,13 @@ fn font_project(name: &str) -> TempDir {
     dir
 }
 
-/// Renders `body` (JSX) on a white 160×48 frame in `dir`'s project: the frame and stderr.
+/// Renders `body` (JSX) on a white 320×96 frame in `dir`'s project: the frame and stderr.
 fn text_frame(dir: &TempDir, body: &str) -> (image::RgbaImage, String) {
     let (scene, out) = (dir.0.join("scene.tsx"), dir.0.join("frame.png"));
     fs::write(
         &scene,
         format!(
-            r#"export const meta = {{ width: 160, height: 48, fps: 30, duration: 1 }};
+            r#"export const meta = {{ width: 320, height: 96, fps: 30, duration: 1 }};
                export default () => <div class="size-full bg-white text-black text-[32px]">{body}</div>;"#
         ),
     )
@@ -331,4 +331,24 @@ fn a_variable_font_draws_each_weight_on_its_axis() {
 
     // then each is drawn heavier than the one before, without a missing-face warning.
     assert!(inks.is_sorted_by(|a, b| a < b), "{inks:?}");
+}
+
+#[test]
+fn font_feature_classes_turn_on_opentype_features() {
+    // Given Inter, whose cv11 feature draws a single-storey a,
+    let dir = font_project("features");
+    let frame = |class: &str| {
+        let (frame, stderr) = text_frame(&dir, &format!(r#"<p class="font-[Inter] {class}">aaa</p>"#));
+        assert!(!stderr.contains("warning:"), "{class}: {stderr}");
+        frame
+    };
+
+    // when the text is drawn plainly and with cv11 through either class,
+    let plain = frame("");
+    let utility = frame("font-features-['cv11']");
+    let property = frame("[font-feature-settings:'cv11'_1]");
+
+    // then both classes draw the alternate.
+    assert_ne!(plain, utility);
+    assert_eq!(utility, property);
 }

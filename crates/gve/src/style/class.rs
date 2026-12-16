@@ -106,6 +106,8 @@ enum Rule {
     /// `blur-*`: the element and its children.
     Blur,
     TextShadow,
+    /// `font-features-[…]` and `[font-feature-settings:…]`: OpenType features.
+    FontFeatures,
 }
 
 impl Rule {
@@ -216,6 +218,7 @@ const RULES: &[(&str, Rule)] = {
         ("flex-shrink", Rule::Num(Shrink)),
         ("text", Rule::Text),
         ("font", Rule::Font),
+        ("font-features", Rule::FontFeatures),
         ("bg", Rule::Bg),
         ("bg-linear", Rule::Linear { legacy: false }),
         ("bg-gradient", Rule::Linear { legacy: true }),
@@ -332,9 +335,40 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
 /// Digit spacing as an OpenType feature; `None` is the font's default. A font without the
 /// feature ignores it (the bundled IBM Plex and Lilex digits are tabular already).
 fn numbers(p: &mut Parsed, feature: Option<[u8; 4]>) {
-    p.refinement.text.font_features = Some(FontFeatures::new(
-        feature.map(|tag| (FontFeatureTag::expect_valid(tag), 1)),
-    ));
+    let add = feature.map(|tag| (FontFeatureTag::expect_valid(tag), 1));
+    features(p, &[*b"tnum", *b"pnum"], add.into_iter().collect());
+}
+
+/// Sets `add` over the features other classes set (so `tabular-nums` and `font-features-*`
+/// combine, like CSS's `font-variant-numeric` and `font-feature-settings`), without `drop`.
+fn features(p: &mut Parsed, drop: &[[u8; 4]], add: Vec<(FontFeatureTag, u32)>) {
+    let set = p.refinement.text.font_features.take().unwrap_or_default();
+    let mut list: Vec<_> = (set.tag_value_list().iter().copied())
+        .filter(|(tag, _)| {
+            !drop.contains(&tag.to_bytes()) && !add.iter().any(|(added, _)| added == tag)
+        })
+        .collect();
+    list.extend(add);
+    p.refinement.text.font_features = Some(FontFeatures::new(list));
+}
+
+/// CSS `font-feature-settings`: `normal`, or comma-separated `'tag'`s, each optionally followed
+/// by `on`, `off` or a number.
+fn feature_settings(css: &str) -> Option<Vec<(FontFeatureTag, u32)>> {
+    if css.trim() == "normal" {
+        return Some(Vec::new());
+    }
+    (css.split(','))
+        .map(|item| {
+            let (tag, value) = match item.split_whitespace().collect::<Vec<_>>()[..] {
+                [tag] | [tag, "on"] => (tag, 1),
+                [tag, "off"] => (tag, 0),
+                [tag, value] => (tag, value.parse().ok()?),
+                _ => return None,
+            };
+            Some((tag.trim_matches(['\'', '"']).parse().ok()?, value))
+        })
+        .collect()
 }
 
 fn flex(p: &mut Parsed, grow: f32, shrink: f32, basis: gpui::Length) {
@@ -471,6 +505,12 @@ fn resolve(token: &str) -> Result<Class<'_>, String> {
              or animate with t"
                 .into(),
         );
+    }
+    if let Some(value) = (token.strip_prefix("[font-feature-settings:"))
+        .and_then(|v| v.strip_suffix(']'))
+    {
+        let rule = Rule::FontFeatures;
+        return Ok(Class::Rule { rule, value, negative: false });
     }
     if let Some((_, apply)) = STATICS.iter().find(|(name, _)| *name == token) {
         let rank = match token {
@@ -1061,6 +1101,16 @@ impl State {
             }
             Rule::Blur => {
                 self.out.refinement.blur = Some(px(blur_radius(v)?));
+                Ok(())
+            }
+            Rule::FontFeatures => {
+                // `font-features-[…]` comes bracketed, `[font-feature-settings:…]` without.
+                let css = arbitrary(v).unwrap_or_else(|| v.replace('_', " "));
+                let add = feature_settings(&css).ok_or(
+                    "expected OpenType features: font-features-['ss01','cv11'] or \
+                     [font-feature-settings:'ss01'_1,'cv11'_0]",
+                )?;
+                features(&mut self.out, &[], add);
                 Ok(())
             }
             Rule::TextShadow => {
