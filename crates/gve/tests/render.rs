@@ -375,3 +375,18 @@ fn a_centred_wrapped_row_sits_where_its_words_would_alone() {
     assert!(ink_columns(&wrapped, 48..96).is_some(), "the text should wrap");
     assert_eq!(ink_columns(&wrapped, 0..48), ink_columns(&alone, 0..48));
 }
+
+#[test]
+fn balanced_text_splits_into_even_rows() {
+    // Given a line that wraps after "Revenue grew", leaving "forty" alone (rows are 48px),
+    let dir = TempDir::new("balance");
+    let unevenness = |class: &str| {
+        let body = format!(r#"<p class="w-[220px] {class}">Revenue grew forty</p>"#);
+        let (frame, _) = text_frame(&dir, &body);
+        let width = |rows| ink_columns(&frame, rows).map(|(left, right)| right - left);
+        width(0..48).unwrap().abs_diff(width(48..96).expect("two rows"))
+    };
+
+    // when it's balanced, then its two rows come out closer in length.
+    assert!(unevenness("text-balance") < unevenness("") / 2);
+}

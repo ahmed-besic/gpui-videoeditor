@@ -321,6 +321,7 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("text-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
     ("whitespace-normal", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
     ("text-wrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
+    ("text-balance", |p| p.refinement.text.white_space = Some(WhiteSpace::Balance)),
     ("text-ellipsis", |p| p.refinement.text.text_overflow = Some(TextOverflow::Truncate("…".into()))),
     ("truncate", |p| {
         overflow(p, Both, Overflow::Hidden);
@@ -477,10 +478,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("float-", "floats aren't supported; use flex"),
     ("columns-", "columns aren't supported; use grid grid-cols-*"),
     ("text-justify", "justified text isn't supported"),
-    (
-        "text-balance",
-        "text-balance isn't supported; break lines explicitly",
-    ),
     (
         "text-pretty",
         "text-pretty isn't supported; break lines explicitly",
