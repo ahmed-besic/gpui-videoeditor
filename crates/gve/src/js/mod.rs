@@ -29,7 +29,9 @@ use serde::Deserialize;
 
 use packages::{Cache, Kind};
 pub use transpile::declarations;
-use transpile::{CommonJsExports, LIBRARY, Transpiled, code_frame, is_module, transpile};
+use transpile::{
+    CommonJsExports, Transpiled, code_frame, is_module, library_contains, library_get, transpile,
+};
 
 use crate::tree::{Element, Kind as ElementKind, Node};
 
@@ -485,8 +487,7 @@ impl Modules {
     fn resolve_name(&self, base: &str, name: &str, kind: Kind) -> Result<String, String> {
         let library = |file: String| {
             let module = format!("gve:{file}");
-            LIBRARY
-                .contains_key(&module)
+            library_contains(&module)
                 .then_some(module)
                 .ok_or_else(|| format!("there's no module \"{name}\""))
         };
@@ -632,7 +633,7 @@ impl Modules {
 
     /// A module's code, and whether it runs a CommonJS module (it needs `import.meta.require`).
     fn load_code(&self, name: &str) -> Result<(String, bool), String> {
-        if let Some(module) = LIBRARY.get(name) {
+        if let Some(module) = library_get(name) {
             return Ok((module.code.clone(), false));
         }
         let file = self.file(name)?;
@@ -714,7 +715,7 @@ impl Modules {
     }
 
     fn with_module<R>(&self, name: &str, f: impl FnOnce(&Transpiled) -> R) -> Option<R> {
-        match LIBRARY.get(name) {
+        match library_get(name) {
             Some(module) => Some(f(module)),
             None => self
                 .0

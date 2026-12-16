@@ -2,14 +2,15 @@
 //! one look shows the whole video. The tiles render small; the sheet itself is a GVE frame of
 //! `img`s and labels.
 
-use std::{fs, path::Path};
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result};
+use gpui::{ImageFrame, RenderImage};
 use image::imageops::{self, FilterType};
 use serde_json::{Value, json};
 
 use crate::{
-    js::{Meta, Scene},
+    js::Scene,
     render::{self, Renderer},
     tree::{Kind, Node},
 };
@@ -44,7 +45,7 @@ pub struct Shown {
 pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown>> {
     let scene = Scene::load(scene_path)?;
     let meta = scene.meta;
-    let times = times(&scene, &options.times)?;
+    let (times, mut first_frame) = times(&scene, &options.times)?;
     let long_side = meta.width.max(meta.height) as f32;
     let tile_w = options
         .width
@@ -56,71 +57,78 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
     // half and filter down.
     let render_scale = scale.max(0.5).min(1.);
 
-    let dir = std::env::temp_dir().join(format!("gve-sheet-{}", std::process::id()));
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let result = (|| {
-        let mut renderer = Renderer::new(meta, render::project_dir(scene_path), false)?;
-        renderer.set_scale(render_scale);
-        let mut tiles = Vec::new();
-        let mut shown = Vec::new();
-        for (i, &t) in times.iter().enumerate() {
-            let tile = match scene.frame(t) {
-                Ok(tree) => {
-                    let names = active_sequences(&tree, t);
-                    shown.push(Shown {
-                        t,
-                        sequences: names.clone(),
-                    });
-                    match renderer.render_frame(tree) {
-                        Ok(image) => {
-                            let file = format!("tile-{i:03}.png");
-                            let mut rgba = crate::to_rgba(image)?;
-                            if rgba.width() != tile_w {
-                                rgba =
-                                    imageops::resize(&rgba, tile_w, tile_h, FilterType::Triangle);
-                            }
-                            let path = dir.join(&file);
-                            rgba.save(&path)
-                                .with_context(|| format!("writing {}", path.display()))?;
-                            tile(tile_w, tile_h, t, Ok(&file), &names)
-                        }
-                        Err(e) => tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &names),
-                    }
-                }
-                Err(e) => {
-                    shown.push(Shown {
-                        t,
-                        sequences: Vec::new(),
-                    });
-                    tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &[])
-                }
-            };
-            tiles.push(tile);
-        }
-        let cols = options
-            .cols
-            .unwrap_or_else(|| default_cols(tiles.len(), tile_w, tile_h))
-            .clamp(1, tiles.len().max(1) as u32);
-        let rows = (tiles.len() as u32).div_ceil(cols);
-        let sheet = Meta {
-            width: cols * tile_w + (cols - 1) * GAP + 2 * PAD,
-            height: rows * (tile_h + LABEL) + rows.saturating_sub(1) * GAP + 2 * PAD,
-            fps: 1.,
-            duration: 1.,
-            motion_blur: None,
+    let mut renderer = Renderer::new(meta, render::project_dir(scene_path), false)?;
+    renderer.set_scale(render_scale);
+    let mut tiles = Vec::with_capacity(times.len());
+    let mut shown = Vec::with_capacity(times.len());
+    for (i, &t) in times.iter().enumerate() {
+        let frame_result = if t == 0. {
+            first_frame.take().map_or_else(|| scene.frame(t), Ok)
+        } else {
+            scene.frame(t)
         };
-        let tree = json!({
-            "type": "div",
-            "props": { "class": format!("size-full flex flex-wrap content-start gap-[{GAP}px] p-[{PAD}px] bg-[#0b0b0e] text-white") },
-            "children": tiles,
-        });
-        let tree: Node = serde_json::from_value(tree).context("building the sheet")?;
-        let image = Renderer::new(sheet, &dir, false)?.render_frame(tree)?;
-        crate::save_png(image, Path::new(out))?;
-        Ok(shown)
-    })();
-    let _ = fs::remove_dir_all(&dir);
-    result
+        let tile = match frame_result {
+            Ok(tree) => {
+                let names = active_sequences(&tree, t);
+                shown.push(Shown {
+                    t,
+                    sequences: names.clone(),
+                });
+                match renderer.render_frame(tree) {
+                    Ok(image) => {
+                        let key = format!("__gve_sheet_tile_{i:03}");
+                        let size = image.size();
+                        let (w, h) = (u32::from(size.width), u32::from(size.height));
+                        let bgra = if w != tile_w || h != tile_h {
+                            // `Triangle` filters each of the 4 channels identically and
+                            // independently, so resizing BGRA in place skips two channel swaps
+                            // and a PNG round-trip while staying bit-identical.
+                            let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+                                w,
+                                h,
+                                image.into_bytes(),
+                            )
+                            .context("reading tile pixels")?;
+                            imageops::resize(&buf, tile_w, tile_h, FilterType::Triangle).into_raw()
+                        } else {
+                            image.into_bytes()
+                        };
+                        let frame = ImageFrame::from_bgra(tile_w, tile_h, bgra, Default::default())
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        renderer
+                            .insert_raster(key.clone(), Arc::new(RenderImage::from_frames([frame])));
+                        tile(tile_w, tile_h, t, Ok(&key), &names)
+                    }
+                    Err(e) => tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &names),
+                }
+            }
+            Err(e) => {
+                shown.push(Shown {
+                    t,
+                    sequences: Vec::new(),
+                });
+                tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &[])
+            }
+        };
+        tiles.push(tile);
+    }
+    let cols = options
+        .cols
+        .unwrap_or_else(|| default_cols(tiles.len(), tile_w, tile_h))
+        .clamp(1, tiles.len().max(1) as u32);
+    let rows = (tiles.len() as u32).div_ceil(cols);
+    let sheet_w = cols * tile_w + (cols - 1) * GAP + 2 * PAD;
+    let sheet_h = rows * (tile_h + LABEL) + rows.saturating_sub(1) * GAP + 2 * PAD;
+    let tree = json!({
+        "type": "div",
+        "props": { "class": format!("size-full flex flex-wrap content-start gap-[{GAP}px] p-[{PAD}px] bg-[#0b0b0e] text-white") },
+        "children": tiles,
+    });
+    let tree: Node = serde_json::from_value(tree).context("building the sheet")?;
+    renderer.resize(sheet_w, sheet_h, 1.0)?;
+    let image = renderer.render_frame(tree)?;
+    crate::save_png(image, Path::new(out))?;
+    Ok(shown)
 }
 
 /// Columns that make the sheet about 16:9.
@@ -195,10 +203,11 @@ fn top_level_sequences(node: &Node) -> Vec<(f64, f64)> {
     }
 }
 
-/// The frame times to show, each on a frame.
-fn times(scene: &Scene, times: &Times) -> Result<Vec<f64>> {
+/// The frame times to show, each on a frame, plus frame 0's tree when `Spread` already evaluated it.
+fn times(scene: &Scene, times: &Times) -> Result<(Vec<f64>, Option<Node>)> {
     let meta = scene.meta;
     let last = f64::from(meta.total_frames().saturating_sub(1)) / meta.fps;
+    let mut first_frame = None;
     let mut out: Vec<f64> = match times {
         Times::At(at) => {
             if let Some(t) = at.iter().find(|&&t| t >= meta.duration) {
@@ -220,7 +229,8 @@ fn times(scene: &Scene, times: &Times) -> Result<Vec<f64>> {
                 .collect();
             // Each top-level sequence's first frame, unless a tile is already close.
             let close = meta.duration / 40.;
-            for (from, duration) in top_level_sequences(&scene.frame(0.)?) {
+            let tree = scene.frame(0.)?;
+            for (from, duration) in top_level_sequences(&tree) {
                 if duration > 0.
                     && from < meta.duration
                     && !spread.iter().any(|t| (t - from).abs() < close)
@@ -228,6 +238,7 @@ fn times(scene: &Scene, times: &Times) -> Result<Vec<f64>> {
                     spread.push(from);
                 }
             }
+            first_frame = Some(tree);
             spread
         }
     };
@@ -238,5 +249,5 @@ fn times(scene: &Scene, times: &Times) -> Result<Vec<f64>> {
     out.sort_by(f64::total_cmp);
     out.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     anyhow::ensure!(!out.is_empty(), "no frames to show");
-    Ok(out)
+    Ok((out, first_frame))
 }

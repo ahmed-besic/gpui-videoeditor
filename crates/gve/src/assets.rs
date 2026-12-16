@@ -172,6 +172,8 @@ pub struct Assets {
     canvas: Size<f32>,
     frame: u64,
     files: HashMap<PathBuf, Cached<Result<Media, String>>>,
+    /// In-memory rasters registered directly (used by `gve sheet` to avoid temp PNG files).
+    memory_rasters: HashMap<String, Arc<RenderImage>>,
     svgs: HashMap<u64, Cached<Result<Vector, String>>>,
     rasters: HashMap<(u64, Size<DevicePixels>), Cached<Option<Arc<RenderImage>>>>,
     /// Media files' streams, by path.
@@ -245,6 +247,7 @@ impl Assets {
             canvas,
             frame: 0,
             files: HashMap::new(),
+            memory_rasters: HashMap::new(),
             svgs: HashMap::new(),
             rasters: HashMap::new(),
             probes: HashMap::new(),
@@ -255,6 +258,16 @@ impl Assets {
             reported: HashSet::new(),
             collected: None,
         }
+    }
+
+    /// Registers an in-memory raster image under `key` (resolved before disk lookup in `file`).
+    pub fn insert_raster(&mut self, key: String, image: Arc<RenderImage>) {
+        self.memory_rasters.insert(key, image);
+    }
+
+    /// Updates the canvas dimensions used to cap decoded video sizes.
+    pub fn set_canvas(&mut self, canvas: Size<f32>) {
+        self.canvas = canvas;
     }
 
     /// Parses a Tailwind `class` string, caching the result across frames.
@@ -372,6 +385,9 @@ impl Assets {
     /// A project image (PNG, JPG, WebP, GIF or SVG), decoded once. An SVG file, like an `<img>`
     /// in a browser, doesn't inherit the page's font or color.
     pub fn file(&mut self, src: &str, svg: &SvgRenderer) -> Result<Media, String> {
+        if let Some(image) = self.memory_rasters.get(src) {
+            return Ok(Media::Raster(image.clone()));
+        }
         let path = self.path(src)?;
         let frame = self.frame;
         let svgs = &mut self.svgs;
