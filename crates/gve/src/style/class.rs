@@ -186,6 +186,13 @@ const RULES: &[(&str, Rule)] = {
         ("rounded-tr", Rule::Len(Radius(Corners::TopRight))),
         ("rounded-br", Rule::Len(Radius(Corners::BottomRight))),
         ("rounded-bl", Rule::Len(Radius(Corners::BottomLeft))),
+        // Logical corners, left to right.
+        ("rounded-s", Rule::Len(Radius(Corners::Left))),
+        ("rounded-e", Rule::Len(Radius(Corners::Right))),
+        ("rounded-ss", Rule::Len(Radius(Corners::TopLeft))),
+        ("rounded-se", Rule::Len(Radius(Corners::TopRight))),
+        ("rounded-ee", Rule::Len(Radius(Corners::BottomRight))),
+        ("rounded-es", Rule::Len(Radius(Corners::BottomLeft))),
         ("border", Rule::Border(All)),
         ("border-x", Rule::Border(Side::X)),
         ("border-y", Rule::Border(Side::Y)),

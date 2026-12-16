@@ -13,8 +13,8 @@ use serde_json::{Map, Value};
 use super::class::origin_pair;
 use super::color::css_color;
 use super::{
-    Axis, ColorProp, Corners, Diagnostic, Len, LenProp, NumProp, Parsed, Side, angle, css_len, num,
-    ratio, suggest,
+    Axis, ColorProp, Corners, Diagnostic, Len, LenProp, LenProp::Radius, NumProp, Parsed, Side,
+    angle, css_len, num, ratio, suggest,
 };
 
 #[derive(Clone, Copy)]
@@ -41,8 +41,18 @@ const KEYS: &[(&str, Key)] = {
         ("backfaceVisibility", Key::BackfaceVisibility),
         ("backgroundColor", Key::Color(ColorProp::Background)),
         ("blur", Key::Blur),
+        (
+            "borderBottomLeftRadius",
+            Key::Len(Radius(Corners::BottomLeft)),
+        ),
+        (
+            "borderBottomRightRadius",
+            Key::Len(Radius(Corners::BottomRight)),
+        ),
         ("borderColor", Key::Color(ColorProp::Border)),
         ("borderRadius", Key::Len(Radius(Corners::All))),
+        ("borderTopLeftRadius", Key::Len(Radius(Corners::TopLeft))),
+        ("borderTopRightRadius", Key::Len(Radius(Corners::TopRight))),
         ("borderWidth", Key::Len(BorderWidth(All))),
         ("bottom", Key::Len(Inset(Bottom))),
         ("boxShadow", Key::BoxShadow),
@@ -211,6 +221,18 @@ fn unknown_key(name: &str) -> String {
 
 fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
     match key {
+        Key::Len(Radius(Corners::All))
+            if value
+                .as_str()
+                .is_some_and(|s| s.split_whitespace().nth(1).is_some()) =>
+        {
+            let lengths: Vec<_> = value
+                .as_str()
+                .into_iter()
+                .flat_map(str::split_whitespace)
+                .collect();
+            border_radius(out, &lengths)
+        }
         Key::Len(prop) => {
             let len = match (prop, value) {
                 (LenProp::LineHeight, Value::Number(n)) => n.as_f64().map(|n| Len::Frac(n as f32)),
@@ -332,6 +354,31 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// CSS `border-radius` with 2–4 lengths, clockwise from top-left; a missing corner copies the
+/// opposite one.
+fn border_radius(out: &mut Parsed, lengths: &[&str]) -> Result<(), String> {
+    let [tl, tr, br, bl] = match *lengths {
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => {
+            return Err(
+                "expected 1 to 4 lengths (top-left top-right bottom-right bottom-left)".into(),
+            );
+        }
+    };
+    for (corner, length) in [
+        (Corners::TopLeft, tl),
+        (Corners::TopRight, tr),
+        (Corners::BottomRight, br),
+        (Corners::BottomLeft, bl),
+    ] {
+        let len = css_len(length).ok_or_else(|| format!("can't parse '{length}' as a length"))?;
+        out.set_len(Radius(corner), len)?;
+    }
+    Ok(())
 }
 
 /// CSS `text-shadow`: `none`, or comma-separated `x y [blur] [color]` layers. Text shadows have

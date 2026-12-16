@@ -500,6 +500,42 @@ fn style_object_overrides_classes() {
 }
 
 #[test]
+fn corner_radii_follow_css_shorthand_and_longhands() {
+    let corners = |p: Parsed| {
+        let c = p.refinement.corner_radii;
+        assert_eq!(p.diagnostics, []);
+        [c.top_left, c.top_right, c.bottom_right, c.bottom_left]
+            .map(|r| r.map(|r| r.to_pixels(px(16.)).as_f32()))
+    };
+    let style_cases = [
+        (
+            json!({ "borderRadius": "4px 8px 12px 1rem" }),
+            [4., 8., 12., 16.],
+        ),
+        (json!({ "borderRadius": "4px 8px" }), [4., 8., 4., 8.]),
+        (json!({ "borderRadius": "4px 8px 12px" }), [4., 8., 12., 8.]),
+        // A longhand beats the shorthand whatever the order.
+        (
+            json!({ "borderTopLeftRadius": 0, "borderRadius": 10 }),
+            [0., 10., 10., 10.],
+        ),
+    ];
+    for (value, expected) in style_cases {
+        assert_eq!(
+            corners(parse("", &style(value.clone()))),
+            expected.map(Some),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        corners(classes("rounded-s-lg rounded-ee-[3px]")),
+        [Some(8.), None, Some(3.), Some(8.)]
+    );
+    let p = parse("", &style(json!({ "borderRadius": "1px 2px 3px 4px 5px" })));
+    assert_eq!(p.diagnostics.len(), 1);
+}
+
+#[test]
 fn unsupported_input_explains_itself() {
     let cases: &[(&str, Value, &str, &str)] = &[
         (
