@@ -265,6 +265,7 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
             "import x from \"../x\";\nexport default () => <p>{x}</p>;",
             "outside the project folder",
         ),
+        #[cfg(unix)]
         (
             "symlink",
             "import x from \"./link\";\nexport default () => <p>{x}</p>;",
@@ -284,6 +285,7 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
                 ("logo.PNG", ""),
             ],
         );
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, scene.with_file_name("link.tsx")).unwrap();
         let error = match Scene::load(&scene) {
             Ok(scene) => format!("{:#}", scene.frame(0.0).unwrap_err()),
@@ -297,6 +299,7 @@ fn runaway_or_escaping_scenes_fail_with_clear_errors() {
 }
 
 #[test]
+#[cfg(unix)] // pnpm-style symlinked packages
 fn imports_npm_packages_from_node_modules() {
     let scene = project(
         "packages",
