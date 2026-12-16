@@ -419,3 +419,26 @@ fn a_clamp_on_balanced_text_keeps_its_balanced_rows() {
     // then it's drawn as without the clamp.
     assert!(clamped == balanced, "the clamp changed the rows");
 }
+
+#[test]
+fn an_underline_starting_at_a_wrap_stays_right_of_the_words_before_it() {
+    // Given text that wraps after "Revenue grew " (rows are 48px), the rest underlined,
+    let dir = TempDir::new("underline-wrap");
+    let p = |class: &str| {
+        format!(r#"<p class="w-[240px]">Revenue grew<span class="{class}"> fast</span></p>"#)
+    };
+    let (underlined, _) = text_frame(&dir, &p("underline"));
+    let (plain, _) = text_frame(&dir, &p(""));
+    assert!(
+        ink_columns(&plain, 48..96).is_some(),
+        "the text should wrap"
+    );
+
+    // when the first rows are compared,
+    let (_, grew_end) = ink_columns(&plain, 0..48).unwrap();
+    let changed = (0..plain.width())
+        .filter(|&x| (0..48).any(|y| underlined.get_pixel(x, y) != plain.get_pixel(x, y)));
+
+    // then the underline there (under the space) doesn't reach back under "grew".
+    assert!(changed.into_iter().all(|x| x > grew_end));
+}
