@@ -20,11 +20,11 @@ use std::{cell::RefCell, fmt, ops::Range, rc::Rc};
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
     Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId, FlexDirection,
-    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
-    Length, Overflow, ParentElement as _, Pixels, Position, Radians, Refineable as _, SharedString,
-    Size, Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign,
-    TextStyleRefinement, TransformStyle, Window, black, div, fill, linear_color_stop,
-    linear_gradient_stops, point, px, radial_gradient, relative, size,
+    FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Position, Radians,
+    Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _, StyledText,
+    SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, Window, black, div, fill,
+    linear_color_stop, linear_gradient_stops, point, px, radial_gradient, relative, size,
 };
 
 use crate::{
@@ -315,6 +315,7 @@ struct Inherited {
     font_size: Pixels,
     font_weight: FontWeight,
     font_style: FontStyle,
+    font_features: FontFeatures,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -426,6 +427,7 @@ impl<'a> Bridge<'a> {
             font_size: REM,
             font_weight: FontWeight::NORMAL,
             font_style: FontStyle::Normal,
+            font_features: FontFeatures::default(),
         };
         self.children(std::slice::from_ref(node), Flow::Block, &inherited, None)
     }
@@ -686,6 +688,10 @@ impl<'a> Bridge<'a> {
                         text_transform: text_transform.unwrap_or(inherited.text_transform),
                         ..inherited.clone()
                     };
+                    if let Some(own) = &mut span.font_features {
+                        let outer = run.font_features.as_ref();
+                        *own = inherit_features(outer.unwrap_or(&inherited.font_features), own);
+                    }
                     let face_changed = span.font_family.is_some()
                         || span.font_weight.is_some()
                         || span.font_style.is_some();
@@ -773,6 +779,10 @@ impl<'a> Bridge<'a> {
             inherited.font_style = text.font_style.unwrap_or(inherited.font_style);
             let family = inherited.family.clone();
             self.check_face(trail, &family, inherited.font_weight, inherited.font_style);
+        }
+        if let Some(own) = &mut style.text.font_features {
+            *own = inherit_features(&inherited.font_features, own);
+            inherited.font_features = own.clone();
         }
         inherited.color = style.text.color.unwrap_or(inherited.color);
         inherited.text_transform = text_transform.unwrap_or(inherited.text_transform);
@@ -921,6 +931,23 @@ impl<'a> Bridge<'a> {
 
 /// CSS margin collapsing between adjacent block siblings (px margins): positive margins
 /// collapse to the larger, negative ones to the most negative, and a mix adds up.
+/// An element's font features over those it inherits: its tags win, and its digit spacing
+/// (`tnum`/`pnum`) replaces the inherited one, since CSS inherits `font-variant-numeric` and
+/// `font-feature-settings` separately.
+fn inherit_features(inherited: &FontFeatures, own: &FontFeatures) -> FontFeatures {
+    let own = own.tag_value_list();
+    let spacing = |tag: &FontFeatureTag| matches!(&tag.to_bytes(), b"tnum" | b"pnum");
+    let replaced = |tag: &FontFeatureTag| {
+        own.iter()
+            .any(|(t, _)| t == tag || spacing(t) && spacing(tag))
+    };
+    let kept = inherited
+        .tag_value_list()
+        .iter()
+        .filter(|(tag, _)| !replaced(tag));
+    FontFeatures::new(kept.chain(own).copied())
+}
+
 fn collapse_margins(above: &mut StyleRefinement, below: &mut StyleRefinement) {
     let px_of = |margin: Option<Length>| match margin {
         None => Some(0.),

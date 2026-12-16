@@ -442,3 +442,29 @@ fn an_underline_starting_at_a_wrap_stays_right_of_the_words_before_it() {
     // then the underline there (under the space) doesn't reach back under "grew".
     assert!(changed.into_iter().all(|x| x > grew_end));
 }
+
+#[test]
+fn font_features_inherit_like_css() {
+    // Given Inter (cv11: a single-storey a; tnum: wider digits),
+    let dir = font_project("feature-inheritance");
+    let frame = |body: &str| text_frame(&dir, body).0;
+
+    // when an element sets one feature inside text that sets another,
+    // then it keeps the inherited one, as if both were set on the whole text.
+    for (nested, whole) in [
+        (
+            r#"<p class="font-[Inter] font-features-['cv11']">a<span class="tabular-nums">a1</span></p>"#,
+            r#"<p class="font-[Inter] font-features-['cv11']">a<span class="font-features-['cv11'] tabular-nums">a1</span></p>"#,
+        ),
+        (
+            r#"<p class="font-[Inter] tabular-nums">1<span class="font-features-['cv11']">a1</span></p>"#,
+            r#"<p class="font-[Inter] tabular-nums">1<span class="font-features-['cv11'] tabular-nums">a1</span></p>"#,
+        ),
+        (
+            r#"<div class="font-[Inter] font-features-['cv11']"><p class="tabular-nums">a1</p></div>"#,
+            r#"<p class="font-[Inter] font-features-['cv11'] tabular-nums">a1</p>"#,
+        ),
+    ] {
+        assert!(frame(nested) == frame(whole), "{nested}");
+    }
+}
