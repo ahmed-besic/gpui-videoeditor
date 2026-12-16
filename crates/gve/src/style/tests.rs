@@ -310,7 +310,7 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
             Transform {
                 rotate_x: 45.,
                 rotate_y: -90.,
-                rotate: 12.,
+                rotate_z: 12.,
                 translate_z: -16.,
                 perspective: Some(800.),
                 perspective_origin: [0., 0.],

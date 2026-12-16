@@ -1421,6 +1421,7 @@ fn transform_style(style: &mut StyleRefinement, transform: Transform) {
     style.transform_origin.y = Some(relative(transform.origin_y));
     style.rotate_x = Some(Radians(transform.rotate_x.to_radians()));
     style.rotate_y = Some(Radians(transform.rotate_y.to_radians()));
+    style.rotate_z = Some(Radians(transform.rotate_z.to_radians()));
     style.translate_z = Some(px(transform.translate_z));
     style.perspective = transform.perspective.map(px);
     let [x, y] = transform.perspective_origin;

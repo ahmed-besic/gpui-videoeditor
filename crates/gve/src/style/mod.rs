@@ -73,8 +73,8 @@ pub struct GradientStop {
     pub position: Option<f32>,
 }
 
-/// CSS individual transforms: translate, then rotate, then scale, then Tailwind's `rotateX()`
-/// and `rotateY()`, all about `origin`. The 3D properties a parent sets for its children
+/// CSS individual transforms: translate, then rotate, then scale, then Tailwind's `transform`
+/// list (`rotateX() rotateY() rotateZ()`), all about `origin`. The 3D properties a parent sets for its children
 /// (`perspective`, `transform-style`) and `backface-visibility` ride along.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
@@ -88,6 +88,8 @@ pub struct Transform {
     pub rotate_x: f32,
     /// Degrees: a positive angle turns the right side away.
     pub rotate_y: f32,
+    /// Degrees, clockwise, after `rotate_y` (and so after scale): `rotate-z-*`.
+    pub rotate_z: f32,
     pub scale_x: f32,
     pub scale_y: f32,
     /// Fractions of the element's own box; (0.5, 0.5) is the center.
@@ -112,6 +114,7 @@ impl Default for Transform {
             rotate: 0.,
             rotate_x: 0.,
             rotate_y: 0.,
+            rotate_z: 0.,
             scale_x: 1.,
             scale_y: 1.,
             origin_x: 0.5,
@@ -276,6 +279,7 @@ enum NumProp {
     Rotate,
     RotateX,
     RotateY,
+    RotateZ,
     Scale(Axis),
     Grow,
     Shrink,
@@ -498,6 +502,7 @@ impl Parsed {
             NumProp::Rotate => self.transform.rotate = n,
             NumProp::RotateX => self.transform.rotate_x = n,
             NumProp::RotateY => self.transform.rotate_y = n,
+            NumProp::RotateZ => self.transform.rotate_z = n,
             NumProp::Scale(axis) => {
                 let [x, y] = axis.axes();
                 if x {

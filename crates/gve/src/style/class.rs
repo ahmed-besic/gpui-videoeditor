@@ -118,7 +118,11 @@ impl Rule {
                     | LenProp::Translate(_)
                     | LenProp::TranslateZ
             ) | Rule::Num(
-                NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::Scale(_)
+                NumProp::Rotate
+                    | NumProp::RotateX
+                    | NumProp::RotateY
+                    | NumProp::RotateZ
+                    | NumProp::Scale(_)
             ) | Rule::Linear { legacy: false }
                 | Rule::Tracking
         )
@@ -128,7 +132,7 @@ impl Rule {
 /// Utility prefixes; a bare prefix (`border`, `rounded`, `shadow`, `grow`) gets value "".
 const RULES: &[(&str, Rule)] = {
     use LenProp::*;
-    use NumProp::{Grow, Opacity, Rotate, RotateX, RotateY, Scale, Shrink};
+    use NumProp::{Grow, Opacity, Rotate, RotateX, RotateY, RotateZ, Scale, Shrink};
     use Side::{All, Bottom, Left, Right, Top};
     &[
         ("p", Rule::Len(Padding(All))),
@@ -193,7 +197,7 @@ const RULES: &[(&str, Rule)] = {
         ("rotate", Rule::Num(Rotate)),
         ("rotate-x", Rule::Num(RotateX)),
         ("rotate-y", Rule::Num(RotateY)),
-        ("rotate-z", Rule::Num(Rotate)),
+        ("rotate-z", Rule::Num(RotateZ)),
         ("perspective", Rule::Perspective),
         ("perspective-origin", Rule::PerspectiveOrigin),
         ("scale", Rule::Num(Scale(Both))),
@@ -815,8 +819,14 @@ impl State {
             Rule::Num(prop) => {
                 let n = match (prop, arbitrary(v)) {
                     (NumProp::Grow | NumProp::Shrink, _) if v.is_empty() => Some(1.),
-                    (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, Some(a)) => angle(&a),
-                    (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, None) => num(v),
+                    (
+                        NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::RotateZ,
+                        Some(a),
+                    ) => angle(&a),
+                    (
+                        NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::RotateZ,
+                        None,
+                    ) => num(v),
                     (_, Some(a)) => ratio(&a),
                     (NumProp::Grow | NumProp::Shrink, None) => num(v),
                     // opacity-50, scale-110

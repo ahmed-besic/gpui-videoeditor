@@ -143,7 +143,7 @@ div[0] 0,0 640×360
 
 Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) are errors.
 
-`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`, `rotateX`, `rotateY`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `rotateX`, `rotateY`, `translateZ`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`), `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (px, the CSS `blur()` length). Animate with `style`; lay out with `class`.
+`style` overrides classes. Keys are camelCase; numbers are px (degrees for `rotate`, `rotateX`, `rotateY`, `rotateZ`): `opacity`, `x`, `y` (translate; `"50%"` is of the element's own size), `rotate`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `rotateX`, `rotateY`, `rotateZ`, `translateZ`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`), `width`, `height`, `left`, `top`, `right`, `bottom`, `backgroundColor`, `color`, `borderColor`, `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`, `borderRadius`, `borderWidth`, `padding*`, `margin*`, `gap`, `columnGap`, `rowGap`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (px, the CSS `blur()` length). Animate with `style`; lay out with `class`.
 
 ## Styling: Tailwind v4, the useful subset
 
@@ -151,7 +151,7 @@ Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `
 
 ### 3D: perspective, rotate-x/y, flips and cubes
 
-Like CSS: the **parent** sets the viewer with `perspective-*` (`dramatic` 100px, `near` 300px, `normal` 500px, `midrange` 800px, `distant` 1200px, `perspective-[900px]`, `none`) and `perspective-origin-*` (`top-left`, …, `[25%_75%]`); a child turns with `rotate-x-*` / `rotate-y-*` (degrees, negative too, `rotate-y-[0.25turn]`) and moves with `translate-z-*` (spacing scale or `[40px]`). `rotate-z-*` is `rotate-*`. Without a parent's perspective, a turn only narrows the element (no foreshortening). Positive `rotate-y` turns the right side away; positive `rotate-x` tips the top away. They apply after `translate`, `rotate` and `scale`, about `origin-*`.
+Like CSS: the **parent** sets the viewer with `perspective-*` (`dramatic` 100px, `near` 300px, `normal` 500px, `midrange` 800px, `distant` 1200px, `perspective-[900px]`, `none`) and `perspective-origin-*` (`top-left`, …, `[25%_75%]`); a child turns with `rotate-x-*` / `rotate-y-*` (degrees, negative too, `rotate-y-[0.25turn]`) and moves with `translate-z-*` (spacing scale or `[40px]`). Without a parent's perspective, a turn only narrows the element (no foreshortening). Positive `rotate-y` turns the right side away; positive `rotate-x` tips the top away. As in Tailwind, `rotate-x-*`, `rotate-y-*` and `rotate-z-*` apply in that order after `translate`, `rotate` and `scale`, about `origin-*`: so `rotate-z-*` isn't `rotate-*` (after `scale-x-200` it shears; with `rotate-45` it adds up to 90°).
 
 ```tsx
 <div class="perspective-[1000px]">            {/* the viewer */}
@@ -401,7 +401,7 @@ export default function Video() {
 ## Coming from Remotion
 
 - **Seconds, not frames.** `useTime()` instead of `useCurrentFrame()`; `from`, `duration`, `delay` are seconds. `spring({ t })` takes seconds.
-- `class` and Tailwind instead of CSS-in-JS; the `style` keys are `x`, `y`, `scale`, `rotate`, `rotateX`, `rotateY`, `translateZ` (not `transform`); `perspective` goes on the parent.
+- `class` and Tailwind instead of CSS-in-JS; the `style` keys are `x`, `y`, `scale`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `translateZ` (not `transform`); `perspective` goes on the parent.
 - `<Sequence>`, `<Series>`, `<Loop>`, `<TransitionSeries>`, `interpolate`, `spring`, `Easing`, `fade`, `slide`, `wipe` behave like Remotion's (slide pushes, `fade()` only fades in).
 - `<video>`/`<audio>` instead of `<OffthreadVideo>`/`<Audio>`; `trimStart` in seconds; volume as a value computed from `t`, not a callback.
 - No `useState`, `useEffect`, `delayRender`, `staticFile` or `<Img>`: there is nothing to wait for; paths are project-relative.

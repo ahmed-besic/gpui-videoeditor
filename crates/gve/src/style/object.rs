@@ -1,5 +1,5 @@
 //! The `style` prop: camelCase CSS-like keys that override classes.
-//! Numbers are px (degrees for `rotate`, `rotateX` and `rotateY`), except where CSS/React treat
+//! Numbers are px (degrees for `rotate`, `rotateX`, `rotateY` and `rotateZ`), except where CSS/React treat
 //! them as unitless: `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`,
 //! and `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
 //! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
@@ -41,6 +41,7 @@ const KEYS: &[(&str, Key)] = {
         ("rotate", Key::Num(NumProp::Rotate)),
         ("rotateX", Key::Num(NumProp::RotateX)),
         ("rotateY", Key::Num(NumProp::RotateY)),
+        ("rotateZ", Key::Num(NumProp::RotateZ)),
         ("translateZ", Key::Len(TranslateZ)),
         ("perspective", Key::Perspective),
         ("perspectiveOrigin", Key::PerspectiveOrigin),
@@ -98,7 +99,7 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "transform",
-        "use the x, y, translateZ, rotate, rotateX, rotateY, scale and originX/originY keys",
+        "use the x, y, translateZ, rotate, rotateX, rotateY, rotateZ, scale and originX/originY keys",
     ),
     ("translateX", "use x"),
     ("translateY", "use y"),
@@ -191,9 +192,10 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
         Key::Num(prop) => {
             let n = match (prop, value) {
                 (_, Value::Number(n)) => n.as_f64().map(|n| n as f32),
-                (NumProp::Rotate | NumProp::RotateX | NumProp::RotateY, Value::String(s)) => {
-                    angle(s)
-                }
+                (
+                    NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::RotateZ,
+                    Value::String(s),
+                ) => angle(s),
                 (NumProp::FontWeight, Value::String(s)) => match s.as_str() {
                     "normal" => Some(400.),
                     "bold" => Some(700.),
