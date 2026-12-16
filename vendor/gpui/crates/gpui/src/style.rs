@@ -330,6 +330,11 @@ pub struct Style {
     /// away.
     pub rotate_y: Radians,
 
+    /// How far this element and its children are rotated clockwise about the transform origin
+    /// after `rotate_x` and `rotate_y`, like CSS `rotateZ()` in `transform` (Tailwind's
+    /// `rotate-z-*`): unlike `rotate`, it turns them after `scale` and adds to `rotate`.
+    pub rotate_z: Radians,
+
     /// How far this element and its children are moved toward the viewer when painted, like
     /// CSS `translateZ()`. It shows with a parent's `perspective`.
     pub translate_z: Pixels,
@@ -731,8 +736,8 @@ impl Style {
         }
     }
 
-    /// The transformation, in device pixels, that this style's `translate`, `rotate` and
-    /// `scale` paint an element laid out at `bounds` with. They apply in that order, like
+    /// The transformation, in device pixels, that this style's `translate`, `rotate`, `scale`
+    /// and `rotate_z` paint an element laid out at `bounds` with. They apply in that order, like
     /// the CSS properties, with rotation and scale about the transform origin.
     pub fn transformation(
         &self,
@@ -747,15 +752,25 @@ impl Style {
             )
         };
         let translate = resolve(self.translate);
-        if translate.is_zero() && self.rotate.0 == 0. && self.scale == size(1., 1.) {
+        if translate.is_zero()
+            && self.rotate.0 == 0.
+            && self.scale == size(1., 1.)
+            && self.rotate_z.0 == 0.
+        {
             return TransformationMatrix::unit();
         }
         let origin = bounds.origin + resolve(self.transform_origin);
-        TransformationMatrix::unit()
+        let transformation = TransformationMatrix::unit()
             .translate((origin + translate).scale(scale_factor))
             .rotate(self.rotate)
-            .scale(self.scale)
-            .translate(origin.scale(-scale_factor))
+            .scale(self.scale);
+        // `rotate_z` is in the CSS `transform` list, which comes after `scale`.
+        let transformation = if self.rotate_z.0 == 0. {
+            transformation
+        } else {
+            transformation.rotate(self.rotate_z)
+        };
+        transformation.translate(origin.scale(-scale_factor))
     }
 
     /// Whether this style places an element in 3D: it turns or moves it out of its plane, or
@@ -769,7 +784,7 @@ impl Style {
     }
 
     /// Like [`Self::transformation`], in 3D: CSS `translate` (with `translate_z`), `rotate`,
-    /// `scale`, then `rotateX()` and `rotateY()`, as Tailwind writes them. Also the perspective
+    /// `scale`, then `rotateX()`, `rotateY()` and `rotateZ()`, as Tailwind writes them. Also the perspective
     /// its children are seen with, if it sets one.
     pub fn transformation_3d(
         &self,
@@ -796,6 +811,7 @@ impl Style {
             .scale(self.scale.width, self.scale.height, 1.)
             .rotate_x(self.rotate_x)
             .rotate_y(self.rotate_y)
+            .rotate_z(self.rotate_z)
             .translate(-origin.x.0, -origin.y.0, 0.);
         let perspective = self.perspective.map(|distance| {
             let origin = bounds.origin.scale(scale_factor) + resolve(self.perspective_origin);
@@ -908,6 +924,7 @@ impl Default for Style {
             transform_origin: point(relative(0.5), relative(0.5)),
             rotate_x: Radians::default(),
             rotate_y: Radians::default(),
+            rotate_z: Radians::default(),
             translate_z: Pixels::ZERO,
             perspective: None,
             perspective_origin: point(relative(0.5), relative(0.5)),
@@ -1604,6 +1621,15 @@ mod tests {
                     .translate(relative(0.5), px(0.)),
                 bounds.bottom_right(),
                 point(px(60.), px(50.)),
+            ),
+            // CSS `rotateZ()` comes after `scale`: the quarter turn isn't stretched.
+            (
+                StyleRefinement::default()
+                    .scale_x(2.)
+                    .rotate_z(Radians(std::f32::consts::FRAC_PI_2))
+                    .transform_origin(px(0.), px(0.)),
+                bounds.top_right(),
+                bounds.bottom_left(),
             ),
         ];
         for (refinement, from, to) in cases {

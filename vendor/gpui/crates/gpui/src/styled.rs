@@ -870,6 +870,15 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Rotates this element and its children clockwise about the transform origin after
+    /// [`Self::rotate_x`] and [`Self::rotate_y`], and after scaling them (CSS `rotateZ()` in
+    /// `transform`); it adds to [`Self::rotate`].
+    /// [Docs](https://tailwindcss.com/docs/rotate)
+    fn rotate_z(mut self, angle: impl Into<Radians>) -> Self {
+        self.style().rotate_z = Some(angle.into());
+        self
+    }
+
     /// Moves this element and its children toward the viewer when painted.
     /// [Docs](https://tailwindcss.com/docs/translate)
     fn translate_z(mut self, z: Pixels) -> Self {
