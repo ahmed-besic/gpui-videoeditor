@@ -814,6 +814,8 @@ pub(crate) struct Frame {
     tooltip_requests: Vec<Option<TooltipRequest>>,
     cursor_styles: Vec<CursorStyleRequest>,
     painted_images: Vec<ImageTileKey>,
+    /// The blurred glyph tiles text shadows painted, which are evicted once unused.
+    painted_glyph_shadows: Vec<AtlasKey>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -902,6 +904,7 @@ struct PaintIndex {
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
     painted_images_index: usize,
+    painted_glyph_shadows_index: usize,
 }
 
 impl Frame {
@@ -931,6 +934,7 @@ impl Frame {
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
             painted_images: Vec::new(),
+            painted_glyph_shadows: Vec::new(),
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
@@ -956,6 +960,7 @@ impl Frame {
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.painted_images.clear();
+        self.painted_glyph_shadows.clear();
         self.hitboxes.clear();
         self.deferred_hitbox_range = 0..0;
         self.deferred_hitbox_order.clear();
@@ -1425,6 +1430,44 @@ impl WindowGlyphCache {
     }
 }
 
+/// Evicts the blurred glyph tiles of text shadows that no frame has painted for a while, since
+/// an animated shadow blur makes new ones every few frames.
+#[derive(Default)]
+struct GlyphShadowTiles {
+    /// The frame each tile was last painted in.
+    last_painted: FxHashMap<AtlasKey, u64>,
+    frame: u64,
+}
+
+impl GlyphShadowTiles {
+    /// Frames a tile is kept without being painted, so that a blur animated back and forth
+    /// or a shadow that blinks reuses its tiles.
+    const MAX_IDLE_FRAMES: u64 = 30;
+
+    fn finish_frame(&mut self, atlas: &dyn PlatformAtlas, painted: &[AtlasKey]) {
+        if painted.is_empty() && self.last_painted.is_empty() {
+            return;
+        }
+        self.frame += 1;
+        for key in painted {
+            match self.last_painted.get_mut(key) {
+                Some(frame) => *frame = self.frame,
+                None => {
+                    self.last_painted.insert(key.clone(), self.frame);
+                }
+            }
+        }
+        let frame = self.frame;
+        self.last_painted.retain(|key, last_painted| {
+            let keep = frame - *last_painted <= Self::MAX_IDLE_FRAMES;
+            if !keep {
+                atlas.remove(key);
+            }
+            keep
+        });
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1437,6 +1480,7 @@ pub struct Window {
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     image_atlas_cache: WindowImageAtlasCache,
+    glyph_shadow_tiles: GlyphShadowTiles,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
@@ -2663,6 +2707,7 @@ impl Window {
             is_minimizable,
             sprite_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
+            glyph_shadow_tiles: GlyphShadowTiles::default(),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
@@ -4226,6 +4271,10 @@ impl Window {
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
         );
+        self.glyph_shadow_tiles.finish_frame(
+            self.sprite_atlas.as_ref(),
+            &self.rendered_frame.painted_glyph_shadows,
+        );
         let focus_before_listeners =
             self.dispatch_focus_events(previous_focus_path, previous_window_active, cx);
 
@@ -4759,6 +4808,7 @@ impl Window {
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
             painted_images_index: self.next_frame.painted_images.len(),
+            painted_glyph_shadows_index: self.next_frame.painted_glyph_shadows.len(),
         }
     }
 
@@ -4813,6 +4863,10 @@ impl Window {
         self.next_frame.painted_images.extend_from_slice(
             &self.rendered_frame.painted_images
                 [range.start.painted_images_index..range.end.painted_images_index],
+        );
+        self.next_frame.painted_glyph_shadows.extend_from_slice(
+            &self.rendered_frame.painted_glyph_shadows
+                [range.start.painted_glyph_shadows_index..range.end.painted_glyph_shadows_index],
         );
     }
 
@@ -5945,42 +5999,44 @@ impl Window {
             dilation: state.dilation,
         };
 
-        // Blurs are told apart to a quarter texel, so animating one reuses its tiles.
-        let blur = (blur_radius.0 * scale_factor * 4.).round() as u32;
-        let (origin, tile) = if blur == 0 {
+        let sigma = crate::text_system::quantize_shadow_blur(blur_radius.0 * scale_factor);
+        let (origin, tile, texel_size) = if sigma == 0. {
             let (raster_bounds, tile) =
                 self.glyph_cache
                     .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
-            (raster_bounds.origin, tile)
+            (raster_bounds.origin, tile, 1)
         } else {
             let raster_bounds = self.text_system.raster_bounds(&params)?;
             if raster_bounds.is_zero() {
                 return Ok(());
             }
-            let sigma = blur as f32 / 4.;
-            // A Gaussian is negligible past three standard deviations.
-            let margin = (3. * sigma).ceil() as usize;
+            let key = AtlasKey::GlyphShadow {
+                glyph: params.clone(),
+                blur: (sigma * 4.).round() as u32,
+            };
             let text_system = &self.text_system;
-            let tile = self.sprite_atlas.get_or_insert_with(
-                AtlasKey::GlyphShadow {
-                    glyph: params.clone(),
-                    blur,
-                },
-                &mut || {
-                    let (size, coverage) =
-                        text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
-                    let (size, blurred) =
-                        crate::text_system::blur_coverage(&coverage, size, sigma, margin);
-                    Ok(Some((size, Cow::Owned(blurred))))
-                },
-            )?;
-            let margin = DevicePixels(margin as i32);
-            (raster_bounds.origin.map(|value| value - margin), tile)
+            let tile = self.sprite_atlas.get_or_insert_with(key.clone(), &mut || {
+                let (size, coverage) =
+                    text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
+                let (size, blurred) = crate::text_system::blur_coverage(&coverage, size, sigma);
+                Ok(Some((size, Cow::Owned(blurred))))
+            })?;
+            self.next_frame.painted_glyph_shadows.push(key);
+            let margin = DevicePixels(crate::text_system::shadow_blur_margin(sigma));
+            let texel_size = crate::text_system::shadow_blur_scale(sigma) as i32;
+            (
+                raster_bounds.origin.map(|value| value - margin),
+                tile,
+                texel_size,
+            )
         };
         if let Some(tile) = tile {
             let bounds = Bounds {
                 origin: integer_origin + origin.map(Into::into),
-                size: tile.bounds.size.map(Into::into),
+                size: tile
+                    .bounds
+                    .size
+                    .map(|side| DevicePixels(side.0 * texel_size).into()),
             }
             .map(|value| ScaledPixels(value.0 / raster_scale));
             self.next_frame.scene.insert_primitive(MonochromeSprite {

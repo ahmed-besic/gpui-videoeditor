@@ -1394,13 +1394,40 @@ impl TextRun {
 #[repr(C)]
 pub struct GlyphId(pub u32);
 
-/// Blurs a coverage mask by a Gaussian with standard deviation `sigma` texels, into a mask
-/// `margin` texels larger on every side, so that the blur can fade out.
+/// The blur a text shadow of standard deviation `sigma` device pixels is drawn with: on a
+/// grid with steps of half a pixel or 6%, whichever is larger, so that an animated blur
+/// makes new tiles only every few frames.
+pub(crate) fn quantize_shadow_blur(sigma: f32) -> f32 {
+    const HALF_PIXEL_STEPS_UP_TO: f32 = 0.5 / 0.06;
+    if sigma <= HALF_PIXEL_STEPS_UP_TO {
+        return (sigma * 2.).round() / 2.;
+    }
+    let steps = ((sigma / HALF_PIXEL_STEPS_UP_TO).ln() / 1.06f32.ln()).round();
+    HALF_PIXEL_STEPS_UP_TO * 1.06f32.powf(steps)
+}
+
+/// How many device pixels a texel of a shadow blurred by `sigma` covers: the tile is smaller
+/// the wider the blur, keeping it at least two texels wide, which bilinear stretching hides.
+pub(crate) fn shadow_blur_scale(sigma: f32) -> u32 {
+    let mut scale = 1;
+    while scale < 8 && sigma / (2 * scale) as f32 >= 2. {
+        scale *= 2;
+    }
+    scale
+}
+
+/// How far a shadow blurred by `sigma` reaches past its glyph, in device pixels: a Gaussian
+/// is negligible past three standard deviations.
+pub(crate) fn shadow_blur_margin(sigma: f32) -> i32 {
+    (3. * sigma).ceil() as i32
+}
+
+/// Blurs a coverage mask by a Gaussian with standard deviation `sigma` texels into a mask with
+/// [`shadow_blur_margin`] more on every side, at one texel per [`shadow_blur_scale`] texels.
 pub(crate) fn blur_coverage(
     mask: &[u8],
     size: Size<DevicePixels>,
     sigma: f32,
-    margin: usize,
 ) -> (Size<DevicePixels>, Vec<u8>) {
     let (width, height) = (size.width.0 as usize, size.height.0 as usize);
     debug_assert_eq!(
@@ -1408,38 +1435,125 @@ pub(crate) fn blur_coverage(
         width * height,
         "a coverage mask has a byte per texel"
     );
-    let kernel = (0..=2 * margin)
-        .map(|i| {
-            let x = i as f32 - margin as f32;
-            (-x * x / (2. * sigma * sigma)).exp()
-        })
-        .collect::<Vec<_>>();
-    let total = kernel.iter().sum::<f32>();
-    let (out_width, out_height) = (width + 2 * margin, height + 2 * margin);
-    // Each texel spreads along its row, then each of those along its column.
-    let mut across = vec![0f32; out_width * height];
-    for (index, &coverage) in mask.iter().enumerate().filter(|(_, c)| **c != 0) {
-        let start = index / width * out_width + index % width;
-        for (texel, weight) in across[start..start + kernel.len()].iter_mut().zip(&kernel) {
-            *texel += coverage as f32 * weight / total;
-        }
+    let margin = shadow_blur_margin(sigma) as usize;
+    let scale = shadow_blur_scale(sigma) as usize;
+    let tile_width = (width + 2 * margin).div_ceil(scale);
+    let tile_height = (height + 2 * margin).div_ceil(scale);
+    // Averaged into blocks of `scale` texels, which blurs like a box that wide.
+    let mut tile = vec![0f32; tile_width * tile_height];
+    for (index, &coverage) in mask.iter().enumerate() {
+        let (x, y) = (index % width + margin, index / width + margin);
+        tile[y / scale * tile_width + x / scale] += coverage as f32;
     }
-    let mut blurred = vec![0f32; out_width * out_height];
-    for (index, &coverage) in across.iter().enumerate().filter(|(_, c)| **c != 0.) {
-        for (k, weight) in kernel.iter().enumerate() {
-            blurred[index + k * out_width] += coverage * weight / total;
+    let block = (scale * scale) as f32;
+    tile.iter_mut().for_each(|texel| *texel /= block);
+
+    // The Gaussian left once the averaging and the bilinear stretch, a tent `scale` wide
+    // on each side, are taken off.
+    let scale = scale as f32;
+    let variance = if scale == 1. {
+        sigma * sigma
+    } else {
+        sigma * sigma - (scale * scale - 1.) / 12. - scale * scale / 6.
+    };
+    let sigma = variance.max(0.).sqrt() / scale;
+    let mut scratch = vec![0f32; tile.len()];
+    let rows = (tile_height, tile_width, tile_width, 1);
+    let columns = (tile_width, tile_height, 1, tile_width);
+    if sigma < 2. {
+        // Too narrow for boxes to approximate: a Gaussian kernel, which is short here.
+        let radius = (3. * sigma).ceil() as usize;
+        let kernel = (0..=2 * radius)
+            .map(|i| {
+                let x = i as f32 - radius as f32;
+                (-x * x / (2. * sigma * sigma).max(f32::EPSILON)).exp()
+            })
+            .collect::<Vec<_>>();
+        let total = kernel.iter().sum::<f32>();
+        let kernel = kernel
+            .iter()
+            .map(|weight| weight / total)
+            .collect::<Vec<_>>();
+        for lines in [rows, columns] {
+            convolve(&tile, &mut scratch, lines, &kernel);
+            std::mem::swap(&mut tile, &mut scratch);
+        }
+    } else {
+        // Three box blurs along each axis, which take time independent of their width.
+        for lines in [rows, columns] {
+            for radius in box_radii(sigma) {
+                box_blur(&tile, &mut scratch, lines, radius);
+                std::mem::swap(&mut tile, &mut scratch);
+            }
         }
     }
     (
         Size {
-            width: DevicePixels(out_width as i32),
-            height: DevicePixels(out_height as i32),
+            width: DevicePixels(tile_width as i32),
+            height: DevicePixels(tile_height as i32),
         },
-        blurred
-            .into_iter()
-            .map(|coverage| coverage.round().min(255.) as u8)
+        tile.into_iter()
+            .map(|coverage| coverage.round().clamp(0., 255.) as u8)
             .collect(),
     )
+}
+
+/// Lines of an image: how many, how long, how far apart they start, and the step along one.
+type Lines = (usize, usize, usize, usize);
+
+/// Convolves each line with `kernel`, centered, with nothing past the ends.
+fn convolve(source: &[f32], target: &mut [f32], (lines, len, stride, step): Lines, kernel: &[f32]) {
+    let radius = kernel.len() / 2;
+    for line in 0..lines {
+        for i in 0..len {
+            let first = i.saturating_sub(radius);
+            let last = (i + radius).min(len - 1);
+            target[line * stride + i * step] = (first..=last)
+                .map(|j| source[line * stride + j * step] * kernel[j + radius - i])
+                .sum();
+        }
+    }
+}
+
+/// Averages each texel with the `radius` texels on either side along each line, with nothing
+/// past the ends, from a running sum.
+fn box_blur(source: &[f32], target: &mut [f32], (lines, len, stride, step): Lines, radius: usize) {
+    let scale = 1. / (2 * radius + 1) as f32;
+    for line in 0..lines {
+        let at = |i: usize| line * stride + i * step;
+        let mut sum = (0..radius.min(len)).map(|i| source[at(i)]).sum::<f32>();
+        for i in 0..len {
+            if i + radius < len {
+                sum += source[at(i + radius)];
+            }
+            target[at(i)] = sum * scale;
+            if i >= radius {
+                sum -= source[at(i - radius)];
+            }
+        }
+    }
+}
+
+/// The radii of three box blurs that together blur about like a Gaussian with standard
+/// deviation `sigma` (Kovesi, "Fast Almost-Gaussian Filtering").
+fn box_radii(sigma: f32) -> [usize; 3] {
+    let variance = sigma * sigma;
+    let ideal = (4. * variance + 1.).sqrt();
+    let mut lower = ideal.floor() as usize;
+    if lower % 2 == 0 {
+        lower = lower.saturating_sub(1).max(1);
+    }
+    let width = lower as f32;
+    let lower_count = ((12. * variance - 3. * width * width - 12. * width - 9.)
+        / (-4. * width - 4.))
+        .round() as usize;
+    std::array::from_fn(|i| {
+        if i < lower_count {
+            (lower - 1) / 2
+        } else {
+            (lower + 1) / 2
+        }
+    })
 }
 
 /// Parameters for rendering a glyph, used as cache keys for raster bounds.
@@ -1812,22 +1926,69 @@ mod blur_coverage_tests {
     use super::*;
 
     #[test]
-    fn blurring_coverage_keeps_its_total_and_centers_it_in_the_margin() {
+    fn blurred_coverage_keeps_its_total_and_stays_centered() {
+        // A 2x5 column of coverage in a 5-texel-wide mask.
         let size = Size {
-            width: DevicePixels(3),
-            height: DevicePixels(2),
+            width: DevicePixels(5),
+            height: DevicePixels(5),
         };
-        let mask = [0, 255, 0, 0, 255, 0];
-        let (blurred_size, blurred) = blur_coverage(&mask, size, 1.5, 5);
-
-        assert_eq!((blurred_size.width.0, blurred_size.height.0), (13, 12));
-        let total = blurred.iter().map(|&c| c as i32).sum::<i32>();
-        assert!((total - 510).abs() <= 20, "{total}");
-        // Symmetric about the column the coverage was in, and darkest there.
-        for row in blurred.chunks(13) {
-            assert_eq!(row[6 - 2], row[6 + 2]);
-            assert!(row[6] >= row[5]);
+        let mask = (0..25)
+            .map(|i| if i % 5 == 2 { 255 } else { 0 })
+            .collect::<Vec<u8>>();
+        // Exact kernel, then boxes, then boxes on a halved tile.
+        for sigma in [1.5, 3., 6.] {
+            let (blurred_size, blurred) = blur_coverage(&mask, size, sigma);
+            let scale = shadow_blur_scale(sigma) as i32;
+            let side = ((5 + 2 * shadow_blur_margin(sigma)) as u32).div_ceil(scale as u32) as i32;
+            assert_eq!((blurred_size.width.0, blurred_size.height.0), (side, side));
+            let total = blurred.iter().map(|&c| c as f32).sum::<f32>() * (scale * scale) as f32;
+            // Spread thin, texels below half a level round to nothing.
+            assert!((total / (5. * 255.) - 1.).abs() < 0.08, "{sigma}: {total}");
+            // The middle row is symmetric about the middle column, and darkest there.
+            let width = side as usize;
+            let row = &blurred[width * (width / 2)..][..width];
+            let middle = (2 + shadow_blur_margin(sigma) as usize) / scale as usize;
+            for offset in 1..=middle.min(width - 1 - middle) {
+                assert!(
+                    row[middle - offset].abs_diff(row[middle + offset]) <= 1,
+                    "{sigma}: {row:?}"
+                );
+                assert!(row[middle] >= row[middle - offset], "{sigma}: {row:?}");
+            }
         }
+    }
+
+    #[test]
+    fn three_boxes_blur_like_the_gaussian() {
+        for sigma in [2., 5., 12.] {
+            let variance = box_radii(sigma)
+                .iter()
+                .map(|radius| ((2 * radius + 1).pow(2) - 1) as f32 / 12.)
+                .sum::<f32>();
+            assert!(
+                (variance.sqrt() / sigma - 1.).abs() < 0.1,
+                "{sigma}: {variance}"
+            );
+        }
+    }
+
+    #[test]
+    fn shadow_blurs_step_by_half_a_pixel_or_six_percent() {
+        assert_eq!(quantize_shadow_blur(2.2), 2.);
+        assert_eq!(quantize_shadow_blur(2.3), 2.5);
+        for sigma in [10., 30., 60.] {
+            let quantized = quantize_shadow_blur(sigma);
+            assert!(
+                (quantized / sigma - 1.).abs() <= 0.03,
+                "{sigma}: {quantized}"
+            );
+        }
+        // Few distinct blurs over a whole animation.
+        let mut steps = (0..=600)
+            .map(|i| quantize_shadow_blur(i as f32 * 0.05).to_bits())
+            .collect::<Vec<_>>();
+        steps.dedup();
+        assert!(steps.len() <= 45, "{}", steps.len());
     }
 }
 
