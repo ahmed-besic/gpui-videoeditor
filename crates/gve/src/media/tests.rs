@@ -126,8 +126,10 @@ fn frame_at_on_vfr_shows_the_frame_whose_pts_covers_t() {
         "20",
         "-fps_mode",
         "passthrough",
+        // Keep settb's 1 ms time base. `demux` is what the decoder uses too (ffmpeg 7+);
+        // ffmpeg 9 dropped the older `-1` spelling.
         "-enc_time_base",
-        "-1",
+        "demux",
         "-c:v",
         "libx264",
         "-crf",
