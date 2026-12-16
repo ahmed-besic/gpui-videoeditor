@@ -147,7 +147,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 
 ## Styling: Tailwind v4, the useful subset
 
-Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*` (per side or corner: `rounded-t-*`, `rounded-tl-*`, `rounded-s-*`, `rounded-ee-*`…), `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`to-*`, `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, OpenType features (`font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`), `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`, 3D (below), `blur-*`, `backdrop-blur-*`, `text-shadow-*` (v4.1 sizes, `text-shadow-<color>`, `/opacity`). Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
+Supported: flex and grid (`flex`, `flex-col`, `items-*`, `justify-*`, `gap-*`, `grid-cols-*`, `col-span-*`), `absolute`/`relative` with `inset-*`/`top-*`/…, sizes (`w-*`, `h-*`, `size-*`, `min-*`, `max-*`, `aspect-*`), `p-*`/`m-*` (negative too), `rounded-*` (per side or corner: `rounded-t-*`, `rounded-tl-*`, `rounded-s-*`, `rounded-ee-*`…), `border-*`, `shadow-*`, `opacity-*`, `overflow-hidden`, `bg-*` colors, `bg-linear-to-*`/`bg-linear-[135deg]` with `from-*`/`via-*`/`to-*` (positions like `via-30%`) or up to four listed stops (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, also `bg-[linear-gradient(…)]`), `text-*` (size, color, alignment), `font-*` (weight, family), `tabular-nums`/`proportional-nums`, OpenType features (`font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`), `leading-*`, `tracking-*`, `uppercase`, `italic`, `underline`, `truncate`, `line-clamp-*`, `whitespace-nowrap`, `object-*`, `translate-*`, `rotate-*`, `scale-*`, `origin-*`, 3D (below), `blur-*`, `backdrop-blur-*`, `text-shadow-*` (v4.1 sizes, `text-shadow-<color>`, `/opacity`). Arbitrary values (`w-[740px]`, `bg-[#0b0b0d]`, `text-[200px]`) and opacity modifiers (`bg-black/50`) work. 1rem = 16px; spacing unit = 4px.
 
 ### 3D: perspective, rotate-x/y, flips and cubes
 
@@ -173,7 +173,7 @@ Gotchas:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children top to bottom and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` (or `grid`) on the same element.
 - **Paint order is document order.** No `z-index`: later siblings paint on top. Put backgrounds first.
 - **No variants** (`hover:`, `md:`, `dark:`), no CSS transitions or `animate-*`: animate with `t`.
-- **Gradients have two stops** (`from-*`, `to-*`, no `via-*`), linear only.
+- **Gradients have at most four stops**, linear only.
 - **Clips are rectangles.** `overflow-hidden` clips to the box, ignoring rounded corners and rotation.
 - **Animated numbers**: use `tabular-nums` and a fixed decimal count (`formatAs` from `gve/kit`), or use `<Counter>`, which does both and keeps its width. Otherwise digits change width every frame and the row around them jiggles.
 - **Spaces collapse** like HTML. Use ` ` (non-breaking space) to keep runs of spaces.

@@ -84,6 +84,55 @@ fn gradients_borders_shadows_and_radii() {
 }
 
 #[test]
+fn multi_stop_gradients_and_corner_radii() {
+    check("gradients");
+}
+
+/// Pixels of `gradients.tsx` against CSS's formulas, within the shader's dither.
+#[test]
+fn gradients_and_corner_radii_paint_like_css() {
+    let out = std::env::temp_dir().join(format!("gve-gradients-{}.png", std::process::id()));
+    let frame = image::load_from_memory(&render("gradients", &out))
+        .unwrap()
+        .into_rgb8();
+    std::fs::remove_file(&out).unwrap();
+    // Where a pixel's center is along a box: (x + 0.5 - left) / width.
+    let along = |x: u32, left: f32, width: f32| (x as f32 + 0.5 - left) / width;
+    let mut expected: Vec<((u32, u32), [f32; 3])> = Vec::new();
+    // Red, green, blue in sRGB, the green at 50%.
+    for x in [40, 84, 160, 235, 290] {
+        let t = along(x, 10., 300.);
+        let rgb = match t < 0.5 {
+            true => [1. - 2. * t, 2. * t, 0.],
+            false => [0., 2. - 2. * t, 2. * t - 1.],
+        };
+        expected.push(((x, 20), rgb));
+    }
+    // Transparent, red, transparent over white: CSS interpolates premultiplied, so it's red at
+    // partial alpha (pink), never darkened toward black.
+    for x in [232, 242, 265, 288] {
+        let t = along(x, 220., 90.);
+        let alpha = 1. - (2. * t - 1.).abs();
+        expected.push(((x, 50), [1., 1. - alpha, 1. - alpha]));
+    }
+    // borderRadius "30px 0 0 0": only the top-left corner is round.
+    expected.extend([
+        ((221, 71), [1.; 3]),
+        ((278, 71), [0.; 3]),
+        ((221, 128), [0.; 3]),
+    ]);
+
+    for ((x, y), rgb) in expected {
+        let actual = frame.get_pixel(x, y).0;
+        let want = rgb.map(|c| c * 255.);
+        assert!(
+            (actual.iter().zip(want)).all(|(a, w)| (f32::from(*a) - w).abs() <= 3.),
+            "({x}, {y}): {actual:?}, CSS draws {want:?}"
+        );
+    }
+}
+
+#[test]
 fn fonts_and_text_transform() {
     check("fonts");
 }

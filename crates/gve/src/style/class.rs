@@ -5,12 +5,13 @@ use std::cmp::Reverse;
 use gpui::{
     AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
     FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
-    Hsla, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow, TextShadow,
-    UnderlineStyle, Visibility, WhiteSpace, linear_color_stop, linear_gradient, px,
+    Hsla, MAX_GRADIENT_STOPS, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow,
+    TextShadow, UnderlineStyle, Visibility, WhiteSpace, linear_color_stop, linear_gradient_stops,
+    px,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
-use super::object::{gpui_shadow, gpui_text_shadow};
+use super::object::{gpui_shadow, gpui_text_shadow, split_top_level};
 use super::{
     Axis::{self, Both, X, Y},
     ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientStop, Len,
@@ -86,7 +87,7 @@ enum Rule {
     Linear {
         legacy: bool,
     },
-    /// Gradient stop: 0 = `from-*`, 1 = `to-*`.
+    /// Gradient stop: 0 = `from-*`, 1 = `via-*`, 2 = `to-*`.
     Stop(usize),
     Shadow,
     Leading,
@@ -223,7 +224,8 @@ const RULES: &[(&str, Rule)] = {
         ("bg-linear", Rule::Linear { legacy: false }),
         ("bg-gradient", Rule::Linear { legacy: true }),
         ("from", Rule::Stop(0)),
-        ("to", Rule::Stop(1)),
+        ("via", Rule::Stop(1)),
+        ("to", Rule::Stop(2)),
         ("shadow", Rule::Shadow),
         ("leading", Rule::Leading),
         ("tracking", Rule::Tracking),
@@ -410,10 +412,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     (
         "divide-",
         "divide isn't supported; put border-* on the children",
-    ),
-    (
-        "via-",
-        "bg-gradient via- stops: GPUI gradients have 2 stops (use from-* and to-*)",
     ),
     (
         "bg-radial",
@@ -816,7 +814,10 @@ struct State {
     size_leading: Option<f32>,
     /// The color space is `None` when it depends on the stops (an arbitrary angle).
     gradient: Option<(GradientDirection, Option<ColorSpace>)>,
-    stops: [Stop; 2],
+    /// `from-*`, `via-*`, `to-*`.
+    stops: [Stop; 3],
+    /// Stops listed in `bg-linear-[…]` or `bg-[linear-gradient(…)]`.
+    listed_stops: Option<Vec<Stop>>,
     stop_token: Option<String>,
     shadow: Option<Vec<BoxShadow>>,
     shadow_alpha: Option<f32>,
@@ -948,28 +949,31 @@ impl State {
                 Ok(())
             }
             Rule::Bg => {
+                let css = arbitrary(v).unwrap_or_default();
+                let linear = css.strip_prefix("linear-gradient(");
+                if let Some(args) = linear.and_then(|a| a.strip_suffix(')')) {
+                    let (direction, stops) = gradient_args(args)?;
+                    self.listed_stops = stops;
+                    self.gradient = Some((direction, None));
+                    return Ok(());
+                }
                 self.out.set_color(ColorProp::Background, class_color(v)?);
                 Ok(())
             }
             Rule::Linear { legacy } => {
                 let (base, modifier) = split_modifier(v);
-                let explicit = match modifier {
-                    None => None,
-                    Some("oklab") => Some(ColorSpace::Oklab),
-                    Some("srgb") => Some(ColorSpace::Srgb),
-                    Some(m) => {
-                        return Err(format!(
-                            "unsupported interpolation '/{m}'; use /srgb or /oklab"
-                        ));
-                    }
-                };
+                let explicit = interpolation(modifier)?;
                 // Tailwind writes `in oklab` for named and numeric directions; an arbitrary
                 // angle leaves it to CSS, which picks from the stop colors.
                 let (direction, space) = match (base.strip_prefix("to-"), arbitrary(base)) {
                     (Some(_), _) if negative => return Err("to-* can't be negative".into()),
                     (Some(dir), _) => (lookup(DIRECTIONS, dir), Some(ColorSpace::Oklab)),
                     _ if legacy => (None, None),
-                    (None, Some(a)) => (angle(&a).map(GradientDirection::Angle), None),
+                    (None, Some(a)) => {
+                        let (direction, stops) = gradient_args(&a)?;
+                        self.listed_stops = stops;
+                        (Some(direction), None)
+                    }
                     (None, None) => (
                         num(base).map(GradientDirection::Angle),
                         Some(ColorSpace::Oklab),
@@ -996,7 +1000,7 @@ impl State {
                         stop.legacy = is_legacy(v);
                     }
                 }
-                let prefix = if i == 0 { "from" } else { "to" };
+                let prefix = ["from", "via", "to"][i];
                 self.stop_token
                     .get_or_insert_with(|| format!("{prefix}-{v}"));
                 Ok(())
@@ -1190,25 +1194,44 @@ impl State {
             self.diagnose("leading", message);
         }
         match (self.gradient, self.stop_token.take()) {
-            (Some((direction, space)), _) => {
+            (Some((direction, space)), token) => {
+                let stops = match (self.listed_stops.take(), token) {
+                    (Some(stops), Some(token)) => {
+                        self.diagnose(&token, "the gradient lists its stops already".into());
+                        stops
+                    }
+                    (Some(stops), None) => stops,
+                    // Tailwind's stop positions default to 0%, 50% and 100%; a via-* position
+                    // without a via-* color adds no stop.
+                    (None, _) => (self.stops.into_iter().zip([0., 0.5, 1.]))
+                        .filter(|(stop, default)| *default != 0.5 || stop.color.is_some())
+                        .map(|(stop, default)| Stop {
+                            position: stop.position.or(Some(default)),
+                            ..stop
+                        })
+                        .collect(),
+                };
                 // A missing stop is `#0000`, a legacy color.
-                let legacy = self.stops.iter().all(|s| s.color.is_none() || s.legacy);
+                let legacy = stops.iter().all(|s| s.color.is_none() || s.legacy);
                 let color_space = space.unwrap_or(match legacy {
                     true => ColorSpace::Srgb,
                     false => ColorSpace::Oklab,
                 });
-                let [from, to] = gradient_stops(
-                    self.stops.map(|s| s.color),
+                let colors = gradient_colors(
+                    stops.iter().map(|s| s.color).collect(),
                     self.out
                         .refinement
                         .background
                         .as_ref()
                         .and_then(|f| f.color()?.as_solid()),
                 );
-                let [p0, p1] = [
-                    self.stops[0].position.unwrap_or(0.),
-                    self.stops[1].position.unwrap_or(1.),
-                ];
+                let positions = stop_positions(stops.iter().map(|s| s.position).collect());
+                let stops: Vec<_> = (colors.into_iter().zip(positions))
+                    .map(|(color, position)| GradientStop { color, position })
+                    .collect();
+                let gpui_stops: Vec<_> = (stops.iter())
+                    .map(|s| linear_color_stop(s.color, s.position))
+                    .collect();
                 let degrees = match direction {
                     GradientDirection::Angle(a) => a,
                     GradientDirection::Corner(Corner::TopRight) => 45.,
@@ -1216,19 +1239,11 @@ impl State {
                     GradientDirection::Corner(Corner::BottomLeft) => 225.,
                     GradientDirection::Corner(Corner::TopLeft) => 315.,
                 };
-                let background = linear_gradient(
-                    degrees,
-                    linear_color_stop(from, p0),
-                    linear_color_stop(to, p1),
-                )
-                .color_space(color_space);
-                self.out.refinement.background = Some(background.into());
+                let background = linear_gradient_stops(degrees, &gpui_stops);
+                self.out.refinement.background = Some(background.color_space(color_space).into());
                 self.out.gradient = Some(Gradient {
                     direction,
-                    stops: [(from, 0), (to, 1)].map(|(color, i)| GradientStop {
-                        color,
-                        position: self.stops[i].position,
-                    }),
+                    stops,
                     color_space,
                 });
             }
@@ -1313,14 +1328,125 @@ pub(super) fn origin_pair(s: &str) -> Option<[f32; 2]> {
     Some([keyword(x)?, keyword(y)?])
 }
 
-/// Gradient stops as CSS renders them. A transparent stop fades the other stop's color (GPUI
-/// interpolates unpremultiplied, so transparent black would go grey), and a background color
-/// set alongside the gradient is composited under both stops, since GPUI has one background.
-fn gradient_stops(colors: [Option<Hsla>; 2], base: Option<Hsla>) -> [Hsla; 2] {
-    let [from, to] = colors.map(|c| c.unwrap_or_else(gpui::transparent_black));
-    let fade = |stop: Hsla, other: Hsla| match stop.a == 0. && other.a > 0. {
-        true => Hsla { a: 0., ..other },
-        false => stop,
+/// Gradient stop colors as CSS renders them. A background color set alongside the gradient is
+/// composited under every stop, since GPUI has one background. GPUI interpolates two stops
+/// unpremultiplied, so there a transparent stop fades the other stop's color (transparent black
+/// would go grey).
+fn gradient_colors(colors: Vec<Option<Hsla>>, base: Option<Hsla>) -> Vec<Hsla> {
+    let mut colors: Vec<_> = (colors.into_iter())
+        .map(|c| c.unwrap_or_else(gpui::transparent_black))
+        .collect();
+    if let [from, to] = colors[..] {
+        let fade = |stop: Hsla, other: Hsla| match stop.a == 0. && other.a > 0. {
+            true => Hsla { a: 0., ..other },
+            false => stop,
+        };
+        colors = vec![fade(from, to), fade(to, from)];
+    }
+    (colors.into_iter())
+        .map(|stop| base.map_or(stop, |base| over(stop, base)))
+        .collect()
+}
+
+/// CSS stop positions: the first defaults to 0 and the last to 1, others without one are spread
+/// evenly between their neighbors, and none is before the one ahead of it.
+fn stop_positions(positions: Vec<Option<f32>>) -> Vec<f32> {
+    let last = positions.len() - 1;
+    let mut out: Vec<f32> = Vec::with_capacity(positions.len());
+    for (i, position) in positions.iter().enumerate() {
+        let p = match *position {
+            Some(p) => p,
+            None if i == 0 => 0.,
+            None if i == last => 1.,
+            None => {
+                let (next, end) = (i + 1..=last)
+                    .find_map(|j| positions[j].map(|p| (j, p)))
+                    .unwrap_or((last, 1.));
+                let previous = out[i - 1];
+                previous + (end - previous) / (next - i + 1) as f32
+            }
+        };
+        out.push(out.last().map_or(p, |previous| previous.max(p)));
+    }
+    out
+}
+
+/// `/srgb` or `/oklab` on a gradient class.
+fn interpolation(modifier: Option<&str>) -> Result<Option<ColorSpace>, String> {
+    match modifier {
+        None => Ok(None),
+        Some("oklab") => Ok(Some(ColorSpace::Oklab)),
+        Some("srgb") => Ok(Some(ColorSpace::Srgb)),
+        Some(m) => Err(format!(
+            "unsupported interpolation '/{m}'; use /srgb or /oklab"
+        )),
+    }
+}
+
+/// CSS gradient arguments, as in `linear-gradient(…)`: an optional direction, then the stops, if
+/// any (`#f00 40%`, `sky-500`).
+fn gradient_args(args: &str) -> Result<(GradientDirection, Option<Vec<Stop>>), String> {
+    let parts: Vec<_> = split_top_level(args, ',').collect();
+    let (direction, stops) = match parts.split_first() {
+        Some((first, rest)) if stop(first).is_none() => (Some(*first), rest),
+        _ => (None, &parts[..]),
     };
-    [fade(from, to), fade(to, from)].map(|stop| base.map_or(stop, |base| over(stop, base)))
+    let direction = match direction {
+        None => GradientDirection::Angle(180.),
+        Some(s) => linear_direction(s).ok_or_else(|| {
+            format!("can't parse '{s}': expected an angle (135deg) or a side (to right)")
+        })?,
+    };
+    if stops.is_empty() {
+        return Ok((direction, None));
+    }
+    if !(2..=MAX_GRADIENT_STOPS).contains(&stops.len()) {
+        return Err(format!(
+            "a gradient has 2 to {MAX_GRADIENT_STOPS} stops, not {}",
+            stops.len()
+        ));
+    }
+    let stops = (stops.iter())
+        .map(|s| {
+            stop(s).ok_or_else(|| {
+                format!("can't parse stop '{s}': expected a color and an optional %, like #f00 40%")
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((direction, Some(stops)))
+}
+
+/// A CSS color stop: a color and an optional percentage.
+fn stop(s: &str) -> Option<Stop> {
+    let parts: Vec<_> = split_top_level(s, ' ').collect();
+    let (color, position) = match parts[..] {
+        [color] => (color, None),
+        [color, position] => (
+            color,
+            Some(position.strip_suffix('%').and_then(num)? / 100.),
+        ),
+        _ => return None,
+    };
+    Some(Stop {
+        color: Some(css_color(color)?),
+        legacy: is_legacy(color),
+        position,
+    })
+}
+
+/// A linear gradient's direction: an angle, or `to <side>`/`to <corner>`.
+fn linear_direction(s: &str) -> Option<GradientDirection> {
+    let Some(sides) = s.strip_prefix("to ") else {
+        return angle(s).map(GradientDirection::Angle);
+    };
+    let mut key: Vec<char> = (sides.split_whitespace())
+        .map(|side| {
+            matches!(side, "top" | "right" | "bottom" | "left").then(|| side.chars().next())?
+        })
+        .collect::<Option<_>>()?;
+    // `to left top` is `to top left`.
+    if let [first @ ('l' | 'r'), second] = key[..] {
+        key = vec![second, first];
+    }
+    lookup(DIRECTIONS, &key.into_iter().collect::<String>())
 }

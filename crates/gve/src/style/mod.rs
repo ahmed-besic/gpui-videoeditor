@@ -41,13 +41,13 @@ pub struct Parsed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// A two-stop linear gradient, with colors as rendered: a transparent stop already carries the
-/// other stop's color, and any background color is already composited under the stops.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A gradient with colors as rendered: any background color is already composited under the
+/// stops, and of two stops a transparent one already carries the other one's color.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Gradient {
     pub direction: GradientDirection,
-    /// `from`, `to`; positions are fractions of the gradient line (CSS default: 0 and 1).
-    pub stops: [GradientStop; 2],
+    /// 2 to `gpui::MAX_GRADIENT_STOPS`, in order.
+    pub stops: Vec<GradientStop>,
     pub color_space: ColorSpace,
 }
 
@@ -70,7 +70,8 @@ pub enum Corner {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
     pub color: Hsla,
-    pub position: Option<f32>,
+    /// A fraction of the gradient line.
+    pub position: f32,
 }
 
 /// CSS individual transforms: translate, then rotate, then scale, then Tailwind's `transform`

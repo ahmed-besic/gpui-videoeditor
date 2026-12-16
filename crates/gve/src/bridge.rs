@@ -24,7 +24,7 @@ use gpui::{
     Length, Overflow, ParentElement as _, Pixels, Position, Radians, Refineable as _, SharedString,
     Size, Style, StyleRefinement, Styled as _, StyledText, SvgRenderer, TextAlign,
     TextStyleRefinement, TransformStyle, Window, black, div, fill, linear_color_stop,
-    linear_gradient, point, px, relative, size,
+    linear_gradient_stops, point, px, relative, size,
 };
 
 use crate::{
@@ -1133,7 +1133,7 @@ fn object_fit(fit: ObjectFit, bounds: Bounds<Pixels>, natural: Size<f32>) -> Bou
     }
 }
 
-/// A linear gradient background, painted as the element's first layer once its size is known:
+/// A gradient background, painted as the element's first layer once its size is known:
 /// CSS angles depend on the box (`to-br` points at the corner) and GPUI's shader distorts
 /// angles and the gradient length on non-square boxes, which `GradientLayer::at` compensates.
 struct GradientLayer {
@@ -1150,15 +1150,16 @@ impl GradientLayer {
     fn at(&self, w: f32, h: f32) -> gpui::Background {
         let Gradient {
             direction,
-            stops,
+            ref stops,
             color_space,
         } = self.gradient;
+        let stops_at = |k: f32| -> Vec<_> {
+            (stops.iter())
+                .map(|s| linear_color_stop(s.color, 0.5 + (s.position - 0.5) * k))
+                .collect()
+        };
         let gradient = |angle: f32, k: f32| {
-            let [from, to] = [(stops[0], 0.), (stops[1], 1.)].map(|(s, default)| {
-                let position = s.position.unwrap_or(default);
-                linear_color_stop(s.color, 0.5 + (position - 0.5) * k)
-            });
-            linear_gradient(angle, from, to).color_space(color_space)
+            linear_gradient_stops(angle, &stops_at(k)).color_space(color_space)
         };
         if w <= 0. || h <= 0. {
             return gradient(0., 1.);

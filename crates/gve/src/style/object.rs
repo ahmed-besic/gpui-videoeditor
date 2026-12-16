@@ -466,7 +466,7 @@ pub(super) fn gpui_shadow([x, y, blur, spread]: [f32; 4], color: Hsla, inset: bo
 }
 
 /// Splits on `sep` (or any whitespace when `sep` is a space) outside parentheses.
-fn split_top_level(s: &str, sep: char) -> impl Iterator<Item = &str> {
+pub(super) fn split_top_level(s: &str, sep: char) -> impl Iterator<Item = &str> {
     let mut depth = 0i32;
     let mut start = 0;
     let mut parts = Vec::new();

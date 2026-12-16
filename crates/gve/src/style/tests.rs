@@ -371,13 +371,14 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
 
     let red = class_color("red-500").unwrap();
     let blue = class_color("blue-500").unwrap();
+    let hex = |hex| gpui::rgb(hex).into();
     let stop = |color, position| GradientStop { color, position };
     let gradients = [
         (
             "bg-linear-to-tr from-red-500 from-10% to-blue-500",
             Gradient {
                 direction: GradientDirection::Corner(Corner::TopRight),
-                stops: [stop(red, Some(0.1)), stop(blue, None)],
+                stops: vec![stop(red, 0.1), stop(blue, 1.)],
                 color_space: ColorSpace::Oklab,
             },
         ),
@@ -385,10 +386,40 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
             "-bg-linear-45 from-[#000] to-[#fff]",
             Gradient {
                 direction: GradientDirection::Angle(315.),
-                stops: [
-                    stop(gpui::rgb(0).into(), None),
-                    stop(gpui::rgb(0xffffff).into(), None),
+                stops: vec![stop(hex(0), 0.), stop(hex(0xffffff), 1.)],
+                color_space: ColorSpace::Oklab,
+            },
+        ),
+        // via-* defaults to 50%, like Tailwind's.
+        (
+            "bg-linear-to-r from-red-500 via-[#fff] to-blue-500 to-80%",
+            Gradient {
+                direction: GradientDirection::Angle(90.),
+                stops: vec![stop(red, 0.), stop(hex(0xffffff), 0.5), stop(blue, 0.8)],
+                color_space: ColorSpace::Oklab,
+            },
+        ),
+        // Listed stops: unpositioned ones spread between their neighbors; legacy colors only, at
+        // an arbitrary angle, interpolate in sRGB.
+        (
+            "bg-linear-[to_left_top,#f00,#0f0,#00f_70%,#fff]",
+            Gradient {
+                direction: GradientDirection::Corner(Corner::TopLeft),
+                stops: vec![
+                    stop(hex(0xff0000), 0.),
+                    stop(hex(0x00ff00), 0.35),
+                    stop(hex(0x0000ff), 0.7),
+                    stop(hex(0xffffff), 1.),
                 ],
+                color_space: ColorSpace::Srgb,
+            },
+        ),
+        (
+            "bg-[linear-gradient(45deg,red-500_20%,blue-500_10%)]",
+            Gradient {
+                direction: GradientDirection::Angle(45.),
+                // A stop can't come before the one ahead of it.
+                stops: vec![stop(red, 0.2), stop(blue, 0.2)],
                 color_space: ColorSpace::Oklab,
             },
         ),
@@ -551,10 +582,10 @@ fn unsupported_input_explains_itself() {
         ("z-10", json!({}), "z-10", "later siblings paint on top"),
         ("space-x-4", json!({}), "space-x-4", "gap"),
         (
-            "bg-linear-to-r via-blue-500",
+            "bg-linear-[90deg,#000,#111,#222,#333,#444]",
             json!({}),
-            "via-blue-500",
-            "2 stops",
+            "bg-linear-[90deg,#000,#111,#222,#333,#444]",
+            "2 to 4 stops",
         ),
         (
             "itmes-center",
