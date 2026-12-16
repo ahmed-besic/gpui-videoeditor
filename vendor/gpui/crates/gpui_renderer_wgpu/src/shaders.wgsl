@@ -840,7 +840,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.corner_radii = corners_to_vec4(quad.corner_radii) * radius_scale(scale);
     out.border_widths = vec4<f32>(quad.border_widths.top, quad.border_widths.right,
         quad.border_widths.bottom, quad.border_widths.left) * scale.yxyx;
-    if (background.tag == 1u) {
+    if (background.tag == 1u && (out.quad_id & PROJECTIVE_PRIMITIVE_FLAG) == 0u) {
         out.background_params = linear_gradient_params(
             quad.background.gradient_angle_or_pattern_height,
             quad.background.colors[0].percentage,
@@ -883,7 +883,12 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         corner_radii *= scale;
         border_widths *= scale;
         if (input.background_tag == 1u) {
-            bg_params = vec3<f32>(bg_params.xy / scale, bg_params.z);
+            bg_params = linear_gradient_params(
+                bg_params.x,
+                bg_params.y,
+                bg_params.z,
+                bounds.zw,
+            );
         }
     }
 
