@@ -93,7 +93,8 @@ Get a binary from the [latest release](https://github.com/ahmed-besic/gpui-video
 | Platform | File | ffmpeg |
 |---|---|---|
 | macOS 11+ on Apple Silicon | `gve-v0.1.0-aarch64-macos.tar.gz` | `brew install ffmpeg` |
-| Linux x86_64 (with a Vulkan driver; software lavapipe works) | `gve-v0.1.0-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
+| Linux x86_64, glibc 2.35+ (Ubuntu 22.04+), with a Vulkan driver (software lavapipe works) | `gve-v0.1.0-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
+| Windows 10/11 x86_64 (DirectX 12; works without a GPU too) | `gve-v0.1.0-x86_64-windows.zip` | `winget install Gyan.FFmpeg` |
 
 ```sh
 # macOS example
@@ -103,11 +104,11 @@ cd gve-v0.1.0-aarch64-macos
 ./gve render my-video/scene.tsx -o my-video.mp4
 ```
 
-The macOS binary isn't signed. If you downloaded it with a browser, run `xattr -d com.apple.quarantine gve` once.
+The binaries aren't code-signed. On macOS, if you downloaded with a browser, run `xattr -d com.apple.quarantine gve` once. On Windows, SmartScreen may warn about an unknown publisher (More info → Run anyway).
 
 ### Build from source
 
-Requirements: Rust (rustup installs the version pinned in `rust-toolchain.toml`), ffmpeg 7+, and Linux with a Vulkan driver or macOS.
+Requirements: Rust (rustup installs the version pinned in `rust-toolchain.toml`), ffmpeg 7+, and macOS, Windows, or Linux with a Vulkan driver.
 
 ```sh
 git clone https://github.com/ahmed-besic/gpui-videoeditor
