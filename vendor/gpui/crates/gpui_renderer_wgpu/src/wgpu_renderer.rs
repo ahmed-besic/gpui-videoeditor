@@ -3808,6 +3808,11 @@ impl WgpuHeadlessRenderer {
         self
     }
 
+    /// The GPU adapter this renderer draws with: its name, backend, device type and driver.
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.context.adapter.get_info()
+    }
+
     fn ensure_readback_buffer(
         &mut self,
         slot: usize,
