@@ -1,6 +1,8 @@
 #[cfg(debug_assertions)]
 use crate::BorderStyle;
-use crate::{App, Bounds, Edges, Fill, Hsla, Pixels, Style, Window, color::BackgroundTag, quad};
+use crate::{
+    App, Bounds, Corners, Edges, Fill, Hsla, Pixels, Style, Window, color::BackgroundTag, quad,
+};
 
 /// Use this struct for interfacing with the 'debug_below' styling from your own elements.
 /// If a parent element has this style set on it, then this struct will be set as a global in
@@ -12,10 +14,34 @@ pub struct DebugBelow;
 impl crate::Global for DebugBelow {}
 
 impl Style {
-    /// Paints the background of an element styled with this style.
+    /// Paints the background of an element styled with this style, and calls `continuation`
+    /// to paint its content before the border. With a `blur`, all of it is blurred together,
+    /// over its backdrop blur: that reads what's behind the element, so it stays out of the
+    /// element's own layer, which starts empty.
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
+        let corner_radii = self.corner_radii(bounds, window.rem_size());
+        window.paint_backdrop_blur(bounds, corner_radii, self.backdrop_blur);
+        window.paint_blurred(self.blur, |window| {
+            self.paint_unblurred(bounds, corner_radii, window, cx, continuation)
+        })
+    }
+
+    fn corner_radii(&self, bounds: Bounds<Pixels>, rem_size: Pixels) -> Corners<Pixels> {
+        self.corner_radii
+            .to_pixels(rem_size)
+            .clamp_radii_for_quad_size(bounds.size)
+    }
+
+    fn paint_unblurred(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
         window: &mut Window,
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
@@ -31,11 +57,6 @@ impl Style {
         }
 
         let rem_size = window.rem_size();
-        let corner_radii = self
-            .corner_radii
-            .to_pixels(rem_size)
-            .clamp_radii_for_quad_size(bounds.size);
-
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
         let background_color = self.background.as_ref().and_then(Fill::color);

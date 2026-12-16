@@ -615,6 +615,14 @@ impl<'a> Bridge<'a> {
                         .background
                         .as_ref()
                         .and_then(|f| f.color()?.as_solid());
+                    if span.text_shadow.take().is_some() {
+                        self.warn(
+                            &trail,
+                            &e.class,
+                            "a line of text has one text shadow, so a span can't change it; put \
+                             text-shadow-* on the block, or make the parent flex",
+                        );
+                    }
                     if span.font_size.is_some() || span.line_height.is_some() {
                         self.warn(
                             &trail,

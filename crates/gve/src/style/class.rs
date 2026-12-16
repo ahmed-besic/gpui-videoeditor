@@ -5,12 +5,12 @@ use std::cmp::Reverse;
 use gpui::{
     AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
     FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
-    Hsla, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow, UnderlineStyle,
-    Visibility, WhiteSpace, linear_color_stop, linear_gradient, px,
+    Hsla, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow, TextShadow,
+    UnderlineStyle, Visibility, WhiteSpace, linear_color_stop, linear_gradient, px,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
-use super::object::gpui_shadow;
+use super::object::{gpui_shadow, gpui_text_shadow};
 use super::{
     Axis::{self, Both, X, Y},
     ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientStop, Len,
@@ -98,6 +98,11 @@ enum Rule {
     RowSpan,
     LineClamp,
     Aspect,
+    /// `backdrop-blur-*`: what's behind the element, within its rounded box.
+    BackdropBlur,
+    /// `blur-*`: the element and its children.
+    Blur,
+    TextShadow,
 }
 
 impl Rule {
@@ -201,6 +206,9 @@ const RULES: &[(&str, Rule)] = {
         ("row-span", Rule::RowSpan),
         ("line-clamp", Rule::LineClamp),
         ("aspect", Rule::Aspect),
+        ("backdrop-blur", Rule::BackdropBlur),
+        ("blur", Rule::Blur),
+        ("text-shadow", Rule::TextShadow),
     ]
 };
 
@@ -323,7 +331,7 @@ fn overflow(p: &mut Parsed, axis: Axis, value: Overflow) {
 
 const ANIMATE: &str = "CSS transitions and animations don't run in video; animate with t \
                        (interpolate, spring)";
-const FILTERS: &str = "filters aren't supported in v1";
+const FILTERS: &str = "only blur-* and backdrop-blur-* filters are supported";
 const INTERACTIVE: &str = "interaction classes have no meaning in video";
 const SCROLL: &str = "scrolling has no meaning in video; use overflow-hidden";
 const OPACITY_V3: &str = "v3 opacity utilities are gone; use a modifier like bg-black/50";
@@ -365,8 +373,15 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("ease-", ANIMATE),
     ("delay-", ANIMATE),
     ("animate-", ANIMATE),
-    ("blur", FILTERS),
-    ("backdrop-", FILTERS),
+    ("backdrop-brightness", FILTERS),
+    ("backdrop-contrast", FILTERS),
+    ("backdrop-grayscale", FILTERS),
+    ("backdrop-hue-rotate", FILTERS),
+    ("backdrop-invert", FILTERS),
+    ("backdrop-opacity", FILTERS),
+    ("backdrop-saturate", FILTERS),
+    ("backdrop-sepia", FILTERS),
+    ("backdrop-filter", FILTERS),
     ("drop-shadow", FILTERS),
     ("brightness-", FILTERS),
     ("contrast-", FILTERS),
@@ -377,7 +392,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("sepia", FILTERS),
     ("mix-blend-", "blend modes aren't supported in v1"),
     ("bg-blend-", "blend modes aren't supported in v1"),
-    ("text-shadow", "text shadows aren't supported in v1"),
     ("ring", "rings aren't supported; use border-* or shadow-*"),
     ("outline", "outlines aren't supported; use border-*"),
     ("cursor-", INTERACTIVE),
@@ -604,6 +618,52 @@ const SHADOWS: &[(&str, &[Layer])] = &[
     ("2xl", &[[0., 25., 50., -12., 0.25]]),
 ];
 
+/// `blur-*` and `backdrop-blur-*`, px: the Gaussian's standard deviation, as in CSS `blur()`.
+/// "" is bare `blur`, which Tailwind v4 keeps as `blur-sm`.
+const BLURS: &[(&str, f32)] = &[
+    ("none", 0.),
+    ("xs", 4.),
+    ("sm", 8.),
+    ("", 8.),
+    ("md", 12.),
+    ("lg", 16.),
+    ("xl", 24.),
+    ("2xl", 40.),
+    ("3xl", 64.),
+];
+
+fn blur_radius(v: &str) -> Result<f32, String> {
+    lookup(BLURS, v)
+        .or_else(|| match arbitrary(v).and_then(|a| css_len(&a)) {
+            Some(Len::Px(px)) if px >= 0. => Some(px),
+            _ => None,
+        })
+        .ok_or_else(|| "expected none, xs, sm, md, lg, xl, 2xl, 3xl or [10px]".into())
+}
+
+/// Tailwind v4.1 `text-shadow-*`: (x, y, blur, black alpha) per layer.
+const TEXT_SHADOWS: &[(&str, &[[f32; 4]])] = &[
+    ("none", &[]),
+    ("2xs", &[[0., 1., 0., 0.15]]),
+    ("xs", &[[0., 1., 1., 0.2]]),
+    (
+        "sm",
+        &[
+            [0., 1., 0., 0.075],
+            [0., 1., 1., 0.075],
+            [0., 2., 2., 0.075],
+        ],
+    ),
+    (
+        "md",
+        &[[0., 1., 1., 0.1], [0., 1., 2., 0.1], [0., 2., 4., 0.1]],
+    ),
+    (
+        "lg",
+        &[[0., 1., 2., 0.1], [0., 3., 2., 0.1], [0., 4., 8., 0.1]],
+    ),
+];
+
 /// `bg-linear-to-*` directions.
 const DIRECTIONS: &[(&str, GradientDirection)] = &[
     ("t", GradientDirection::Angle(0.)),
@@ -688,6 +748,9 @@ struct State {
     shadow: Option<Vec<BoxShadow>>,
     shadow_alpha: Option<f32>,
     shadow_color: Option<(Hsla, String)>,
+    text_shadow: Option<Vec<TextShadow>>,
+    text_shadow_alpha: Option<f32>,
+    text_shadow_color: Option<(Hsla, String)>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -930,6 +993,32 @@ impl State {
                 overflow(&mut self.out, Both, Overflow::Hidden);
                 Ok(())
             }
+            Rule::BackdropBlur => {
+                self.out.refinement.backdrop_blur = Some(px(blur_radius(v)?));
+                Ok(())
+            }
+            Rule::Blur => {
+                self.out.refinement.blur = Some(px(blur_radius(v)?));
+                Ok(())
+            }
+            Rule::TextShadow => {
+                let (base, modifier) = split_modifier(v);
+                if let Some(layers) = lookup(TEXT_SHADOWS, base) {
+                    self.text_shadow =
+                        Some(layers.iter().map(|l| preset_text_shadow(*l)).collect());
+                    // `text-shadow-lg/20` replaces each layer's alpha.
+                    self.text_shadow_alpha = modifier.map(modifier_alpha).transpose()?;
+                    return Ok(());
+                }
+                if let Some(shadows) =
+                    arbitrary(v).and_then(|a| super::object::text_shadow(&a).ok())
+                {
+                    self.text_shadow = Some(shadows);
+                    return Ok(());
+                }
+                self.text_shadow_color = Some((class_color(v)?, format!("text-shadow-{v}")));
+                Ok(())
+            }
             Rule::Aspect => {
                 let ratio = match v {
                     "square" => Some(1.),
@@ -1054,12 +1143,33 @@ impl State {
             ),
             (None, None) => {}
         }
+        match (self.text_shadow.take(), self.text_shadow_color.take()) {
+            (Some(mut shadows), color) => {
+                for shadow in &mut shadows {
+                    shadow.color = match (color.as_ref(), self.text_shadow_alpha) {
+                        (Some((c, _)), alpha) => c.opacity(alpha.unwrap_or(1.)),
+                        (None, Some(a)) => Hsla { a, ..shadow.color },
+                        (None, None) => shadow.color,
+                    };
+                }
+                self.out.refinement.text.text_shadow = Some(shadows);
+            }
+            (None, Some((_, token))) => self.diagnose(
+                &token,
+                "a text shadow color needs a text shadow size, e.g. text-shadow-lg".into(),
+            ),
+            (None, None) => {}
+        }
         self.out
     }
 }
 
 fn preset_shadow([x, y, blur, spread, alpha]: Layer) -> BoxShadow {
     gpui_shadow([x, y, blur, spread], gpui::black().opacity(alpha), false)
+}
+
+fn preset_text_shadow([x, y, blur, alpha]: [f32; 4]) -> TextShadow {
+    gpui_text_shadow([x, y, blur], gpui::black().opacity(alpha))
 }
 
 fn count(v: &str) -> Result<u16, String> {

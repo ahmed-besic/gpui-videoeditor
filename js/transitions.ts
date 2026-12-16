@@ -270,8 +270,10 @@ function TransitionSeriesImpl({ children }: { children?: Child }): GveElement[] 
         id,
         children: typeof content === "function" ? content(t) : content,
       });
-      if (exit && t >= exitAt - epsilon) scene = present(exit.presentation(exit.timing.getProgress(Math.max(0, t - exitAt), fps), "exiting"), scene);
-      if (enter && t < enterDuration - epsilon) scene = present(enter.presentation(enter.timing.getProgress(t, fps), "entering"), scene);
+      // Phases follow the output frame, like which scenes show (see `<Sequence>`).
+      const { frameT } = currentScope("<TransitionSeries>");
+      if (exit && frameT >= exitAt - epsilon) scene = present(exit.presentation(exit.timing.getProgress(Math.max(0, t - exitAt), fps), "exiting"), scene);
+      if (enter && frameT < enterDuration - epsilon) scene = present(enter.presentation(enter.timing.getProgress(t, fps), "entering"), scene);
       return scene;
     };
     return [jsx(Sequence, { ...rest, from, duration, children: render }, step.sequence.key)];

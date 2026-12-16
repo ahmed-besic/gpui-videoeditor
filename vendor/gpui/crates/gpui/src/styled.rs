@@ -1,8 +1,8 @@
 use crate::{
     AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle, DefiniteLength,
     Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontWeight,
-    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, Radians,
-    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
+    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, Pixels,
+    Radians, SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
     TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
 pub use gpui_macros::{
@@ -514,6 +514,15 @@ pub trait Styled: Sized {
         &mut style.text
     }
 
+    /// Sets the shadows painted under this element's text, the first on top, like the CSS
+    /// `text-shadow` property.
+    ///
+    /// This value cascades to its child elements.
+    fn text_shadow(mut self, shadows: Vec<crate::TextShadow>) -> Self {
+        self.text_style().text_shadow = Some(shadows);
+        self
+    }
+
     /// Sets the text color of this element.
     ///
     /// This value cascades to its child elements.
@@ -759,6 +768,22 @@ pub trait Styled: Sized {
     /// Sets the opacity of this element and its children.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);
+        self
+    }
+
+    /// Blurs what is behind this element within its rounded box by a Gaussian with this
+    /// standard deviation, like CSS `backdrop-filter: blur()`.
+    /// [Docs](https://tailwindcss.com/docs/backdrop-filter-blur)
+    fn backdrop_blur(mut self, radius: impl Into<Pixels>) -> Self {
+        self.style().backdrop_blur = Some(radius.into());
+        self
+    }
+
+    /// Blurs this element and its children by a Gaussian with this standard deviation, like
+    /// CSS `filter: blur()`. They're drawn offscreen, so blur sparingly.
+    /// [Docs](https://tailwindcss.com/docs/filter-blur)
+    fn blur(mut self, radius: impl Into<Pixels>) -> Self {
+        self.style().blur = Some(radius.into());
         self
     }
 

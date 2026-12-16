@@ -1,11 +1,11 @@
 //! The `style` prop: camelCase CSS-like keys that override classes.
 //! Numbers are px (degrees for `rotate`), except where CSS/React treat them as unitless:
 //! `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`, and
-//! `originX/Y` (fraction of the box).
+//! `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
 
 use std::cmp::Reverse;
 
-use gpui::{BoxShadow, Hsla, point, px};
+use gpui::{BoxShadow, Hsla, TextShadow, point, px};
 use serde_json::{Map, Value};
 
 use super::color::css_color;
@@ -21,6 +21,9 @@ enum Key {
     Color(ColorProp),
     Origin(Axis),
     BoxShadow,
+    TextShadow,
+    Blur,
+    BackdropBlur,
 }
 
 const KEYS: &[(&str, Key)] = {
@@ -69,6 +72,9 @@ const KEYS: &[(&str, Key)] = {
         ("columnGap", Key::Len(Gap(Axis::X))),
         ("rowGap", Key::Len(Gap(Axis::Y))),
         ("boxShadow", Key::BoxShadow),
+        ("textShadow", Key::TextShadow),
+        ("blur", Key::Blur),
+        ("backdropBlur", Key::BackdropBlur),
     ]
 };
 
@@ -100,7 +106,14 @@ const HINTS: &[(&str, &str)] = &[
         "animation",
         "CSS animations don't run in video; animate with t",
     ),
-    ("filter", "filters aren't supported in v1"),
+    (
+        "filter",
+        "only blur is supported: use the blur key, e.g. blur: 8",
+    ),
+    (
+        "backdropFilter",
+        "only blur is supported: use the backdropBlur key, e.g. backdropBlur: 24",
+    ),
 ];
 
 pub(super) fn apply(out: &mut Parsed, style: &Map<String, Value>) {
@@ -212,6 +225,61 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
             out.refinement.box_shadow = Some(box_shadow(s)?);
             Ok(())
         }
+        Key::TextShadow => {
+            let s = value.as_str().ok_or("expected a CSS text-shadow string")?;
+            out.refinement.text.text_shadow = Some(text_shadow(s)?);
+            Ok(())
+        }
+        Key::Blur | Key::BackdropBlur => {
+            let radius = match value {
+                Value::Number(n) => n.as_f64().map(|n| n as f32),
+                Value::String(s) => match css_len(s) {
+                    Some(Len::Px(v)) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .filter(|radius| *radius >= 0.)
+            .ok_or("expected a length in px (a number, or a string like \"8px\")")?;
+            match key {
+                Key::Blur => out.refinement.blur = Some(px(radius)),
+                _ => out.refinement.backdrop_blur = Some(px(radius)),
+            }
+            Ok(())
+        }
+    }
+}
+
+/// CSS `text-shadow`: `none`, or comma-separated `x y [blur] [color]` layers. Text shadows have
+/// no spread or inset.
+pub(super) fn text_shadow(s: &str) -> Result<Vec<TextShadow>, String> {
+    if s.trim() == "none" {
+        return Ok(Vec::new());
+    }
+    split_top_level(s, ',')
+        .map(|layer| {
+            let shadow = shadow_layer(layer)?;
+            if shadow.inset || shadow.spread_radius != px(0.) {
+                return Err(format!(
+                    "text shadow '{layer}' can't have a spread or inset"
+                ));
+            }
+            Ok(TextShadow {
+                color: shadow.color,
+                offset: shadow.offset,
+                blur_radius: shadow.blur_radius,
+            })
+        })
+        .collect()
+}
+
+/// A CSS text shadow as GPUI draws it: its `blur_radius` is the Gaussian sigma, half the CSS
+/// blur radius, as for box shadows.
+pub(super) fn gpui_text_shadow([x, y, blur]: [f32; 3], color: Hsla) -> TextShadow {
+    TextShadow {
+        color,
+        offset: point(px(x), px(y)),
+        blur_radius: px(blur / 2.),
     }
 }
 

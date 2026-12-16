@@ -8,23 +8,23 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
     Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
-    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background,
-    BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context, Corners, CursorHideMode,
-    CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter,
-    FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
-    HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext,
-    KeyDownEvent, KeyEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
-    MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId,
-    PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems,
-    Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
-    SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
-    SystemWindowTab, SystemWindowTabController, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility,
+    AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, BackdropBlur,
+    Background, BorderStyle, Bounds, BoxShadow, Capslock, ContentMask, Context, Corners,
+    CursorHideMode, CursorStyle, Decorations, DevicePixels, DisplayId, Edges, Entity, EntityId,
+    EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId, Global, GlobalElementId, GlyphId,
+    GpuSpecs, HitboxId, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+    KeyContext, KeyDownEvent, KeyEvent, Keystroke, LayerEffect, LayoutId, Modifiers,
+    ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
+    NativeViewId, PaintedPath, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
+    PromptLevel, Quad, Rems, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+    RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
+    ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style,
+    SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, Task,
+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextShadow, TextStyle,
+    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
+    WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility,
     app::Effect,
     arena::Arena,
     element::PathHash,
@@ -814,6 +814,8 @@ pub(crate) struct Frame {
     tooltip_requests: Vec<Option<TooltipRequest>>,
     cursor_styles: Vec<CursorStyleRequest>,
     painted_images: Vec<ImageTileKey>,
+    /// The blurred glyph tiles text shadows painted, which are evicted once unused.
+    painted_glyph_shadows: Vec<AtlasKey>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -902,6 +904,7 @@ struct PaintIndex {
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
     painted_images_index: usize,
+    painted_glyph_shadows_index: usize,
 }
 
 impl Frame {
@@ -931,6 +934,7 @@ impl Frame {
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
             painted_images: Vec::new(),
+            painted_glyph_shadows: Vec::new(),
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
@@ -956,6 +960,7 @@ impl Frame {
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.painted_images.clear();
+        self.painted_glyph_shadows.clear();
         self.hitboxes.clear();
         self.deferred_hitbox_range = 0..0;
         self.deferred_hitbox_order.clear();
@@ -1425,6 +1430,44 @@ impl WindowGlyphCache {
     }
 }
 
+/// Evicts the blurred glyph tiles of text shadows that no frame has painted for a while, since
+/// an animated shadow blur makes new ones every few frames.
+#[derive(Default)]
+struct GlyphShadowTiles {
+    /// The frame each tile was last painted in.
+    last_painted: FxHashMap<AtlasKey, u64>,
+    frame: u64,
+}
+
+impl GlyphShadowTiles {
+    /// Frames a tile is kept without being painted, so that a blur animated back and forth
+    /// or a shadow that blinks reuses its tiles.
+    const MAX_IDLE_FRAMES: u64 = 30;
+
+    fn finish_frame(&mut self, atlas: &dyn PlatformAtlas, painted: &[AtlasKey]) {
+        if painted.is_empty() && self.last_painted.is_empty() {
+            return;
+        }
+        self.frame += 1;
+        for key in painted {
+            match self.last_painted.get_mut(key) {
+                Some(frame) => *frame = self.frame,
+                None => {
+                    self.last_painted.insert(key.clone(), self.frame);
+                }
+            }
+        }
+        let frame = self.frame;
+        self.last_painted.retain(|key, last_painted| {
+            let keep = frame - *last_painted <= Self::MAX_IDLE_FRAMES;
+            if !keep {
+                atlas.remove(key);
+            }
+            keep
+        });
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1437,6 +1480,7 @@ pub struct Window {
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     image_atlas_cache: WindowImageAtlasCache,
+    glyph_shadow_tiles: GlyphShadowTiles,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
@@ -2663,6 +2707,7 @@ impl Window {
             is_minimizable,
             sprite_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
+            glyph_shadow_tiles: GlyphShadowTiles::default(),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
@@ -4131,7 +4176,9 @@ impl Window {
             if self.scale_factor != self.last_atlas_scale_factor && self.refreshing {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
-                    AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
+                    AtlasKey::Glyph(params) | AtlasKey::GlyphShadow { glyph: params, .. } => {
+                        params.scale_factor != scale_factor
+                    }
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
@@ -4223,6 +4270,10 @@ impl Window {
         self.image_atlas_cache.finish_frame(
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
+        );
+        self.glyph_shadow_tiles.finish_frame(
+            self.sprite_atlas.as_ref(),
+            &self.rendered_frame.painted_glyph_shadows,
         );
         let focus_before_listeners =
             self.dispatch_focus_events(previous_focus_path, previous_window_active, cx);
@@ -4757,6 +4808,7 @@ impl Window {
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
             painted_images_index: self.next_frame.painted_images.len(),
+            painted_glyph_shadows_index: self.next_frame.painted_glyph_shadows.len(),
         }
     }
 
@@ -4811,6 +4863,10 @@ impl Window {
         self.next_frame.painted_images.extend_from_slice(
             &self.rendered_frame.painted_images
                 [range.start.painted_images_index..range.end.painted_images_index],
+        );
+        self.next_frame.painted_glyph_shadows.extend_from_slice(
+            &self.rendered_frame.painted_glyph_shadows
+                [range.start.painted_glyph_shadows_index..range.end.painted_glyph_shadows_index],
         );
     }
 
@@ -5443,6 +5499,74 @@ impl Window {
         }
     }
 
+    /// Blurs what is already painted under `bounds`, within its rounded corners, like CSS
+    /// `backdrop-filter: blur()`. `radius` is the Gaussian's standard deviation, the length
+    /// CSS `blur()` takes. Paint it before the element's background, which then tints the blur.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        radius: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+        if radius <= Pixels::ZERO {
+            return;
+        }
+        let bounds = bounds + self.paint_offset();
+        let snapped_bounds = self.snap_bounds(bounds);
+        let corner_radii = self.snap_corner_radii(corner_radii, bounds.size, snapped_bounds.size);
+        self.next_frame.scene.insert_primitive(BackdropBlur {
+            order: 0,
+            blur_radius: self.blur_radius(radius),
+            bounds: snapped_bounds,
+            corner_radii,
+            content_mask: self.snapped_content_mask(),
+            transformation: self.primitive_transformation(),
+            opacity: self.element_opacity(),
+        });
+    }
+
+    /// Paints what `f` paints into an offscreen layer that is then blurred, like CSS
+    /// `filter: blur()`, and composited as one at the element opacity. `radius` is the
+    /// Gaussian's standard deviation.
+    ///
+    /// What is painted in the layer is clipped by the content mask after it's blurred, not
+    /// before, and its text is drawn without subpixel antialiasing.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_blurred<R>(&mut self, radius: Pixels, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_paint();
+        if radius <= Pixels::ZERO {
+            return f(self);
+        }
+        let effect = LayerEffect {
+            blur_radius: self.blur_radius(radius),
+            opacity: self.element_opacity,
+            content_mask: self.snapped_content_mask(),
+        };
+        let content_mask_stack = mem::take(&mut self.content_mask_stack);
+        let element_opacity = mem::replace(&mut self.element_opacity, 1.);
+        // Subpixel text doesn't write alpha, which a layer starting transparent needs.
+        let can_use_subpixel_rendering = mem::replace(&mut self.can_use_subpixel_rendering, false);
+        self.next_frame.scene.push_effect_layer();
+        let result = f(self);
+        self.next_frame.scene.pop_effect_layer(effect);
+        self.content_mask_stack = content_mask_stack;
+        self.element_opacity = element_opacity;
+        self.can_use_subpixel_rendering = can_use_subpixel_rendering;
+        result
+    }
+
+    /// A blur's standard deviation in device pixels, which scales with the transformation like
+    /// what it blurs (by the square root of its area scale, when it stretches unevenly).
+    fn blur_radius(&self, radius: Pixels) -> ScaledPixels {
+        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
+        let scale = (xx * yy - xy * yx).abs().sqrt();
+        ScaledPixels(radius.0 * self.scale_factor() * scale)
+    }
+
     fn largest_border_interior(quad: &Quad) -> Bounds<ScaledPixels> {
         let size = quad.bounds.size;
         let diagonal = (size.width.0 * size.width.0 + size.height.0 * size.height.0).sqrt();
@@ -5819,6 +5943,111 @@ impl Window {
                     transformation: self.primitive_transformation(),
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// The shadows of text painted here: those of the innermost text style that sets them,
+    /// without the invisible ones.
+    pub(crate) fn text_shadows(&self) -> SmallVec<[TextShadow; 3]> {
+        self.text_style_stack
+            .iter()
+            .rev()
+            .find_map(|style| style.text_shadow.as_ref())
+            .map(|shadows| {
+                shadows
+                    .iter()
+                    .filter(|shadow| !shadow.color.is_transparent())
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Paints a monochrome glyph's shadow: its coverage blurred by a Gaussian with standard
+    /// deviation `blur_radius`, in the color `state` was prepared with. `origin` is where the
+    /// glyph would be painted, moved by the shadow's offset.
+    pub(crate) fn paint_glyph_shadow_with_state(
+        &mut self,
+        state: &PreparedGlyphRun,
+        origin: Point<Pixels>,
+        glyph_id: GlyphId,
+        blur_radius: Pixels,
+    ) -> Result<()> {
+        let raster_scale = self.raster_scale();
+        let scale_factor = self.scale_factor * raster_scale;
+        let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
+        let quantized_origin = Point::new(
+            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                / SUBPIXEL_VARIANTS_X as f32,
+            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                / SUBPIXEL_VARIANTS_Y as f32,
+        );
+        let subpixel_variant = Point::new(
+            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+        );
+        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let params = RenderGlyphParams {
+            font_id: state.font_id,
+            glyph_id,
+            font_size: state.font_size,
+            subpixel_variant,
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: state.dilation,
+        };
+
+        let sigma = crate::text_system::quantize_shadow_blur(blur_radius.0 * scale_factor);
+        let (origin, tile, texel_size) = if sigma == 0. {
+            let (raster_bounds, tile) =
+                self.glyph_cache
+                    .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
+            (raster_bounds.origin, tile, 1)
+        } else {
+            let raster_bounds = self.text_system.raster_bounds(&params)?;
+            if raster_bounds.is_zero() {
+                return Ok(());
+            }
+            let key = AtlasKey::GlyphShadow {
+                glyph: params.clone(),
+                blur: (sigma * 4.).round() as u32,
+            };
+            let text_system = &self.text_system;
+            let tile = self.sprite_atlas.get_or_insert_with(key.clone(), &mut || {
+                let (size, coverage) =
+                    text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
+                let (size, blurred) = crate::text_system::blur_coverage(&coverage, size, sigma);
+                Ok(Some((size, Cow::Owned(blurred))))
+            })?;
+            self.next_frame.painted_glyph_shadows.push(key);
+            let margin = DevicePixels(crate::text_system::shadow_blur_margin(sigma));
+            let texel_size = crate::text_system::shadow_blur_scale(sigma) as i32;
+            (
+                raster_bounds.origin.map(|value| value - margin),
+                tile,
+                texel_size,
+            )
+        };
+        if let Some(tile) = tile {
+            let bounds = Bounds {
+                origin: integer_origin + origin.map(Into::into),
+                size: tile
+                    .bounds
+                    .size
+                    .map(|side| DevicePixels(side.0 * texel_size).into()),
+            }
+            .map(|value| ScaledPixels(value.0 / raster_scale));
+            self.next_frame.scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                bounds,
+                content_mask: state.content_mask,
+                color: state.color,
+                tile,
+                transformation: self.primitive_transformation(),
+            });
         }
         Ok(())
     }

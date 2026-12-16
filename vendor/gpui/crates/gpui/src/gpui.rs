@@ -280,10 +280,10 @@ pub use profiler::{
 };
 pub use refineable::{Cascade, CascadeSlot, IsEmpty, Refineable};
 pub use scene::{
-    BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
-    PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
-    PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
-    quad_depth_scale,
+    BackdropBlur, BorderStyle, ContentMask, DrawOrder, EffectLayer, HitboxId, LayerEffect,
+    MonochromeSprite, NativeViewId, PaddedBool32, PaintNativeView, PaintSurface, PaintedPath,
+    PathPaint, PolychromeSprite, Primitive, PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId,
+    SubpixelSprite, Underline, quad_depth, quad_depth_scale,
 };
 pub use shared_uri::SharedUri;
 pub use spring::{
@@ -294,7 +294,7 @@ pub use style::{
     AlignContent, AlignItems, AlignSelf, BoxShadow, Display, Fill, FlexDirection, FlexWrap,
     GridTemplate, GridTemplateMinSize, GridTemplateRefinement, HighlightStyle, JustifyContent,
     JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style, StyleRefinement, TextOverflow,
-    TextStyle, TextStyleRefinement, Visibility, WhiteSpace, combine_highlights,
+    TextShadow, TextStyle, TextStyleRefinement, Visibility, WhiteSpace, combine_highlights,
 };
 #[cfg(all(any(feature = "inspector", debug_assertions), not(rust_analyzer)))]
 pub use styled::styled_reflection;

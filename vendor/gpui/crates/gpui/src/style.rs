@@ -293,6 +293,14 @@ pub struct Style {
     /// The opacity of this element
     pub opacity: Option<f32>,
 
+    /// Blurs what is behind this element within its rounded box, like CSS
+    /// `backdrop-filter: blur()`: the Gaussian's standard deviation. Zero for none.
+    pub backdrop_blur: Pixels,
+
+    /// Blurs this element and its children, like CSS `filter: blur()`: the Gaussian's
+    /// standard deviation. Zero for none.
+    pub blur: Pixels,
+
     /// How far this element and its children are moved when painted, like the CSS `translate`
     /// property. Fractions are of the element's own size. Layout and hit testing ignore it.
     #[refineable]
@@ -347,6 +355,18 @@ pub enum Visibility {
     Visible,
     /// The element should not be drawn, but should still take up space in the layout.
     Hidden,
+}
+
+/// A shadow of text, like a layer of the CSS `text-shadow` property: the glyphs' coverage,
+/// moved, blurred and filled with a color.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TextShadow {
+    /// The shadow's color.
+    pub color: Hsla,
+    /// How far the shadow is moved from the text.
+    pub offset: Point<Pixels>,
+    /// The Gaussian's standard deviation, half the CSS blur radius, as for [`BoxShadow`].
+    pub blur_radius: Pixels,
 }
 
 /// The possible values of the box-shadow property
@@ -475,6 +495,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// Shadows painted under the text, the first on top, like the CSS `text-shadow`
+    /// property. Text inherits them.
+    pub text_shadow: Vec<TextShadow>,
 }
 
 impl Default for TextStyle {
@@ -497,6 +521,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            text_shadow: Vec::new(),
         }
     }
 }
@@ -770,6 +795,8 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            backdrop_blur: Pixels::ZERO,
+            blur: Pixels::ZERO,
             translate: Point::default(),
             rotate: Radians::default(),
             scale: size(1., 1.),

@@ -26,7 +26,7 @@ Covered by B1 (JS runtime):
 - [ ] Glyph atlas tiles are never evicted: a long zoom on large text grows the atlas for the window's lifetime.
 
 ## Renderer gaps found by the transitions/captions work
-- [ ] Text shadow (CSS `text-shadow` / Tailwind `text-shadow-*`): captions over bright footage need it. GPUI has no text shadow; would need a GPUI patch (blurred glyph pass).
+- [x] Text shadow (CSS `text-shadow` / Tailwind `text-shadow-*`): captions over bright footage need it. Done as a blurred glyph pass (`gpui: text shadow`), with `blur-*`/`backdrop-blur-*`.
 - [ ] Wire scale so `zoom`, `flip` and the `pop` caption look render fully (comes with the transform patch).
 
 ## From the media review

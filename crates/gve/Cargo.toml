@@ -11,9 +11,10 @@ gpui = { path = "../../vendor/gpui/crates/gpui", default-features = false, featu
 gpui_platform = { path = "../../vendor/gpui/crates/gpui_platform", default-features = false, features = ["font-kit", "runtime_shaders", "x11"] }
 gpui_renderer_wgpu = { path = "../../vendor/gpui/crates/gpui_renderer_wgpu", features = ["headless-renderer"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-oxc = { version = "0.163", default-features = false, features = ["codegen", "isolated_declarations", "semantic", "transformer"] }
+oxc = { version = "0.163", default-features = false, features = ["ast_visit", "codegen", "isolated_declarations", "semantic", "transformer"] }
 rquickjs = { version = "0.15", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `preserve_order`: package.json `exports` conditions match in the order packages list them.
+serde_json = { version = "1", features = ["preserve_order"] }
 ttf-parser = { version = "0.25", default-features = false }
 usvg = { version = "0.51", default-features = false }

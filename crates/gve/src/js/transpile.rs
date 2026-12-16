@@ -8,6 +8,8 @@ use std::{
 
 use oxc::{
     allocator::Allocator,
+    ast::ast::{Argument, AssignmentExpression, CallExpression, Expression, ObjectPropertyKind},
+    ast_visit::{Visit, walk},
     codegen::{Codegen, CodegenOptions, CommentOptions},
     diagnostics::OxcDiagnostic,
     isolated_declarations::{IsolatedDeclarations, IsolatedDeclarationsOptions},
@@ -72,6 +74,15 @@ pub struct Transpiled {
 }
 
 impl Transpiled {
+    /// A module that runs as written (a package's own JavaScript): nothing to map.
+    pub fn verbatim(source: String) -> Self {
+        Self {
+            code: source.clone(),
+            source,
+            mappings: Vec::new(),
+        }
+    }
+
     /// Maps a 1-based generated position back to the 1-based original position.
     pub fn original(&self, line: u32, column: u32) -> Option<(u32, u32)> {
         let at = (line.checked_sub(1)?, column.saturating_sub(1));
@@ -130,6 +141,105 @@ pub fn transpile(name: &str, source: &str) -> Result<Transpiled, String> {
         source: source.into(),
         mappings,
     })
+}
+
+/// Whether a package's `.js` file is an ES module (it has `import`/`export`) or CommonJS.
+pub fn is_module(source: &str) -> bool {
+    let allocator = Allocator::default();
+    Parser::new(&allocator, source, SourceType::unambiguous())
+        .parse()
+        .module_record
+        .has_module_syntax
+}
+
+/// What a CommonJS module exports, found without running it, like Node's cjs-module-lexer:
+/// `exports.a =`, `module.exports.a =`, `Object.defineProperty(exports, "a", …)`,
+/// `module.exports = { a, b: … }`, and the modules it re-exports.
+#[derive(Default)]
+pub struct CommonJsExports {
+    pub names: Vec<String>,
+    /// `module.exports = require("…")`, `__exportStar(require("…"), exports)`.
+    pub reexports: Vec<String>,
+}
+
+impl CommonJsExports {
+    pub fn scan(source: &str) -> Self {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source, SourceType::cjs()).parse();
+        let mut exports = Self::default();
+        exports.visit_program(&parsed.program);
+        exports
+    }
+}
+
+impl<'a> Visit<'a> for CommonJsExports {
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if let Some(member) = it.left.as_member_expression() {
+            if is_exports(member.object()) {
+                self.names.extend(
+                    member
+                        .static_property_name()
+                        .and_then(|name| name.as_str())
+                        .map(str::to_string),
+                );
+            } else if member.is_specific_member_access("module", "exports") {
+                match it.right.get_inner_expression() {
+                    Expression::ObjectExpression(object) => {
+                        self.names
+                            .extend(object.properties.iter().filter_map(|property| {
+                                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                                    return None;
+                                };
+                                let name = property.key.static_name()?;
+                                name.as_js_str().as_str().map(str::to_string)
+                            }));
+                    }
+                    Expression::CallExpression(call) => self.reexports.extend(required(call)),
+                    _ => {}
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let callee = match &it.callee {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+            _ => None,
+        };
+        match (callee, it.arguments.as_slice()) {
+            (Some("defineProperty"), [target, Argument::StringLiteral(name), ..])
+                if it
+                    .callee
+                    .is_specific_member_access("Object", "defineProperty")
+                    && target.as_expression().is_some_and(is_exports) =>
+            {
+                self.names.extend(name.value.as_str().map(str::to_string));
+            }
+            (Some("__exportStar" | "__export"), [Argument::CallExpression(call), ..]) => {
+                self.reexports.extend(required(call));
+            }
+            _ => {}
+        }
+        walk::walk_call_expression(self, it);
+    }
+}
+
+/// `exports` or `module.exports`.
+fn is_exports(expression: &Expression) -> bool {
+    expression.is_specific_id("exports")
+        || expression.is_specific_member_access("module", "exports")
+}
+
+/// The specifier of `require("…")`.
+fn required(call: &CallExpression) -> Option<String> {
+    let Some(Argument::StringLiteral(specifier)) = call.arguments.first() else {
+        return None;
+    };
+    call.callee
+        .is_specific_id("require")
+        .then(|| specifier.value.as_str().map(str::to_string))?
 }
 
 fn first_error<'a>(

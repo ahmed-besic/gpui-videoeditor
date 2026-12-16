@@ -1,9 +1,14 @@
+use crate::wgpu_effects::{
+    BlurComposite, BlurPass, BlurPlan, EffectPipelines, EffectTexture, EffectTextures,
+    mirrored_edges,
+};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, BackdropBlur, Bounds, DevicePixels, EffectLayer, GpuSpecs, PaintedPath,
+    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -24,6 +29,7 @@ const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 const STORAGE_BUFFER_SHADERS: &str = concat!(
     include_str!("shaders.wgsl"),
     include_str!("shaders_storage.wgsl"),
+    include_str!("shaders_effects.wgsl"),
 );
 
 /// Shader variant for adapters without storage buffers (WebGL2 and some OpenGL ES drivers).
@@ -133,6 +139,8 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    /// `None` without storage buffers, which the blur shaders read their parameters from.
+    effects: Option<EffectPipelines>,
     premultiplied_alpha: bool,
 }
 
@@ -158,6 +166,163 @@ struct InstanceAllocation {
     offset: u64,
     size: u64,
     first_instance: u32,
+}
+
+/// A scene to draw, and where.
+struct SceneDraw<'a> {
+    scene: &'a Scene,
+    bindings: &'a InstanceBindings,
+    globals: &'a wgpu::BindGroup,
+    target: &'a wgpu::Texture,
+    target_view: &'a wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    size: Size<DevicePixels>,
+    /// How many effect layers it's drawn in.
+    nesting: usize,
+}
+
+/// A blurred image in the blur textures.
+struct Blurred {
+    view: wgpu::TextureView,
+    /// Its size in texels.
+    size: [i32; 2],
+    /// Device pixels per texel.
+    scale: f32,
+}
+
+/// What draws a blurred image back into a scene.
+struct BlurDraw {
+    composite: InstanceBinding,
+    image: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy)]
+enum BlurStep {
+    Downsample,
+    Gaussian,
+}
+
+/// The atlas textures `scene` draws sprites from, including in its effect layers.
+fn collect_atlas_textures(scene: &Scene, texture_ids: &mut SmallVec<[AtlasTextureId; 8]>) {
+    for batch in scene.batches() {
+        let texture_id = match batch {
+            PrimitiveBatch::MonochromeSprites { texture_id, .. }
+            | PrimitiveBatch::SubpixelSprites { texture_id, .. }
+            | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
+            _ => continue,
+        };
+        if !texture_ids.contains(&texture_id) {
+            texture_ids.push(texture_id);
+        }
+    }
+    for layer in &scene.effect_layers {
+        collect_atlas_textures(&layer.scene, texture_ids);
+    }
+}
+
+/// What ends a pass to be drawn offscreen.
+#[derive(Clone, Copy)]
+enum Offscreen<'a> {
+    Layer(&'a EffectLayer),
+    Backdrop(&'a BackdropBlur),
+}
+
+/// The part of a batch `offscreen_items` reads; batches aren't `Clone`.
+enum OffscreenBatch {
+    Layers(Range<usize>),
+    Backdrops(Range<usize>),
+    Other,
+}
+
+fn offscreen_batch(batch: &PrimitiveBatch) -> OffscreenBatch {
+    match batch {
+        PrimitiveBatch::EffectLayers(range) => OffscreenBatch::Layers(range.clone()),
+        PrimitiveBatch::BackdropBlurs(range) => OffscreenBatch::Backdrops(range.clone()),
+        _ => OffscreenBatch::Other,
+    }
+}
+
+/// The backdrop blurs and effect layers of a batch that are drawn: those the target can
+/// draw and that draw something on it.
+fn offscreen_items<'a>(
+    scene: &'a Scene,
+    batch: &OffscreenBatch,
+    can_blur: bool,
+    can_draw_layers: bool,
+    size: Size<DevicePixels>,
+) -> impl Iterator<Item = Offscreen<'a>> + use<'a> {
+    let (layers, backdrops) = match batch {
+        OffscreenBatch::Layers(range) if can_draw_layers => {
+            (&scene.effect_layers[range.clone()], &[][..])
+        }
+        OffscreenBatch::Backdrops(range) if can_blur => {
+            (&[][..], &scene.backdrop_blurs[range.clone()])
+        }
+        _ => (&[][..], &[][..]),
+    };
+    let draws = move |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
+        pixel_region(bounds.intersect(&mask), size).is_some()
+    };
+    layers
+        .iter()
+        .filter(move |layer| draws(layer.bounds, layer.effect.content_mask.bounds))
+        .map(Offscreen::Layer)
+        .chain(
+            backdrops
+                .iter()
+                .filter(move |blur| draws(backdrop_bounds(blur), blur.content_mask.bounds))
+                .map(Offscreen::Backdrop),
+        )
+}
+
+/// The bounds of a backdrop blur's transformed box, which it reads.
+fn backdrop_bounds(blur: &BackdropBlur) -> Bounds<ScaledPixels> {
+    let [[xx, xy], [yx, yy]] = blur.transformation.rotation_scale;
+    let [tx, ty] = blur.transformation.translation;
+    let bounds = blur.bounds;
+    let [first, rest @ ..] = [
+        (bounds.left().0, bounds.top().0),
+        (bounds.right().0, bounds.top().0),
+        (bounds.left().0, bounds.bottom().0),
+        (bounds.right().0, bounds.bottom().0),
+    ]
+    .map(|(x, y)| {
+        gpui::point(
+            ScaledPixels(xx * x + xy * y + tx),
+            ScaledPixels(yx * x + yy * y + ty),
+        )
+    });
+    let (min, max) = rest.iter().fold((first, first), |(min, max), corner| {
+        (min.min(corner), max.max(corner))
+    });
+    Bounds::from_corners(min, max)
+}
+
+/// `bounds` rounded out to whole pixels within a target of `size`, as left, top, right and
+/// bottom; `None` if that's empty.
+fn pixel_region(bounds: Bounds<ScaledPixels>, size: Size<DevicePixels>) -> Option<[i32; 4]> {
+    let left = bounds.left().0.floor().max(0.) as i32;
+    let top = bounds.top().0.floor().max(0.) as i32;
+    let right = (bounds.right().0.ceil() as i32).min(size.width.0);
+    let bottom = (bounds.bottom().0.ceil() as i32).min(size.height.0);
+    (right > left && bottom > top).then_some([left, top, right, bottom])
+}
+
+/// What lasts across the scenes of a frame while it's encoded.
+struct FrameEncoder {
+    /// Where the next instance data is written.
+    instance_offset: u64,
+    /// How many effect layers' scenes are drawn so far, each with its own globals.
+    layers_drawn: usize,
+}
+
+fn bounds_array(bounds: Bounds<ScaledPixels>) -> [f32; 4] {
+    [
+        bounds.origin.x.0,
+        bounds.origin.y.0,
+        bounds.size.width.0,
+        bounds.size.height.0,
+    ]
 }
 
 struct InstanceBindings {
@@ -225,6 +390,10 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    /// Created the first time a frame has backdrop blurs or effect layers.
+    effect_textures: Option<EffectTextures>,
+    /// Globals for the scenes of effect layers, each drawn with its own; reused across frames.
+    layer_globals: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     target_format: wgpu::TextureFormat,
@@ -518,8 +687,10 @@ impl WgpuRenderer {
             );
         }
 
+        // Backdrop blurs copy what is drawn out of the frame.
+        let copy_usage = surface_caps.usages & wgpu::TextureUsages::COPY_SRC;
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | copy_usage,
             format: formats.texture,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -1034,6 +1205,25 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        let effects = (!uses_texture_instance_data).then(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("effects_layout"),
+                bind_group_layouts: &[
+                    Some(&layouts.globals),
+                    Some(&layouts.instances),
+                    Some(&layouts.texture),
+                ],
+                immediate_size: 0,
+            });
+            EffectPipelines::new(
+                device,
+                &shader_module,
+                &layout,
+                surface_format,
+                DEPTH_FORMAT,
+            )
+        });
+
         WgpuPipelines {
             quads,
             opaque_quads,
@@ -1044,6 +1234,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            effects,
             premultiplied_alpha,
         }
     }
@@ -1212,9 +1403,14 @@ impl WgpuRenderer {
             format: Some(SurfaceFormats::of(&self.surface_config).view),
             ..Default::default()
         });
-        if let Err(error) =
-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
-        {
+        if let Err(error) = core.render_frame(
+            scene,
+            &frame.texture,
+            &frame_view,
+            size,
+            wgpu::Color::TRANSPARENT,
+            None,
+        ) {
             log::error!("{error:#}");
             return false;
         }
@@ -1353,6 +1549,8 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            effect_textures: None,
+            layer_globals: Vec::new(),
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
             target_format,
             max_texture_size,
@@ -1385,13 +1583,14 @@ impl WgpuRendererCore {
     fn render_frame(
         &mut self,
         scene: &Scene,
+        target: &wgpu::Texture,
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
         let encoder =
-            self.render_frame_encoder(scene, target_view, size, clear_color, queries)?;
+            self.render_frame_encoder(scene, target, target_view, size, clear_color, queries)?;
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
@@ -1401,6 +1600,7 @@ impl WgpuRendererCore {
     fn render_frame_encoder(
         &mut self,
         scene: &Scene,
+        target: &wgpu::Texture,
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
@@ -1432,7 +1632,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.record_frame(scene, target, target_view, size, clear_color, queries)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1442,36 +1642,15 @@ impl WgpuRendererCore {
     fn record_frame(
         &mut self,
         scene: &Scene,
+        target: &wgpu::Texture,
         frame_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<wgpu::CommandEncoder> {
         let mut instance_offset = 0;
-        let instance_bindings = self
-            .write_instances(scene, &mut instance_offset)
-            .with_context(|| {
-                format!(
-                    "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
-                    scene.paths.len(),
-                    scene.shadows.len(),
-                    scene.quads.len(),
-                    scene.underlines.len(),
-                    scene.monochrome_sprites.len(),
-                    scene.subpixel_sprites.len(),
-                    scene.polychrome_sprites.len(),
-                )
-            })?;
-        let depth_scale = quad_depth_scale(scene.quads.len());
-        let globals = GlobalParams {
-            viewport_size: [size.width.0 as f32, size.height.0 as f32],
-            path_paint_base: instance_bindings.path_tiles.paint_base,
-            path_curve_base: instance_bindings.path_tiles.curve_base,
-            depth_scale,
-            quad_count: scene.quads.len() as u32,
-            premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
-            pad: 0,
-        };
+        let instance_bindings = self.write_scene_instances(scene, &mut instance_offset)?;
+        let globals = self.scene_globals(scene, &instance_bindings, size);
         self.resources().queue.write_buffer(
             &self.resources().globals_buffer,
             0,
@@ -1479,11 +1658,9 @@ impl WgpuRendererCore {
         );
         self.prepare_texture_bind_groups(scene);
         self.ensure_depth_texture(size);
-        let depth_view = &self
-            .depth_texture
-            .as_ref()
-            .context("depth texture missing")?
-            .view;
+        if scene.has_effects() {
+            self.ensure_effect_textures(size);
+        }
         // Quads are written first, so their instance indices are their
         // indices in `scene.quads` on both transports, which the quad depths
         // rely on.
@@ -1495,22 +1672,331 @@ impl WgpuRendererCore {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("main_encoder"),
                 });
+        let globals_bind_group = self.resources().globals_bind_group.clone();
+        let mut frame = FrameEncoder {
+            instance_offset,
+            layers_drawn: 0,
+        };
+        self.encode_scene(
+            &mut encoder,
+            &mut frame,
+            &mut queries,
+            SceneDraw {
+                scene,
+                bindings: &instance_bindings,
+                globals: &globals_bind_group,
+                target,
+                target_view: frame_view,
+                load: wgpu::LoadOp::Clear(clear_color),
+                size,
+                nesting: 0,
+            },
+        )?;
+        Ok(encoder)
+    }
 
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    fn scene_globals(
+        &self,
+        scene: &Scene,
+        bindings: &InstanceBindings,
+        size: Size<DevicePixels>,
+    ) -> GlobalParams {
+        GlobalParams {
+            viewport_size: [size.width.0 as f32, size.height.0 as f32],
+            path_paint_base: bindings.path_tiles.paint_base,
+            path_curve_base: bindings.path_tiles.curve_base,
+            depth_scale: quad_depth_scale(scene.quads.len()),
+            quad_count: scene.quads.len() as u32,
+            premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
+            pad: 0,
+        }
+    }
+
+    /// A globals bind group for the scene of an effect layer, the `index`th drawn this frame:
+    /// its own globals, since every buffer write lands before the frame runs, and the frame's
+    /// gamma parameters.
+    fn layer_globals(&mut self, index: usize, globals: &GlobalParams) -> wgpu::BindGroup {
+        while self.layer_globals.len() <= index {
+            let resources = self.resources();
+            let size = std::mem::size_of::<GlobalParams>() as u64;
+            let buffer = resources.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("layer_globals_buffer"),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = resources
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("layer_globals_bind_group"),
+                    layout: &resources.bind_group_layouts.globals,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &resources.globals_buffer,
+                                offset: self.gamma_offset,
+                                size: NonZeroU64::new(std::mem::size_of::<GammaParams>() as u64),
+                            }),
+                        },
+                    ],
+                });
+            self.layer_globals.push((buffer, bind_group));
+        }
+        let (buffer, bind_group) = &self.layer_globals[index];
+        self.resources()
+            .queue
+            .write_buffer(buffer, 0, bytemuck::bytes_of(globals));
+        bind_group.clone()
+    }
+
+    fn write_scene_instances(
+        &mut self,
+        scene: &Scene,
+        instance_offset: &mut u64,
+    ) -> Result<InstanceBindings> {
+        self.write_instances(scene, instance_offset)
+            .with_context(|| {
+                format!(
+                    "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
+                    scene.paths.len(),
+                    scene.shadows.len(),
+                    scene.quads.len(),
+                    scene.underlines.len(),
+                    scene.monochrome_sprites.len(),
+                    scene.subpixel_sprites.len(),
+                    scene.polychrome_sprites.len(),
+                )
+            })
+    }
+
+    /// Draws a scene into its target: in one render pass, unless it has backdrop blurs or
+    /// effect layers, each of which ends the pass, for drawing offscreen.
+    fn encode_scene(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut FrameEncoder,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        draw: SceneDraw<'_>,
+    ) -> Result<()> {
+        let SceneDraw {
+            scene,
+            bindings,
+            globals,
+            target,
+            target_view,
+            load,
+            size,
+            nesting,
+        } = draw;
+        let depth_scale = quad_depth_scale(scene.quads.len());
+        let depth_view = self
+            .depth_texture
+            .as_ref()
+            .context("depth texture missing")?
+            .view
+            .clone();
+        let can_blur = self.can_blur(target);
+        let can_draw_layers = self.resources().pipelines.effects.is_some();
+        // Opaque quads are drawn first in each pass, so a pass draws those before its end,
+        // which is how many quads are drawn before what ends it.
+        let pass_ends = Self::pass_end_quad_cursors(scene, can_blur, can_draw_layers, size);
+        let quad_count = scene.quads.len() as u32;
+        // The opaque quad pass draws front to back, so its instances count quads from the last.
+        let opaque_quads = |pass: usize| {
+            let start = pass
+                .checked_sub(1)
+                .map_or(0, |previous| pass_ends[previous]);
+            let end = pass_ends.get(pass).copied().unwrap_or(quad_count);
+            quad_count - end..quad_count - start
+        };
+        let mut pass_index = 0;
+
+        let mut pass =
+            self.begin_scene_pass(encoder, target_view, &depth_view, load, globals, queries);
+        self.draw_instances(
+            &bindings.quads,
+            &self.resources().pipelines.opaque_quads,
+            opaque_quads(pass_index),
+            &mut pass,
+        );
+
+        let viewport_width = size.width.0 as f32;
+        let viewport_height = size.height.0 as f32;
+        let mut quad_cursor: u32 = 0;
+        let mut path_tile_cursor = 0;
+        for batch in scene.batches() {
+            let batch_copy = offscreen_batch(&batch);
+            // Quad shaders assign each quad its own depth.
+            // In every other batch type, the depth is fixed to the position of the quad cursor.
+            let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
+                (0.0, 1.0)
+            } else {
+                let depth = quad_depth(quad_cursor, depth_scale);
+                (depth, depth)
+            };
+            pass.set_viewport(
+                0.0,
+                0.0,
+                viewport_width,
+                viewport_height,
+                minimum_depth,
+                maximum_depth,
+            );
+
+            match batch {
+                PrimitiveBatch::Quads(range) => {
+                    quad_cursor += range.len() as u32;
+                    self.draw_instances(
+                        &bindings.quads,
+                        &self.resources().pipelines.quads,
+                        instance_range(range),
+                        &mut pass,
+                    )
+                }
+                PrimitiveBatch::Shadows(range) => self.draw_instances(
+                    &bindings.shadows,
+                    &self.resources().pipelines.shadows,
+                    instance_range(range),
+                    &mut pass,
+                ),
+                PrimitiveBatch::Paths(range) => {
+                    let tiles_start = path_tile_cursor;
+                    path_tile_cursor += scene.paths[range]
+                        .iter()
+                        .map(PaintedPath::tile_count)
+                        .sum::<usize>();
+                    self.draw_instances(
+                        &bindings.path_tiles.tiles,
+                        &self.resources().pipelines.path_tiles,
+                        instance_range(tiles_start..path_tile_cursor),
+                        &mut pass,
+                    )
+                }
+                PrimitiveBatch::Underlines(range) => self.draw_instances(
+                    &bindings.underlines,
+                    &self.resources().pipelines.underlines,
+                    instance_range(range),
+                    &mut pass,
+                ),
+                PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                    self.draw_sprites(
+                        &bindings.monochrome_sprites,
+                        texture_id,
+                        &self.resources().pipelines.mono_sprites,
+                        instance_range(range),
+                        &mut pass,
+                    )?;
+                }
+                PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                    let resources = self.resources();
+                    self.draw_sprites(
+                        &bindings.subpixel_sprites,
+                        texture_id,
+                        resources
+                            .pipelines
+                            .subpixel_sprites
+                            .as_ref()
+                            .unwrap_or(&resources.pipelines.mono_sprites),
+                        instance_range(range),
+                        &mut pass,
+                    )?;
+                }
+                PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                    self.draw_sprites(
+                        &bindings.polychrome_sprites,
+                        texture_id,
+                        &self.resources().pipelines.poly_sprites,
+                        instance_range(range),
+                        &mut pass,
+                    )?;
+                }
+                // Surfaces are macOS-only for video playback and are not
+                // implemented by the WGPU renderer.
+                PrimitiveBatch::Surfaces(_surfaces) => {}
+                // Native views are only composited by the Metal renderer.
+                PrimitiveBatch::NativeViews(_) => {}
+                PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => {}
+            }
+
+            // Each backdrop blur or effect layer ends the pass to draw offscreen, then is
+            // composited at the start of the next, after its share of opaque quads.
+            for item in offscreen_items(scene, &batch_copy, can_blur, can_draw_layers, size) {
+                Self::end_pass(pass, queries);
+                let composite = match item {
+                    Offscreen::Layer(layer) => {
+                        self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?
+                    }
+                    Offscreen::Backdrop(blur) => self.blur_backdrop(
+                        encoder,
+                        &mut frame.instance_offset,
+                        queries,
+                        globals,
+                        blur,
+                        target,
+                        size,
+                    )?,
+                };
+                pass_index += 1;
+                pass = self.begin_scene_pass(
+                    encoder,
+                    target_view,
+                    &depth_view,
+                    wgpu::LoadOp::Load,
+                    globals,
+                    queries,
+                );
+                self.draw_instances(
+                    &bindings.quads,
+                    &self.resources().pipelines.opaque_quads,
+                    opaque_quads(pass_index),
+                    &mut pass,
+                );
+                pass.set_viewport(
+                    0.0,
+                    0.0,
+                    viewport_width,
+                    viewport_height,
+                    minimum_depth,
+                    maximum_depth,
+                );
+                self.draw_blur_composite(&composite, &mut pass)?;
+            }
+        }
+        Self::end_pass(pass, queries);
+        Ok(())
+    }
+
+    fn begin_scene_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        globals: &wgpu::BindGroup,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+    ) -> wgpu::RenderPass<'static> {
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main_pass"),
                 timestamp_writes: queries
                     .as_deref_mut()
                     .and_then(|queries| queries.timestamp_writes()),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame_view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
                 })],
+                // Depth only orders what one pass draws: everything a later pass draws is
+                // above what earlier ones did.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
@@ -1520,121 +2006,397 @@ impl WgpuRendererCore {
                     stencil_ops: None,
                 }),
                 ..Default::default()
-            });
-            if let Some(queries) = queries.as_deref_mut() {
-                queries.pass_began(&mut pass);
-            }
-            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+            })
+            .forget_lifetime();
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_began(&mut pass);
+        }
+        pass.set_bind_group(0, globals, &[]);
+        pass
+    }
 
-            self.draw_instances(
-                &instance_bindings.quads,
-                &self.resources().pipelines.opaque_quads,
-                instance_range(0..scene.quads.len()),
-                &mut pass,
-            );
+    fn end_pass(
+        mut pass: wgpu::RenderPass<'static>,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+    ) {
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_ending(&mut pass);
+        }
+    }
 
-            let viewport_width = size.width.0 as f32;
-            let viewport_height = size.height.0 as f32;
-            let mut quad_cursor: u32 = 0;
-            let mut path_tile_cursor = 0;
-            for batch in scene.batches() {
-                // Quad shaders assign each quad its own depth.
-                // In every other batch type, the depth is fixed to the position of the quad cursor.
-                let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
-                    (0.0, 1.0)
-                } else {
-                    let depth = quad_depth(quad_cursor, depth_scale);
-                    (depth, depth)
-                };
-                pass.set_viewport(
-                    0.0,
-                    0.0,
-                    viewport_width,
-                    viewport_height,
-                    minimum_depth,
-                    maximum_depth,
-                );
+    /// Whether backdrop blurs can be drawn into `target`: they copy from it, and are drawn
+    /// with storage buffers.
+    fn can_blur(&self, target: &wgpu::Texture) -> bool {
+        self.resources().pipelines.effects.is_some()
+            && target.usage().contains(wgpu::TextureUsages::COPY_SRC)
+    }
 
-                match batch {
-                    PrimitiveBatch::Quads(range) => {
-                        quad_cursor += range.len() as u32;
-                        self.draw_instances(
-                            &instance_bindings.quads,
-                            &self.resources().pipelines.quads,
-                            instance_range(range),
-                            &mut pass,
-                        )
-                    }
-                    PrimitiveBatch::Shadows(range) => self.draw_instances(
-                        &instance_bindings.shadows,
-                        &self.resources().pipelines.shadows,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::Paths(range) => {
-                        let tiles_start = path_tile_cursor;
-                        path_tile_cursor += scene.paths[range]
-                            .iter()
-                            .map(PaintedPath::tile_count)
-                            .sum::<usize>();
-                        self.draw_instances(
-                            &instance_bindings.path_tiles.tiles,
-                            &self.resources().pipelines.path_tiles,
-                            instance_range(tiles_start..path_tile_cursor),
-                            &mut pass,
-                        )
-                    }
-                    PrimitiveBatch::Underlines(range) => self.draw_instances(
-                        &instance_bindings.underlines,
-                        &self.resources().pipelines.underlines,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.monochrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.mono_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                        let resources = self.resources();
-                        self.draw_sprites(
-                            &instance_bindings.subpixel_sprites,
-                            texture_id,
-                            resources
-                                .pipelines
-                                .subpixel_sprites
-                                .as_ref()
-                                .unwrap_or(&resources.pipelines.mono_sprites),
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.polychrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.poly_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
-                    // Native views are only composited by the Metal renderer.
-                    PrimitiveBatch::NativeViews(_) => {}
-                }
+    /// How many quads are drawn before each backdrop blur and effect layer that ends a pass.
+    fn pass_end_quad_cursors(
+        scene: &Scene,
+        can_blur: bool,
+        can_draw_layers: bool,
+        size: Size<DevicePixels>,
+    ) -> SmallVec<[u32; 4]> {
+        let mut cursors = SmallVec::new();
+        if !scene.has_effects() {
+            return cursors;
+        }
+        let mut quad_cursor = 0;
+        for batch in scene.batches() {
+            if let PrimitiveBatch::Quads(range) = &batch {
+                quad_cursor += range.len() as u32;
             }
-            if let Some(queries) = queries {
-                queries.pass_ending(&mut pass);
-            }
+            let batch = offscreen_batch(&batch);
+            let items = offscreen_items(scene, &batch, can_blur, can_draw_layers, size).count();
+            cursors.extend(std::iter::repeat_n(quad_cursor, items));
+        }
+        cursors
+    }
+
+    /// Draws an effect layer's scene into the offscreen texture for its nesting, and blurs
+    /// it, returning what composites it. See `offscreen_items` for when it's drawn.
+    fn draw_effect_layer(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut FrameEncoder,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        layer: &EffectLayer,
+        size: Size<DevicePixels>,
+        nesting: usize,
+    ) -> Result<BlurDraw> {
+        let [left, top, right, bottom] =
+            pixel_region(layer.bounds, size).context("effect layer off the target")?;
+        let scene = &layer.scene;
+        let bindings = self.write_scene_instances(scene, &mut frame.instance_offset)?;
+        let globals = self.scene_globals(scene, &bindings, size);
+        let globals = self.layer_globals(frame.layers_drawn, &globals);
+        frame.layers_drawn += 1;
+        let device = self.resources.device.clone();
+        let texture = self
+            .effect_textures
+            .as_mut()
+            .context("effect textures missing")?
+            .layer(&device, nesting)
+            .clone();
+        self.encode_scene(
+            encoder,
+            frame,
+            queries,
+            SceneDraw {
+                scene,
+                bindings: &bindings,
+                globals: &globals,
+                target: &texture.texture,
+                target_view: &texture.view,
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                size,
+                nesting: nesting + 1,
+            },
+        )?;
+
+        let root_globals = self.resources().globals_bind_group.clone();
+        let (image, region_origin, region_size, level_scale) = if layer.effect.blur_radius.0 > 0. {
+            let blurred = self.encode_blur(
+                encoder,
+                &mut frame.instance_offset,
+                queries,
+                &root_globals,
+                &texture.view,
+                [left, top],
+                [right - left, bottom - top],
+                layer.effect.blur_radius.0,
+                // Where the target cut the layer off, what's past its edge is drawn as a
+                // reflection of what's before it, rather than nothing, so an oversized blurred
+                // background doesn't fade at the frame's edges.
+                mirrored_edges([
+                    layer.bounds.left().0 < 0.,
+                    layer.bounds.top().0 < 0.,
+                    layer.bounds.right().0 > size.width.0 as f32,
+                    layer.bounds.bottom().0 > size.height.0 as f32,
+                ]),
+            )?;
+            (blurred.view, [left, top], blurred.size, blurred.scale)
+        } else {
+            (texture.view, [0, 0], [size.width.0, size.height.0], 1.)
+        };
+        let region = Bounds::from_corners(
+            gpui::point(ScaledPixels(left as f32), ScaledPixels(top as f32)),
+            gpui::point(ScaledPixels(right as f32), ScaledPixels(bottom as f32)),
+        );
+        let composite = BlurComposite {
+            bounds: bounds_array(region),
+            content_mask: bounds_array(layer.effect.content_mask.bounds),
+            corner_radii: [0.; 4],
+            rotation_scale: [[1., 0.], [0., 1.]],
+            translation: [0., 0.],
+            region_origin: region_origin.map(|side| side as f32),
+            region_size: region_size.map(|side| side as f32),
+            level_scale,
+            opacity: layer.effect.opacity,
+        };
+        Ok(BlurDraw {
+            composite: self.write_instance_binding(
+                "layer_composite_bind_group",
+                &mut frame.instance_offset,
+                &[composite],
+            )?,
+            image: self.create_texture_bind_group("layer_image_bind_group", &image),
+        })
+    }
+
+    fn ensure_effect_textures(&mut self, size: Size<DevicePixels>) {
+        let Some(format) = self
+            .resources()
+            .pipelines
+            .effects
+            .as_ref()
+            .map(|e| e.format)
+        else {
+            return;
+        };
+        if !self
+            .effect_textures
+            .as_ref()
+            .is_some_and(|textures| textures.is_for(size, format))
+        {
+            self.effect_textures = Some(EffectTextures::new(size, format));
+        }
+    }
+
+    fn effect_level(&mut self, level: usize) -> Result<[EffectTexture; 2]> {
+        let device = self.resources.device.clone();
+        let textures = self
+            .effect_textures
+            .as_mut()
+            .context("blur textures missing")?;
+        Ok(textures.level(&device, level).clone())
+    }
+
+    /// Copies what is drawn under `blur` out of `target` and blurs it, returning what draws
+    /// it back, or `None` if it's outside the target.
+    #[allow(clippy::too_many_arguments)]
+    fn blur_backdrop(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        instance_offset: &mut u64,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        globals: &wgpu::BindGroup,
+        blur: &BackdropBlur,
+        target: &wgpu::Texture,
+        size: Size<DevicePixels>,
+    ) -> Result<BlurDraw> {
+        let [left, top, right, bottom] =
+            pixel_region(backdrop_bounds(blur), size).context("backdrop blur off the target")?;
+        let region_size = [right - left, bottom - top];
+
+        let [copy, _] = self.effect_level(0)?;
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: left as u32,
+                    y: top as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &copy.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region_size[0] as u32,
+                height: region_size[1] as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+        let blurred = self.encode_blur(
+            encoder,
+            instance_offset,
+            queries,
+            globals,
+            &copy.view,
+            [0, 0],
+            region_size,
+            blur.blur_radius.0,
+            mirrored_edges([true; 4]),
+        )?;
+        let composite = BlurComposite {
+            bounds: bounds_array(blur.bounds),
+            content_mask: bounds_array(blur.content_mask.bounds),
+            corner_radii: [
+                blur.corner_radii.top_left.0,
+                blur.corner_radii.top_right.0,
+                blur.corner_radii.bottom_right.0,
+                blur.corner_radii.bottom_left.0,
+            ],
+            rotation_scale: blur.transformation.rotation_scale,
+            translation: blur.transformation.translation,
+            region_origin: [left as f32, top as f32],
+            region_size: blurred.size.map(|side| side as f32),
+            level_scale: blurred.scale,
+            opacity: blur.opacity,
+        };
+        Ok(BlurDraw {
+            composite: self.write_instance_binding(
+                "blur_composite_bind_group",
+                instance_offset,
+                &[composite],
+            )?,
+            image: self.create_texture_bind_group("blurred_bind_group", &blurred.view),
+        })
+    }
+
+    /// Blurs `size` texels of `source` from `origin` into the blur textures.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_blur(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        instance_offset: &mut u64,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        globals: &wgpu::BindGroup,
+        source: &wgpu::TextureView,
+        origin: [i32; 2],
+        size: [i32; 2],
+        sigma: f32,
+        edges: u32,
+    ) -> Result<Blurred> {
+        let plan = BlurPlan::new(sigma);
+        let mut pass = BlurPass {
+            dst_size: [0.; 2],
+            dst_texture_size: [0.; 2],
+            src_origin: origin,
+            src_size: size,
+            direction: [0, 0],
+            sigma: plan.sigma,
+            radius: plan.radius(),
+            edges,
+            pad: [0; 3],
+        };
+        let mut source = source.clone();
+        for level in 1..=plan.level {
+            let [halved, _] = self.effect_level(level)?;
+            pass.dst_size = pass.src_size.map(|side| (side as u32).div_ceil(2) as f32);
+            pass.dst_texture_size = self.effect_level_size(level)?;
+            self.blur_pass(
+                encoder,
+                instance_offset,
+                queries,
+                globals,
+                BlurStep::Downsample,
+                &source,
+                &halved.view,
+                pass,
+            )?;
+            source = halved.view;
+            pass.src_origin = [0, 0];
+            pass.src_size = pass.dst_size.map(|side| side as i32);
         }
 
-        Ok(encoder)
+        let [
+            EffectTexture { view: blurred, .. },
+            EffectTexture { view: across, .. },
+        ] = self.effect_level(plan.level)?;
+        pass.dst_size = pass.src_size.map(|side| side as f32);
+        pass.dst_texture_size = self.effect_level_size(plan.level)?;
+        for (direction, from, to) in [([1, 0], &source, &across), ([0, 1], &across, &blurred)] {
+            self.blur_pass(
+                encoder,
+                instance_offset,
+                queries,
+                globals,
+                BlurStep::Gaussian,
+                from,
+                to,
+                BlurPass { direction, ..pass },
+            )?;
+            pass.src_origin = [0, 0];
+        }
+        Ok(Blurred {
+            view: blurred,
+            size: pass.src_size,
+            scale: (1 << plan.level) as f32,
+        })
+    }
+
+    fn effect_level_size(&self, level: usize) -> Result<[f32; 2]> {
+        let textures = self
+            .effect_textures
+            .as_ref()
+            .context("blur textures missing")?;
+        Ok(textures.level_size(level).map(|side| side as f32))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        instance_offset: &mut u64,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        globals: &wgpu::BindGroup,
+        step: BlurStep,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        params: BlurPass,
+    ) -> Result<()> {
+        let params =
+            self.write_instance_binding("blur_pass_bind_group", instance_offset, &[params])?;
+        let image = self.create_texture_bind_group("blur_source_bind_group", source);
+        let pipelines = self
+            .resources()
+            .pipelines
+            .effects
+            .as_ref()
+            .context("blur pipelines missing")?;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("blur_pass"),
+            timestamp_writes: queries
+                .as_deref_mut()
+                .and_then(|queries| queries.timestamp_writes()),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_began(&mut pass);
+        }
+        pass.set_pipeline(match step {
+            BlurStep::Downsample => &pipelines.blur_downsample,
+            BlurStep::Gaussian => &pipelines.blur_gaussian,
+        });
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_bind_group(1, &params.bind_group, &[]);
+        pass.set_bind_group(2, &image, &[]);
+        pass.draw(0..4, 0..1);
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_ending(&mut pass);
+        }
+        Ok(())
+    }
+
+    fn draw_blur_composite(&self, blur: &BlurDraw, pass: &mut wgpu::RenderPass<'_>) -> Result<()> {
+        let pipelines = self
+            .resources()
+            .pipelines
+            .effects
+            .as_ref()
+            .context("blur pipelines missing")?;
+        pass.set_pipeline(&pipelines.blur_composite);
+        pass.set_bind_group(1, &blur.composite.bind_group, &[]);
+        pass.set_bind_group(2, &blur.image, &[]);
+        pass.draw(0..4, 0..1);
+        Ok(())
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -1739,17 +2501,7 @@ impl WgpuRendererCore {
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
         let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
-        for batch in scene.batches() {
-            let texture_id = match batch {
-                PrimitiveBatch::MonochromeSprites { texture_id, .. }
-                | PrimitiveBatch::SubpixelSprites { texture_id, .. }
-                | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
-                _ => continue,
-            };
-            if !texture_ids.contains(&texture_id) {
-                texture_ids.push(texture_id);
-            }
-        }
+        collect_atlas_textures(scene, &mut texture_ids);
 
         self.resources_mut()
             .atlas_texture_bind_groups
@@ -2721,12 +3473,13 @@ impl WgpuHeadlessRenderer {
     ) -> anyhow::Result<()> {
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
-        let view = self
-            .render_target
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
-            .view
-            .clone();
+        let (texture, view) = {
+            let target = self
+                .render_target
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
+            (target.texture.clone(), target.view.clone())
+        };
         #[cfg(feature = "bench-support")]
         let recorded_frame = self.gpu_frame_profiler.is_some() && time_on_gpu;
         #[cfg(feature = "bench-support")]
@@ -2745,7 +3498,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, self.background, queries);
+            .render_frame(scene, &texture, &view, size, self.background, queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {
@@ -2766,7 +3519,7 @@ impl WgpuHeadlessRenderer {
     ) -> anyhow::Result<()> {
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
-        let (width, height, view) = {
+        let (width, height, texture, view) = {
             let target = self
                 .render_target
                 .as_ref()
@@ -2774,6 +3527,7 @@ impl WgpuHeadlessRenderer {
             (
                 target.texture.width(),
                 target.texture.height(),
+                target.texture.clone(),
                 target.view.clone(),
             )
         };
@@ -2781,7 +3535,7 @@ impl WgpuHeadlessRenderer {
 
         let mut encoder =
             self.core
-                .render_frame_encoder(scene, &view, size, self.background, None)?;
+                .render_frame_encoder(scene, &texture, &view, size, self.background, None)?;
 
         let target = self
             .render_target
@@ -2839,9 +3593,7 @@ impl WgpuHeadlessRenderer {
             .map_err(|error| anyhow::anyhow!("Failed to wait for headless rendering: {error}"))?;
         receiver
             .recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|error| {
-                anyhow::anyhow!("Failed to receive headless mapping result: {error}")
-            })?
+            .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
             .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
 
         let is_rgba = self.core.target_format == wgpu::TextureFormat::Rgba8Unorm;
@@ -2874,8 +3626,8 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
                 let bytes_per_row = width
                     .checked_mul(4)
                     .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
-                let pixel_capacity =
-                    usize::try_from(u64::from(bytes_per_row) * u64::from(height)).map_err(|_| {
+                let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
+                    .map_err(|_| {
                         anyhow::anyhow!("Headless image size exceeds addressable memory")
                     })?;
                 let mut pixels = Vec::with_capacity(pixel_capacity);
@@ -3017,7 +3769,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "bench-support"))]
+    #[cfg(target_os = "linux")]
     fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         let bounds = Bounds {
             origin: Point {
@@ -3107,6 +3859,173 @@ mod tests {
         }
 
         assert!(renderer.take_gpu_stats()?.frame_times.is_empty());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rgb(image: &gpui::BgraImage, x: usize, y: usize) -> [u8; 3] {
+        let [blue, green, red, _] = image.pixels()[y * usize::from(image.size().width) + x];
+        [red, green, blue]
+    }
+
+    #[cfg(target_os = "linux")]
+    fn backdrop_blur(x: f32, width: f32, height: f32, blur_radius: f32) -> gpui::BackdropBlur {
+        let bounds = Bounds {
+            origin: Point {
+                x: x.into(),
+                y: 0f32.into(),
+            },
+            size: Size {
+                width: width.into(),
+                height: height.into(),
+            },
+        };
+        gpui::BackdropBlur {
+            order: 0,
+            blur_radius: blur_radius.into(),
+            bounds,
+            corner_radii: Corners::default(),
+            content_mask: ContentMask { bounds },
+            transformation: TransformationMatrix::unit(),
+            opacity: 1.,
+        }
+    }
+
+    /// Black on the left half, white on the right; the blur covers the middle half, and a
+    /// red square painted after it sits inside it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn backdrop_blur_blurs_only_what_is_drawn_before_it_under_its_box() -> anyhow::Result<()> {
+        // A radius wide enough to be blurred at a reduced size.
+        for blur_radius in [3., 12.] {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 64., 32., gpui::black()));
+            scene.insert_primitive(solid_quad(64., 0., 64., 32., gpui::white()));
+            scene.insert_primitive(backdrop_blur(32., 64., 32., blur_radius));
+            scene.insert_primitive(solid_quad(84., 12., 8., 8., gpui::red()));
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, device_size(128, 32))?;
+
+            let gray = |[red, green, blue]: [u8; 3]| {
+                assert!(
+                    red.abs_diff(green) <= 2 && green.abs_diff(blue) <= 2,
+                    "{red} {green} {blue}"
+                );
+                green
+            };
+            // Outside the box, nothing changes.
+            assert_eq!(rgb(&image, 31, 16), [0, 0, 0], "{blur_radius}");
+            assert_eq!(rgb(&image, 96, 16), [255, 255, 255], "{blur_radius}");
+            // The edge between black and white is blurred symmetrically.
+            let middle = gray(rgb(&image, 63, 26)) as i32 + gray(rgb(&image, 64, 26)) as i32;
+            assert!((middle - 255).abs() <= 6, "{blur_radius}: {middle}");
+            // The box's edges reflect what's inside, so no white reaches the black side.
+            assert!(gray(rgb(&image, 33, 16)) <= 4, "{blur_radius}");
+            assert!(gray(rgb(&image, 94, 26)) >= 251, "{blur_radius}");
+            // What's painted after the blur is drawn over it, not blurred into it.
+            assert_eq!(rgb(&image, 88, 16), [255, 0, 0], "{blur_radius}");
+            gray(rgb(&image, 94, 16));
+        }
+        Ok(())
+    }
+
+    /// A black square with a smaller one on it, in a layer blurred at half opacity over
+    /// white and clipped on the right, under a red square painted after it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn effect_layers_are_blurred_clipped_and_composited_as_one() -> anyhow::Result<()> {
+        for blur_radius in [3., 12.] {
+            let mut renderer = WgpuHeadlessRenderer::new()?;
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 128., 64., gpui::white()));
+            scene.push_effect_layer();
+            scene.insert_primitive(solid_quad(48., 16., 32., 32., gpui::black()));
+            scene.insert_primitive(solid_quad(56., 24., 16., 16., gpui::black()));
+            let clip = solid_quad(0., 0., 96., 64., gpui::black()).bounds;
+            scene.pop_effect_layer(gpui::LayerEffect {
+                blur_radius: blur_radius.into(),
+                opacity: 0.5,
+                content_mask: ContentMask { bounds: clip },
+            });
+            scene.insert_primitive(solid_quad(60., 28., 8., 8., gpui::red()));
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, device_size(128, 64))?;
+
+            assert_eq!(rgb(&image, 2, 2), [255, 255, 255], "{blur_radius}");
+            // The blur spreads past the square, evenly on both sides, and stops at the clip.
+            let [left, right] = [rgb(&image, 44, 32)[1], rgb(&image, 83, 32)[1]];
+            assert!(
+                left < 250 && left.abs_diff(right) <= 2,
+                "{blur_radius}: {left} {right}"
+            );
+            assert_eq!(rgb(&image, 97, 32), [255, 255, 255], "{blur_radius}");
+            // Painted after the layer, the red square is drawn over it, not blurred.
+            assert_eq!(rgb(&image, 64, 32), [255, 0, 0], "{blur_radius}");
+            if blur_radius == 3. {
+                // The squares' overlap is no darker: the layer is composited as one.
+                let overlap = rgb(&image, 58, 26)[1];
+                assert!(overlap.abs_diff(128) <= 2, "{overlap}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A blurred layer that runs past the target is as solid at the target's edge as in its
+    /// middle, while it still fades where it ends inside the target.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_blurred_layer_past_the_target_stays_solid_at_its_edges() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 32., gpui::white()));
+        scene.push_effect_layer();
+        scene.insert_primitive(solid_quad(-40., -40., 80., 112., gpui::black()));
+        let target = solid_quad(0., 0., 64., 32., gpui::black()).bounds;
+        scene.pop_effect_layer(gpui::LayerEffect {
+            blur_radius: 6f32.into(),
+            opacity: 1.,
+            content_mask: ContentMask { bounds: target },
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
+        for (x, y) in [(0, 0), (0, 31), (20, 16)] {
+            assert_eq!(rgb(&image, x, y), [0, 0, 0], "({x}, {y})");
+        }
+        let fading = rgb(&image, 40, 16)[0];
+        assert!(fading > 100 && fading < 155, "{fading}");
+        Ok(())
+    }
+
+    /// Only backdrop blurs and layers that draw something on the target end a pass.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_draws_nothing_on_the_target_doesnt_end_a_pass() {
+        let off_target = |x: f32| ContentMask {
+            bounds: solid_quad(x, 0., 16., 16., gpui::black()).bounds,
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(gpui::BackdropBlur {
+            content_mask: off_target(100.),
+            ..backdrop_blur(90., 20., 16., 4.)
+        });
+        scene.insert_primitive(backdrop_blur(0., 16., 16., 4.));
+        scene.finish();
+        let cursors =
+            WgpuRendererCore::pass_end_quad_cursors(&scene, true, true, device_size(64, 32));
+        assert_eq!(cursors.len(), 1);
+    }
+
+    /// A blur that isn't in the scene costs nothing and changes nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scenes_without_blurs_need_no_blur_textures() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 16., 16., gpui::red()));
+        scene.finish();
+        renderer.render_scene_to_image(&scene, device_size(16, 16))?;
+        assert!(renderer.core.effect_textures.is_none());
         Ok(())
     }
 

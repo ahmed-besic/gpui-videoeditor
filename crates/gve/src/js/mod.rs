@@ -1,6 +1,8 @@
-//! Runs a scene in QuickJS: oxc-transpiled modules from the project folder plus the embedded
-//! `gve` library, a deterministic host, and errors mapped back to the original sources.
+//! Runs a scene in QuickJS: oxc-transpiled modules from the project folder, npm packages from
+//! its `node_modules` (ES modules as is, CommonJS through a small `require`), the embedded `gve`
+//! library, a deterministic host, and errors mapped back to the original sources.
 
+mod packages;
 #[cfg(test)]
 mod tests;
 mod transpile;
@@ -11,20 +13,23 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rquickjs::{
-    CatchResultExt, CaughtError, Context, Ctx, Function, Module, Object, Persistent, Runtime,
-    Value,
+    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, JsLifetime, Module, Object,
+    Persistent, Runtime, Value,
+    context::EvalOptions,
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
 };
 use serde::Deserialize;
 
+use packages::{Cache, Kind};
 pub use transpile::declarations;
-use transpile::{LIBRARY, Transpiled, code_frame, transpile};
+use transpile::{CommonJsExports, LIBRARY, Transpiled, code_frame, is_module, transpile};
 
 use crate::tree::Node;
 
@@ -38,6 +43,9 @@ pub struct Meta {
     pub fps: f64,
     /// Seconds.
     pub duration: f64,
+    /// `motionBlur: { samples, shutter }`, for `gve render` and `gve frame`.
+    #[serde(rename = "motionBlur")]
+    pub motion_blur: Option<crate::render::MotionBlur>,
 }
 
 impl Meta {
@@ -59,12 +67,17 @@ impl Meta {
             self.duration.is_finite() && self.duration > 0.0,
             "meta.duration must be a positive number of seconds"
         );
+        if let Some(blur) = self.motion_blur {
+            blur.validate().context("meta.motionBlur")?;
+        }
         Ok(self)
     }
 }
 
 /// Wall-clock budget for loading the scene and for each frame; stops infinite loops.
 const BUDGET: Duration = Duration::from_secs(2);
+/// Loading big packages (mathjs) takes about a second here; slower machines get room.
+const LOAD_BUDGET: Duration = Duration::from_secs(10);
 const MEMORY_LIMIT_MB: usize = 512;
 
 pub struct Scene {
@@ -116,13 +129,20 @@ impl Scene {
         let (meta, frame, component, video) = context.with(|ctx| -> Result<_> {
             let print = Function::new(ctx.clone(), |line: String| eprintln!("[scene] {line}"))?;
             ctx.globals().set("__gve_print", print)?;
-            // The host module goes first, so determinism is in place before scene code runs.
+            // What bundlers inline for packages that check it; the rest of Node's `process`
+            // stays missing.
+            ctx.eval::<(), _>(
+                "globalThis.process = Object.freeze({ env: Object.freeze({ NODE_ENV: \"production\" }) });",
+            )?;
+            install_require(&ctx, &modules)?;
+            // The host module goes first, so determinism is in place before scene code (and
+            // packages, CommonJS included: they run where they're imported) runs.
             let entry = format!(
                 "import {{ frame }} from \"gve/host\";\nimport * as scene from {};\nexport {{ frame, scene }};\n",
                 serde_json::to_string(&format!("./{file}"))?
             );
             let entry_name = modules.0.root.join("<gve>").to_string_lossy().into_owned();
-            let module = budgeted(&deadline, || {
+            let module = budgeted(&deadline, LOAD_BUDGET, || {
                 Module::declare(ctx.clone(), entry_name, entry)
                     .and_then(Module::eval)
                     .and_then(|(module, done)| done.finish::<()>().map(|()| module))
@@ -131,7 +151,12 @@ impl Scene {
             .map_err(|(e, overran)| match modules.0.error.take() {
                 // Resolve/load failures reach QuickJS as generic errors; report the original.
                 Some(message) => anyhow!(message),
-                None => modules.failure(e, overran, &format!("loading {}", path.display())),
+                None if overran => anyhow!(
+                    "loading {} took longer than {}s: infinite loop?",
+                    path.display(),
+                    LOAD_BUDGET.as_secs()
+                ),
+                None => modules.failure(e, false, &format!("loading {}", path.display())),
             })?;
             let scene: Object = module.get("scene")?;
             let component = scene
@@ -173,12 +198,18 @@ impl Scene {
 
     /// Renders the scene at `t` seconds into its node tree.
     pub fn frame(&self, t: f64) -> Result<Node> {
+        self.subframe(t, t)
+    }
+
+    /// Renders the scene at `t` seconds as part of the output frame at `frame_t`: a motion blur
+    /// subframe. What's active (sequences, loops, transitions) follows `frame_t`.
+    pub fn subframe(&self, t: f64, frame_t: f64) -> Result<Node> {
         self.context.with(|ctx| {
             let frame = self.frame.clone().restore(&ctx)?;
             let component = self.component.clone().restore(&ctx)?;
             let video = self.video.clone().restore(&ctx)?;
-            let json: String = budgeted(&self.deadline, || {
-                frame.call((component, t, video)).catch(&ctx)
+            let json: String = budgeted(&self.deadline, BUDGET, || {
+                frame.call((component, t, video, frame_t)).catch(&ctx)
             })
             .map_err(|(e, overran)| self.modules.failure(e, overran, &format!("frame(t={t})")))?;
             serde_json::from_str(&json)
@@ -193,19 +224,37 @@ struct Modules(Rc<ModuleSet>);
 
 struct ModuleSet {
     root: PathBuf,
-    /// `root` with symlinks resolved: every imported file must be inside it.
+    /// `root` with symlinks resolved: every imported file must be inside it. Module names are
+    /// `root` joined with the path relative to it, symlinks resolved.
     real_root: PathBuf,
-    loaded: RefCell<HashMap<String, Transpiled>>,
+    /// The files modules were loaded from, for mapping errors back to their sources.
+    loaded: RefCell<HashMap<String, Arc<File>>>,
     /// The first resolve/load failure, reported as is (QuickJS only sees a generic error).
     error: RefCell<Option<String>>,
 }
 
-const EXTENSIONS: [&str; 4] = ["tsx", "ts", "jsx", "js"];
+const EXTENSIONS: [&str; 6] = ["tsx", "ts", "jsx", "js", "mjs", "cjs"];
 /// Imported as a default-exported string (subtitles, data, copy).
 const TEXT_EXTENSIONS: [&str; 5] = ["srt", "vtt", "txt", "csv", "md"];
 
+/// A project or package file, read and prepared once per process (again when it changes).
+enum File {
+    /// An ES module: transpiled, or a package's own JavaScript as is.
+    Module(Transpiled),
+    /// A CommonJS module: its source and what it exports, found statically.
+    CommonJs {
+        source: String,
+        exports: CommonJsExports,
+    },
+    Json(String),
+    /// Imported as a default-exported string.
+    Text(String),
+}
+
+static FILES: Cache<File> = Cache::new();
+
 impl Modules {
-    fn resolve_name(&self, base: &str, name: &str) -> Result<String, String> {
+    fn resolve_name(&self, base: &str, name: &str, kind: Kind) -> Result<String, String> {
         let library = |file: String| {
             let module = format!("gve:{file}");
             LIBRARY
@@ -222,16 +271,10 @@ impl Modules {
         if base.starts_with("gve:") {
             return library(name.trim_start_matches("./").into());
         }
-        if !name.starts_with("./") && !name.starts_with("../") {
-            return Err(if name.starts_with('/') {
-                format!(
-                    "{base}: can't import \"{name}\": use a path relative to the importing file"
-                )
-            } else {
-                format!(
-                    "{base}: can't import \"{name}\": only \"gve\" and relative paths can be imported"
-                )
-            });
+        if name.starts_with('/') {
+            return Err(format!(
+                "{base}: can't import \"{name}\": use a path relative to the importing file"
+            ));
         }
         let root = &self.0.root;
         let dir = Path::new(base)
@@ -239,35 +282,79 @@ impl Modules {
             .ok()
             .and_then(Path::parent)
             .unwrap_or(Path::new(""));
-        let file = normalize(&dir.join(name))
-            .map(|relative| root.join(relative))
-            .ok_or_else(|| {
-                format!("{base}: can't import \"{name}\": it's outside the project folder")
-            })?;
-        let with_extension = |ext: &str| {
-            let mut path = file.clone().into_os_string();
-            path.push(format!(".{ext}"));
-            PathBuf::from(path)
-        };
-        let found = std::iter::once(file.clone())
-            .chain(EXTENSIONS.map(with_extension))
-            .chain(EXTENSIONS.map(|ext| file.join(format!("index.{ext}"))))
-            .find(|candidate| candidate.is_file())
-            .ok_or_else(|| format!("{base}: can't find \"{name}\""))?;
-        if !fs::canonicalize(&found).is_ok_and(|real| real.starts_with(&self.0.real_root)) {
-            return Err(format!(
-                "{base}: can't import \"{name}\": it's outside the project folder"
-            ));
-        }
-        Ok(found.to_string_lossy().into_owned())
+        let outside =
+            || format!("{base}: can't import \"{name}\": it's outside the project folder");
+        let file =
+            if matches!(name, "." | "..") || name.starts_with("./") || name.starts_with("../") {
+                let file = normalize(&dir.join(name)).ok_or_else(outside)?;
+                probe(&root.join(file)).ok_or_else(|| format!("{base}: can't find \"{name}\""))?
+            } else {
+                self.package(base, dir, name, kind)?
+            };
+        // Symlinks (pnpm's `node_modules`) are followed, but only to files inside the project.
+        let real = fs::canonicalize(&file).map_err(|_| outside())?;
+        let relative = real
+            .strip_prefix(&self.0.real_root)
+            .map_err(|_| outside())?;
+        Ok(root.join(relative).to_string_lossy().into_owned())
     }
 
-    fn load_code(&self, name: &str) -> Result<String, String> {
-        if let Some(module) = LIBRARY.get(name) {
-            return Ok(module.code.clone());
+    /// The file a bare specifier names, from the nearest `node_modules` at or above the
+    /// importing file's folder, up to the project folder.
+    fn package(&self, base: &str, dir: &Path, name: &str, kind: Kind) -> Result<PathBuf, String> {
+        let needs = || {
+            let who = packages::owner(base).unwrap_or(base);
+            format!(
+                "{base}: GVE scenes run without Node or a browser: {who} needs \"{name}\"; use a DOM-free package"
+            )
+        };
+        if name.starts_with("node:") {
+            return Err(needs());
         }
+        let cant = |why: String| format!("{base}: can't import \"{name}\": {why}");
+        if name.starts_with('#') {
+            // The package.json `imports` of the importing file's package (or the project).
+            let scope = dir
+                .ancestors()
+                .map(|dir| self.0.root.join(dir))
+                .find(|dir| dir.join("package.json").is_file())
+                .ok_or_else(|| cant("there's no package.json above it with \"imports\"".into()))?;
+            let target = packages::import(&scope, name, kind).map_err(cant)?;
+            if target.starts_with('#') {
+                return Err(cant(format!("it maps to another import, \"{target}\"")));
+            }
+            if !target.starts_with("./") {
+                return self.package(base, dir, &target, kind);
+            }
+            let file = packages::inside(&scope, &target)
+                .ok_or_else(|| cant(format!("it maps to \"{target}\", outside its package")))?;
+            return probe(&file).ok_or_else(|| cant(format!("{} doesn't exist", file.display())));
+        }
+        let (package, subpath) =
+            packages::split(name).ok_or_else(|| format!("{base}: can't import \"{name}\""))?;
+        let Some(dir) = dir
+            .ancestors()
+            .filter(|dir| !dir.ends_with("node_modules"))
+            .map(|dir| self.0.root.join(dir).join("node_modules").join(package))
+            .find(|dir| dir.is_dir())
+        else {
+            return Err(if packages::is_builtin(package) {
+                needs()
+            } else {
+                format!(
+                    "{base}: can't find the package \"{package}\": run `npm install {package}` in the project folder"
+                )
+            });
+        };
+        let entry = packages::entry(&dir, &subpath, kind).map_err(cant)?;
+        probe(&entry).ok_or_else(|| cant(format!("{} doesn't exist", entry.display())))
+    }
+
+    /// A module's file, read and prepared (cached per process).
+    fn file(&self, name: &str) -> Result<Arc<File>, String> {
+        let path = Path::new(name);
         // Extensions match case-insensitively (`NOTES.TXT`, `Title.TSX`).
-        let ext = Path::new(name)
+        let ext = path
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default()
@@ -280,20 +367,113 @@ impl Modules {
                 TEXT_EXTENSIONS.join(", .")
             ));
         }
-        let source = fs::read_to_string(name).map_err(|e| format!("{name}: {e}"))?;
-        if ext == "json" {
-            serde_json::from_str::<serde::de::IgnoredAny>(&source)
-                .map_err(|e| format!("{name}: {e}"))?;
-            return Ok(format!("export default {source};"));
+        let in_package = path.components().any(|c| c.as_os_str() == "node_modules");
+        let real = path.strip_prefix(&self.0.root).map_or_else(
+            |_| path.to_path_buf(),
+            |relative| self.0.real_root.join(relative),
+        );
+        let common_js = |source: String| {
+            // A `#!` line becomes a comment, keeping line numbers.
+            let source = match source.strip_prefix("#!") {
+                Some(rest) => format!("//{rest}"),
+                None => source,
+            };
+            let exports = CommonJsExports::scan(&source);
+            File::CommonJs { source, exports }
+        };
+        FILES.get(&real, |source| {
+            Ok(match ext {
+                "json" => {
+                    serde_json::from_str::<serde::de::IgnoredAny>(&source)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                    File::Json(source)
+                }
+                "cjs" => common_js(source),
+                // Packages' JavaScript runs as written. A `.js` file is an ES module under
+                // `"type": "module"`, or when it has `import`/`export` (like bundlers decide).
+                "mjs" if in_package => File::Module(Transpiled::verbatim(source)),
+                "js" if in_package && (packages::is_module_scope(path) || is_module(&source)) => {
+                    File::Module(Transpiled::verbatim(source))
+                }
+                "js" if in_package => common_js(source),
+                ext if TEXT_EXTENSIONS.contains(&ext) => File::Text(source),
+                _ => File::Module(transpile(name, &source)?),
+            })
+        })
+    }
+
+    /// A module's code, and whether it runs a CommonJS module (it needs `import.meta.require`).
+    fn load_code(&self, name: &str) -> Result<(String, bool), String> {
+        if let Some(module) = LIBRARY.get(name) {
+            return Ok((module.code.clone(), false));
         }
-        if TEXT_EXTENSIONS.contains(&ext) {
-            let text = serde_json::to_string(&source).map_err(|e| format!("{name}: {e}"))?;
-            return Ok(format!("export default {text};"));
+        let file = self.file(name)?;
+        let common_js = matches!(&*file, File::CommonJs { .. });
+        let code = match &*file {
+            File::Module(module) => {
+                let code = module.code.clone();
+                self.0.loaded.borrow_mut().insert(name.into(), file.clone());
+                code
+            }
+            File::CommonJs { .. } => self.common_js(name),
+            File::Json(json) => format!("export default {json};"),
+            File::Text(text) => {
+                let text = serde_json::to_string(text).map_err(|e| format!("{name}: {e}"))?;
+                format!("export default {text};")
+            }
+        };
+        Ok((code, common_js))
+    }
+
+    /// An ES module that runs a CommonJS module where it's imported (`import.meta.require`, set
+    /// by the loader). `module.exports` is the default export (its `default` when it's a
+    /// transpiled ES module marked `__esModule`, like bundlers do); the names a static scan
+    /// finds are named exports.
+    fn common_js(&self, name: &str) -> String {
+        let mut names = Vec::new();
+        self.exported_names(name, &mut Vec::new(), &mut names);
+        names.retain(|name| {
+            is_identifier(name) && !matches!(name.as_str(), "default" | "__esModule")
+        });
+        names.sort();
+        names.dedup();
+        let mut code = String::from(
+            "const m = import.meta.require();\nexport default m != null && m.__esModule ? m.default : m;\n",
+        );
+        if !names.is_empty() {
+            let list = |f: &dyn Fn(usize, &str) -> String| {
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| f(i, name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            code.push_str(&format!(
+                "const {{ {} }} = m ?? {{}};\nexport {{ {} }};\n",
+                list(&|i, name| format!("{name}: _{i}")),
+                list(&|i, name| format!("_{i} as {name}"))
+            ));
         }
-        let module = transpile(name, &source)?;
-        let code = module.code.clone();
-        self.0.loaded.borrow_mut().insert(name.into(), module);
-        Ok(code)
+        code
+    }
+
+    /// The names CommonJS module `name` exports, following its re-exports.
+    fn exported_names(&self, name: &str, seen: &mut Vec<String>, names: &mut Vec<String>) {
+        if seen.iter().any(|s| s == name) {
+            return;
+        }
+        seen.push(name.into());
+        let Ok(file) = self.file(name) else { return };
+        let File::CommonJs { exports, .. } = &*file else {
+            return;
+        };
+        names.extend(exports.names.iter().cloned());
+        for specifier in &exports.reexports {
+            if let Ok(target) = self.resolve_name(name, specifier, Kind::Require) {
+                self.exported_names(&target, seen, names);
+            }
+        }
     }
 
     fn remember<T>(&self, result: Result<T, String>) -> Result<T, String> {
@@ -308,7 +488,15 @@ impl Modules {
     fn with_module<R>(&self, name: &str, f: impl FnOnce(&Transpiled) -> R) -> Option<R> {
         match LIBRARY.get(name) {
             Some(module) => Some(f(module)),
-            None => self.0.loaded.borrow().get(name).map(f),
+            None => self
+                .0
+                .loaded
+                .borrow()
+                .get(name)
+                .and_then(|file| match &**file {
+                    File::Module(module) => Some(f(module)),
+                    _ => None,
+                }),
         }
     }
 
@@ -332,9 +520,31 @@ impl Modules {
         let name = exception
             .get::<_, String>("name")
             .unwrap_or_else(|_| "Error".into());
-        let mut message = format!("{name}: {}", exception.message().unwrap_or_default());
+        let text = exception.message().unwrap_or_default();
+        let stack = exception.stack().unwrap_or_default();
+        let mut message = format!("{name}: {text}");
+        // A package that reaches for the DOM or Node (`window`, `document`, `process`, …).
+        if name == "ReferenceError"
+            && let Some(global) = text.strip_suffix(" is not defined")
+            && let Some(package) = stack.lines().next().and_then(packages::owner)
+        {
+            message = format!(
+                "GVE scenes run without Node or a browser: {package} needs `{global}`; use a DOM-free package\n{message}"
+            );
+        }
+        // A named import the static scan of a CommonJS module didn't find.
+        if let Some((export, module)) = text
+            .strip_prefix("Could not find export '")
+            .and_then(|rest| rest.split_once("' in module '"))
+            .and_then(|(export, rest)| Some((export, rest.strip_suffix('\'')?)))
+            && matches!(self.file(module).as_deref(), Ok(File::CommonJs { .. }))
+        {
+            message.push_str(&format!(
+                "\n{module} is CommonJS and doesn't visibly export `{export}`: import its default export and read `{export}` from it"
+            ));
+        }
         let mut frame = None;
-        for line in exception.stack().unwrap_or_default().lines() {
+        for line in stack.lines() {
             let (mapped, location) = self.map_stack_line(line);
             match location {
                 // Library frames below project code are the resolver's internals: noise.
@@ -395,7 +605,7 @@ impl Resolver for Modules {
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        self.remember(self.resolve_name(base, name))
+        self.remember(self.resolve_name(base, name, Kind::Import))
             .map_err(|message| rquickjs::Error::new_resolving_message(base, name, message))
     }
 }
@@ -407,11 +617,155 @@ impl Loader for Modules {
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        let code = self
+        let (code, common_js) = self
             .remember(self.load_code(name))
             .map_err(|message| rquickjs::Error::new_loading_message(name, message))?;
-        Module::declare(ctx.clone(), name, code)
+        let module = Module::declare(ctx.clone(), name, code)?;
+        if common_js {
+            let name = name.to_string();
+            let require = Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>| -> rquickjs::Result<Value<'js>> {
+                    let load = ctx.userdata::<Require>().map(|require| require.0.clone());
+                    let load = load.ok_or_else(|| {
+                        Exception::throw_internal(&ctx, "the CommonJS runtime isn't installed")
+                    })?;
+                    load.call((name.clone(),))
+                },
+            )?;
+            module.meta()?.set("require", require)?;
+        }
+        Ok(module)
     }
+}
+
+/// Runs CommonJS modules: `module`, `exports`, `require` (with `require.resolve`) for
+/// relative and bare names, and `global`. The cache hands out partly filled `exports` in a
+/// cycle, like Node; a module that throws is dropped from it.
+const COMMON_JS: &str = r#"(resolve, compile) => {
+  const cache = new Map();
+  const load = (name) => {
+    let module = cache.get(name);
+    if (module) return module.exports;
+    const require = (specifier) => load(resolve(name, specifier));
+    require.resolve = (specifier) => resolve(name, specifier);
+    module = { id: name, filename: name, exports: {}, loaded: false, require };
+    cache.set(name, module);
+    try {
+      compile(name).call(module.exports, module.exports, require, module, name, name.slice(0, name.lastIndexOf("/")), globalThis);
+    } catch (error) {
+      cache.delete(name);
+      throw error;
+    }
+    module.loaded = true;
+    return module.exports;
+  };
+  return load;
+}"#;
+
+/// The CommonJS runtime's `load(name)`. Kept in the runtime's userdata, out of scene code's
+/// reach: only the loader's CommonJS wrappers call it, through their `import.meta`.
+struct Require<'js>(Function<'js>);
+
+// SAFETY: `Require` holds nothing but a `'js` value.
+unsafe impl<'js> JsLifetime<'js> for Require<'js> {
+    type Changed<'to> = Require<'to>;
+}
+
+fn install_require<'js>(ctx: &Ctx<'js>, modules: &Modules) -> Result<()> {
+    let resolver = modules.clone();
+    let resolve = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, from: String, name: String| {
+            resolver
+                .resolve_name(&from, &name, Kind::Require)
+                .map_err(|e| Exception::throw_message(&ctx, &e))
+        },
+    )?;
+    let loader = modules.clone();
+    let compile = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Function<'js>> {
+            let throw = |message: String| Exception::throw_message(&ctx, &message);
+            let file = loader.file(&name).map_err(throw)?;
+            let body = match &*file {
+                File::CommonJs { source, .. } => source.clone(),
+                File::Json(json) => format!("module.exports = {json};"),
+                File::Module(_) => return required_module(&ctx, &name),
+                File::Text(_) => return Err(throw(format!("{name}: can't require() a text file"))),
+            };
+            let mut options = EvalOptions::default();
+            options.strict = false;
+            options.filename = Some(name);
+            ctx.eval_with_options(
+                format!(
+                    "(function (exports, require, module, __filename, __dirname, global) {{{body}\n}})"
+                ),
+                options,
+            )
+        },
+    )?;
+    let make: Function = ctx.eval(COMMON_JS)?;
+    let load: Function = make.call((resolve, compile))?;
+    ctx.store_userdata(Require(load))
+        .map_err(|_| anyhow!("the CommonJS runtime is already installed"))?;
+    Ok(())
+}
+
+/// `require()` of an ES module: evaluates it now (or reuses it), and `module.exports` is its
+/// namespace. So a package that's imported and required is one instance.
+fn required_module<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
+    let file = Path::new(name)
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let specifier = serde_json::to_string(&format!("./{file}")).unwrap_or_default();
+    let (module, done) = Module::declare(
+        ctx.clone(),
+        format!("{name}?require"),
+        format!("import * as ns from {specifier};\nexport {{ ns }};\n"),
+    )?
+    .eval()?;
+    done.finish::<()>()?;
+    let namespace: Object = module.get("ns")?;
+    let wrap: Function =
+        ctx.eval("(ns) => function (exports, require, module) { module.exports = ns; }")?;
+    wrap.call((namespace,))
+}
+
+/// `file` itself or with a code or `.json` extension, else the entry its package.json names
+/// (`require("./lib")`), else its `index` file.
+fn probe(file: &Path) -> Option<PathBuf> {
+    let extensions = || EXTENSIONS.into_iter().chain(["json"]);
+    let as_file = |file: &Path| {
+        std::iter::once(file.to_path_buf())
+            .chain(extensions().map(|ext| {
+                let mut path = file.as_os_str().to_owned();
+                path.push(format!(".{ext}"));
+                PathBuf::from(path)
+            }))
+            .find(|candidate| candidate.is_file())
+    };
+    let index = |dir: &Path| {
+        extensions()
+            .map(|ext| dir.join(format!("index.{ext}")))
+            .find(|candidate| candidate.is_file())
+    };
+    as_file(file)
+        .or_else(|| {
+            let main = packages::folder_main(file)?;
+            as_file(&main).or_else(|| index(&main))
+        })
+        .or_else(|| index(file))
+}
+
+/// Whether `key` can be an export name: an identifier (reserved words are fine there).
+fn is_identifier(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Lexically resolves `.` and `..`; `None` if the path is absolute or climbs above its start.
@@ -435,9 +789,10 @@ fn normalize(path: &Path) -> Option<PathBuf> {
 /// Runs `f` under the time budget. On failure, also says whether the budget ran out.
 fn budgeted<T, E>(
     deadline: &Cell<Option<Instant>>,
+    budget: Duration,
     f: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, (E, bool)> {
-    let end = Instant::now() + BUDGET;
+    let end = Instant::now() + budget;
     deadline.set(Some(end));
     let result = f();
     deadline.set(None);

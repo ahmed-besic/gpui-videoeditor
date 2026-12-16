@@ -1,8 +1,8 @@
 use gpui::{
     AlignContent, AlignItems, BoxShadow, ColorSpace, Display, FlexDirection, FontStyle, FontWeight,
     GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Length, Overflow, Position, Rgba,
-    StyleRefinement, TextAlign, TextOverflow, UnderlineStyle, WhiteSpace, linear_color_stop,
-    linear_gradient, point, px, relative,
+    StyleRefinement, TextAlign, TextOverflow, TextShadow, UnderlineStyle, WhiteSpace,
+    linear_color_stop, linear_gradient, point, px, relative,
 };
 use serde_json::{Map, Value, json};
 
@@ -192,6 +192,32 @@ fn classes_map_to_the_whole_refinement() {
                 inset: false,
             };
             s.box_shadow = Some(vec![layer(20., 12.5, -5.), layer(8., 5., -6.)]);
+        }),
+        // Blur radii are CSS `blur()` lengths, the Gaussian's standard deviation.
+        ("blur-xl backdrop-blur-[10px]", |s, _, _| {
+            s.blur = Some(px(24.));
+            s.backdrop_blur = Some(px(10.));
+        }),
+        ("blur backdrop-blur-none", |s, _, _| {
+            s.blur = Some(px(8.));
+            s.backdrop_blur = Some(px(0.));
+        }),
+        // A text shadow's color replaces each layer's color, and its blur is halved like a
+        // box shadow's.
+        ("text-shadow-lg text-shadow-red-500/50", |s, red, _| {
+            let layer = |y: f32, blur: f32| TextShadow {
+                color: Hsla { a: 0.5, ..red },
+                offset: point(px(0.), px(y)),
+                blur_radius: px(blur),
+            };
+            s.text.text_shadow = Some(vec![layer(1., 1.), layer(3., 1.), layer(4., 4.)]);
+        }),
+        ("text-shadow-[0_2px_8px_black]", |s, _, _| {
+            s.text.text_shadow = Some(vec![TextShadow {
+                color: gpui::black(),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(4.),
+            }]);
         }),
     ];
     for (class, build) in cases {
@@ -396,6 +422,9 @@ fn style_object_overrides_classes() {
             "lineHeight": 1.2,
             "letterSpacing": "0.05em",
             "boxShadow": "0 10px 30px rgba(0,0,0,0.5), inset 0 1px 0 #ffffff",
+            "blur": 3.5,
+            "backdropBlur": "12px",
+            "textShadow": "0 1px 4px #000, 2px 2px #f00",
         })),
     );
     assert_eq!(p.diagnostics, []);
@@ -413,6 +442,18 @@ fn style_object_overrides_classes() {
     assert_eq!(shadows.len(), 2);
     // A 30px CSS blur is a 15px GPUI sigma.
     assert_eq!((shadows[0].blur_radius, shadows[1].inset), (px(15.), true));
+    assert_eq!((s.blur, s.backdrop_blur), (Some(px(3.5)), Some(px(12.))));
+    let text_shadows = s.text.text_shadow.as_ref().unwrap();
+    assert_eq!(
+        text_shadows
+            .iter()
+            .map(|t| (t.offset, t.blur_radius))
+            .collect::<Vec<_>>(),
+        [
+            (point(px(0.), px(1.)), px(2.)),
+            (point(px(2.), px(2.)), px(0.))
+        ]
+    );
 }
 
 #[test]
@@ -452,6 +493,31 @@ fn unsupported_input_explains_itself() {
         ("w-banana", json!({}), "w-banana", "spacing number"),
         ("animate-spin", json!({}), "animate-spin", "animate with t"),
         ("border", json!({}), "border", "border-<color>"),
+        (
+            "backdrop-saturate-150",
+            json!({}),
+            "backdrop-saturate-150",
+            "blur",
+        ),
+        (
+            "text-shadow-sky-300",
+            json!({}),
+            "text-shadow-sky-300",
+            "text-shadow-lg",
+        ),
+        ("blur-[2em]", json!({}), "blur-[2em]", "[10px]"),
+        (
+            "",
+            json!({ "filter": "blur(4px)" }),
+            "style.filter: \"blur(4px)\"",
+            "blur key",
+        ),
+        (
+            "",
+            json!({ "textShadow": "0 0 2px 4px #f00" }),
+            "style.textShadow: \"0 0 2px 4px #f00\"",
+            "spread",
+        ),
         (
             "",
             json!({ "zIndex": 2 }),
