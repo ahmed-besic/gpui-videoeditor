@@ -1580,6 +1580,24 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     ) -> Result<()> {
         anyhow::bail!("render_to_pixels not implemented for this platform")
     }
+
+    /// Starts rendering the given scene and reading it back, without waiting; collect the
+    /// pixels with [`Self::read_submitted_pixels`]. Up to two frames can be in flight, so the
+    /// GPU renders one while the caller works on the previous one.
+    #[cfg(any(test, feature = "test-support"))]
+    fn submit_to_pixels(&self, _scene: &Scene) -> Result<()> {
+        anyhow::bail!("submit_to_pixels not implemented for this platform")
+    }
+
+    /// Waits for the oldest frame passed to [`Self::submit_to_pixels`] and invokes `callback`
+    /// with its mapped pixel buffer, like [`Self::render_to_pixels`].
+    #[cfg(any(test, feature = "test-support"))]
+    fn read_submitted_pixels(
+        &self,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("read_submitted_pixels not implemented for this platform")
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.
@@ -1601,6 +1619,21 @@ pub trait PlatformHeadlessRenderer {
         _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
     ) -> Result<()> {
         anyhow::bail!("render_scene_with not implemented for this renderer")
+    }
+
+    /// Render a scene and start reading it back without waiting. Up to two frames can be in
+    /// flight; [`Self::read_submitted_scene`] collects them in order.
+    fn submit_scene_readback(&mut self, _scene: &Scene, _size: Size<DevicePixels>) -> Result<()> {
+        anyhow::bail!("submit_scene_readback not implemented for this renderer")
+    }
+
+    /// Wait for the oldest frame passed to [`Self::submit_scene_readback`] and invoke
+    /// `callback` with its mapped readback buffer, like [`Self::render_scene_with`].
+    fn read_submitted_scene(
+        &mut self,
+        _callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        anyhow::bail!("read_submitted_scene not implemented for this renderer")
     }
 
     /// Render a scene to an offscreen target without reading the result back.

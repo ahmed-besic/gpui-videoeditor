@@ -187,6 +187,24 @@ impl HeadlessAppContext {
         app.update_window(window, |_, window, _| window.render_to_pixels(&mut f))?
     }
 
+    /// Starts capturing a screenshot without waiting for the GPU. Up to two can be in flight;
+    /// [`Self::read_submitted_screenshot`] collects them in order.
+    pub fn submit_screenshot(&mut self, window: AnyWindowHandle) -> Result<()> {
+        let mut app = self.app.borrow_mut();
+        app.update_window(window, |_, window, _| window.submit_to_pixels())?
+    }
+
+    /// Waits for the oldest screenshot passed to [`Self::submit_screenshot`] and passes its
+    /// mapped pixel buffer to `f`, like [`Self::capture_screenshot_with`].
+    pub fn read_submitted_screenshot(
+        &mut self,
+        window: AnyWindowHandle,
+        mut f: impl FnMut(&[u8], u32, u32, u32, bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut app = self.app.borrow_mut();
+        app.update_window(window, |_, window, _| window.read_submitted_pixels(&mut f))?
+    }
+
     /// Returns the text system.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system

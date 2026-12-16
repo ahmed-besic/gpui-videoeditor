@@ -3534,12 +3534,23 @@ struct HeadlessReadbackBuffer {
     padded_bytes_per_row: u32,
 }
 
+/// A frame copied into `readback_buffers[slot]` whose mapping hasn't been read yet.
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+struct PendingReadback {
+    slot: usize,
+    submission: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 pub struct WgpuHeadlessRenderer {
     context: WgpuContext,
     core: WgpuRendererCore,
     render_target: Option<HeadlessRenderTarget>,
-    readback_buffer: Option<HeadlessReadbackBuffer>,
+    /// Two buffers, so one frame can be read back while the GPU renders the next.
+    readback_buffers: [Option<HeadlessReadbackBuffer>; 2],
+    /// Submitted frames, oldest first; at most one per buffer.
+    pending_readbacks: std::collections::VecDeque<PendingReadback>,
     /// What each frame starts from: opaque black, or transparent with `with_transparent_background`.
     background: wgpu::Color,
     observed_error_generation: u64,
@@ -3781,7 +3792,8 @@ impl WgpuHeadlessRenderer {
             context,
             core,
             render_target: None,
-            readback_buffer: None,
+            readback_buffers: [None, None],
+            pending_readbacks: std::collections::VecDeque::new(),
             background: wgpu::Color::BLACK,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
@@ -3796,9 +3808,13 @@ impl WgpuHeadlessRenderer {
         self
     }
 
-    fn ensure_readback_buffer(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
-        if self
-            .readback_buffer
+    fn ensure_readback_buffer(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<()> {
+        if self.readback_buffers[slot]
             .as_ref()
             .is_some_and(|rb| rb.width == width && rb.height == height)
         {
@@ -3828,7 +3844,7 @@ impl WgpuHeadlessRenderer {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-        self.readback_buffer = Some(HeadlessReadbackBuffer {
+        self.readback_buffers[slot] = Some(HeadlessReadbackBuffer {
             buffer,
             width,
             height,
@@ -3939,14 +3955,31 @@ impl WgpuHeadlessRenderer {
         Ok(())
     }
 
-    /// Renders `scene` and copies the render target into the reusable readback buffer in one
-    /// submission, waits for completion, and passes the mapped buffer directly to `callback`.
+    /// Renders `scene`, waits for it, and passes the mapped readback buffer to `callback`.
     fn render_and_read_with(
         &mut self,
         scene: &Scene,
         size: Size<DevicePixels>,
         callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.pending_readbacks.is_empty(),
+            "read submitted frames before rendering synchronously"
+        );
+        self.submit_and_read_later(scene, size)?;
+        self.read_submitted_with(callback)
+    }
+
+    /// Renders `scene` and copies the render target into a free readback buffer in one
+    /// submission, then starts mapping it without waiting.
+    fn submit_and_read_later(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<()> {
+        let slot = (0..2)
+            .find(|slot| self.pending_readbacks.iter().all(|p| p.slot != *slot))
+            .ok_or_else(|| anyhow::anyhow!("read a submitted frame before submitting another"))?;
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
         let (width, height, texture, view) = {
@@ -3961,25 +3994,18 @@ impl WgpuHeadlessRenderer {
                 target.view.clone(),
             )
         };
-        self.ensure_readback_buffer(width, height)?;
+        self.ensure_readback_buffer(slot, width, height)?;
 
         let mut encoder =
             self.core
                 .render_frame_encoder(scene, &texture, &view, size, self.background, None)?;
 
-        let target = self
-            .render_target
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let readback = self
-            .readback_buffer
+        let readback = self.readback_buffers[slot]
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless readback buffer was not created"))?;
-        let padded_bytes_per_row = readback.padded_bytes_per_row;
-
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &target.texture,
+                texture: &texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -3988,7 +4014,7 @@ impl WgpuHeadlessRenderer {
                 buffer: &readback.buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(padded_bytes_per_row),
+                    bytes_per_row: Some(readback.padded_bytes_per_row),
                     rows_per_image: Some(height),
                 },
             },
@@ -4004,7 +4030,7 @@ impl WgpuHeadlessRenderer {
             .queue
             .submit(std::iter::once(encoder.finish()))
             .context("headless readback submission did not start")?;
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, mapped) = std::sync::mpsc::channel();
         readback
             .buffer
             .slice(..)
@@ -4013,28 +4039,51 @@ impl WgpuHeadlessRenderer {
                     log::error!("Headless readback receiver was dropped before mapping completed");
                 }
             });
+        self.pending_readbacks.push_back(PendingReadback {
+            slot,
+            submission,
+            mapped,
+        });
+        Ok(())
+    }
+
+    /// Waits for the oldest submitted frame and passes its mapped readback buffer to `callback`.
+    fn read_submitted_with(
+        &mut self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let pending = self
+            .pending_readbacks
+            .pop_front()
+            .ok_or_else(|| anyhow::anyhow!("no submitted frame to read"))?;
         self.core
             .resources
             .device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: Some(pending.submission),
                 timeout: Some(std::time::Duration::from_secs(30)),
             })
             .map_err(|error| anyhow::anyhow!("Failed to wait for headless rendering: {error}"))?;
-        receiver
+        pending
+            .mapped
             .recv_timeout(std::time::Duration::from_secs(30))
             .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
             .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
 
         let is_rgba = self.core.target_format == wgpu::TextureFormat::Rgba8Unorm;
         let gpu_error = self.check_gpu_errors();
-        let readback = self
-            .readback_buffer
+        let readback = self.readback_buffers[pending.slot]
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless readback buffer was not created"))?;
         let result = gpu_error.and_then(|()| {
             let mapped_data = readback.buffer.slice(..).get_mapped_range()?;
-            callback(&mapped_data, width, height, padded_bytes_per_row, is_rgba)
+            callback(
+                &mapped_data,
+                readback.width,
+                readback.height,
+                readback.padded_bytes_per_row,
+                is_rgba,
+            )
         });
         readback.buffer.unmap();
         result
@@ -4090,6 +4139,21 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         self.render_and_read_with(scene, size, callback)
+    }
+
+    fn submit_scene_readback(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<()> {
+        self.submit_and_read_later(scene, size)
+    }
+
+    fn read_submitted_scene(
+        &mut self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.read_submitted_with(callback)
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {

@@ -3448,6 +3448,24 @@ impl Window {
             .render_to_pixels(&self.rendered_frame.scene, callback)
     }
 
+    /// Starts rendering the current frame's scene and reading it back, without waiting for the
+    /// GPU. [`Self::read_submitted_pixels`] collects submitted frames in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn submit_to_pixels(&self) -> anyhow::Result<()> {
+        self.platform_window
+            .submit_to_pixels(&self.rendered_frame.scene)
+    }
+
+    /// Waits for the oldest frame passed to [`Self::submit_to_pixels`] and invokes `callback`
+    /// with its mapped readback buffer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn read_submitted_pixels(
+        &self,
+        callback: &mut dyn FnMut(&[u8], u32, u32, u32, bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.platform_window.read_submitted_pixels(callback)
+    }
+
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
     #[cfg(feature = "bench-support")]
