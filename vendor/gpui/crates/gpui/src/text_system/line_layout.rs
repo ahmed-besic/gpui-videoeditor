@@ -442,7 +442,7 @@ impl LineLayout {
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let plan = self.wrap_plan(text, scratch);
-        self.wrap(&plan, wrap_width, max_lines)
+        self.wrap(&plan, wrap_width, max_lines).0
     }
 
     fn wrap_plan(&self, text: &str, scratch: &mut WrapScratch) -> Box<[Break]> {
@@ -479,12 +479,14 @@ impl LineLayout {
                 plan.push(Break::Continuation);
                 continue;
             }
-            let byte = text.as_bytes()[index];
+            if text.as_bytes()[index] == b' ' {
+                plan.push(Break::Space);
+                continue;
+            }
             let mut choice = Break::Emergency;
-            if byte != b' '
-                && current_segment
-                    .as_ref()
-                    .is_none_or(|segment| !segment.contains(&index))
+            if current_segment
+                .as_ref()
+                .is_none_or(|segment| !segment.contains(&index))
             {
                 // Detect transitions between line-break segments rather than matching glyph
                 // indices directly, to accommodate RTL text. Workaround for the lack of complete
@@ -506,15 +508,21 @@ impl LineLayout {
         plan.into_boxed_slice()
     }
 
+    /// The wrap boundaries, and the width of the spaces hanging at the end of the row before each.
     fn wrap(
         &self,
         plan: &[Break],
         wrap_width: Pixels,
         max_lines: Option<usize>,
-    ) -> SmallVec<[WrapBoundary; 1]> {
+    ) -> (SmallVec<[WrapBoundary; 1]>, SmallVec<[Pixels; 1]>) {
         use super::line_wrapper::WrapState;
 
         let mut boundaries = SmallVec::new();
+        let mut hangs = SmallVec::new();
+        // Where the spaces before the current glyph start, and the width of those before the
+        // preferred break.
+        let mut spaces_start = None;
+        let mut preferred_hang = Pixels::ZERO;
         let mut wrapping = WrapState::new(WrapBoundary {
             run_ix: 0,
             glyph_ix: 0,
@@ -534,23 +542,31 @@ impl LineLayout {
             })
             .peekable();
         while let Some((boundary, choice, x)) = glyphs.next() {
+            // The spaces just before this glyph, which hang if a row ends here.
+            let hang = spaces_start.map_or(Pixels::ZERO, |start| x - start);
+            spaces_start = match choice {
+                Break::Space => spaces_start.or(Some(x)),
+                _ => None,
+            };
             if choice == Break::Preferred {
                 wrapping.prefer((boundary, x));
+                preferred_hang = hang;
             }
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
-            while let Some((boundary, _)) = wrapping.next_break((boundary, x), next_x, wrap_width) {
+            while let Some((at, _)) = wrapping.next_break((boundary, x), next_x, wrap_width) {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)
                 {
-                    return boundaries;
+                    return (boundaries, hangs);
                 }
 
-                boundaries.push(boundary);
+                boundaries.push(at);
+                hangs.push(if at == boundary { hang } else { preferred_hang });
             }
         }
 
-        boundaries
+        (boundaries, hangs)
     }
 }
 
@@ -565,6 +581,10 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// The width of the spaces at the end of the row before each wrap boundary. They hang past
+    /// the row's end, so alignment and the row's width leave them out.
+    pub hangs: SmallVec<[Pixels; 1]>,
 }
 
 /// A boundary at which a line was wrapped
@@ -592,17 +612,21 @@ pub struct VisualRow<'a> {
     layout: &'a LineLayout,
     start: Option<WrapBoundary>,
     end: Option<WrapBoundary>,
+    /// The width of the spaces hanging at its end.
+    hang: Pixels,
 }
 
 impl<'a> VisualRow<'a> {
     fn rows(
         layout: &'a LineLayout,
         boundaries: &'a [WrapBoundary],
+        hangs: &'a [Pixels],
     ) -> impl ExactSizeIterator<Item = Self> {
         (0..boundaries.len() + 1).map(move |i| Self {
             layout,
             start: i.checked_sub(1).map(|previous| boundaries[previous]),
             end: boundaries.get(i).copied(),
+            hang: hangs.get(i).copied().unwrap_or_default(),
         })
     }
 
@@ -635,12 +659,13 @@ impl<'a> VisualRow<'a> {
             .map_or(self.layout.len, |at| self.layout.glyph(at).index)
     }
 
-    /// Returns the row's actual advance, independent of the wrapping constraint.
+    /// Returns the row's actual advance, independent of the wrapping constraint, without the
+    /// spaces hanging at its end.
     pub fn width(self) -> Pixels {
         let end = self
             .end
             .map_or(self.layout.width, |at| self.layout.glyph(at).position.x);
-        (end.min(self.layout.width) - self.start_x()).max(Pixels::ZERO)
+        (end.min(self.layout.width) - self.start_x() - self.hang).max(Pixels::ZERO)
     }
 }
 
@@ -658,6 +683,7 @@ impl<'a> PlacedRow<'a> {
                 layout,
                 start: None,
                 end: None,
+                hang: Pixels::ZERO,
             },
             origin,
             start_x: Pixels::ZERO,
@@ -720,7 +746,7 @@ impl<'a> PlacedRow<'a> {
 impl WrappedLineLayout {
     /// Iterates visual rows, including one row for an empty line.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = VisualRow<'_>> {
-        VisualRow::rows(&self.unwrapped_layout, &self.wrap_boundaries)
+        VisualRow::rows(&self.unwrapped_layout, &self.wrap_boundaries, &self.hangs)
     }
 
     /// Returns the number of visual rows.
@@ -825,6 +851,7 @@ impl WrappedLineLayout {
             align,
             available_width,
         )
+        .with_hangs(&self.hangs)
     }
 
     /// The index corresponding to a given position in this layout for the given line height.
@@ -865,6 +892,7 @@ impl WrappedLineLayout {
 pub struct PlacedLine<'a> {
     pub(super) layout: &'a LineLayout,
     boundaries: &'a [WrapBoundary],
+    hangs: &'a [Pixels],
     pub(super) origin: Point<Pixels>,
     pub(super) line_height: Pixels,
     align: TextAlign,
@@ -882,6 +910,7 @@ impl<'a> PlacedLine<'a> {
         Self {
             layout,
             boundaries,
+            hangs: &[],
             origin: Point::default(),
             line_height,
             align,
@@ -894,6 +923,12 @@ impl<'a> PlacedLine<'a> {
         self
     }
 
+    /// Leaves the spaces hanging at the end of each wrapped row out of its alignment.
+    fn with_hangs(mut self, hangs: &'a [Pixels]) -> Self {
+        self.hangs = hangs;
+        self
+    }
+
     fn row_y(self, ix: usize) -> Pixels {
         self.origin.y + self.line_height * ix
     }
@@ -903,7 +938,7 @@ impl<'a> PlacedLine<'a> {
     }
 
     pub(super) fn rows(self) -> impl ExactSizeIterator<Item = PlacedRow<'a>> {
-        VisualRow::rows(self.layout, self.boundaries)
+        VisualRow::rows(self.layout, self.boundaries, self.hangs)
             .enumerate()
             .map(move |(ix, row)| {
                 let x = match self.align {
@@ -1042,6 +1077,8 @@ enum Break {
     Continuation,
     Emergency,
     Preferred,
+    /// A space: an emergency break, like other glyphs, that hangs at the end of a row.
+    Space,
 }
 
 struct CachedLine {
@@ -1056,7 +1093,7 @@ impl CachedLine {
         width: Pixels,
         max_lines: Option<usize>,
         scratch: &RefCell<WrapScratch>,
-    ) -> SmallVec<[WrapBoundary; 1]> {
+    ) -> (SmallVec<[WrapBoundary; 1]>, SmallVec<[Pixels; 1]>) {
         let line = &self.layout;
         if max_lines == Some(1)
             || (line.width <= width
@@ -1066,7 +1103,7 @@ impl CachedLine {
                     .flat_map(|run| &run.glyphs)
                     .all(|glyph| glyph.position.x <= width))
         {
-            return SmallVec::new();
+            return Default::default();
         }
         let plan = self
             .plan
@@ -1238,13 +1275,16 @@ impl LineLayoutCache {
                 runs,
                 None,
                 |line| {
-                    let wrap_boundaries = wrap_width.map_or_else(SmallVec::new, |width| {
-                        line.wrap_boundaries(&text, width, max_lines, &self.wrap_scratch)
-                    });
+                    let (wrap_boundaries, hangs) = wrap_width
+                        .map(|width| {
+                            line.wrap_boundaries(&text, width, max_lines, &self.wrap_scratch)
+                        })
+                        .unwrap_or_default();
                     Arc::new(WrappedLineLayout {
                         unwrapped_layout: line.layout.clone(),
                         wrap_boundaries,
                         wrap_width,
+                        hangs,
                     })
                 },
             );
@@ -1821,6 +1861,7 @@ mod tests {
                 },
             ]),
             wrap_width: Some(px(10.)),
+            hangs: SmallVec::new(),
         };
         let line_height = px(20.);
         let at_width_in_second_row = point(width - px(20.), line_height + px(1.));
@@ -1870,6 +1911,7 @@ mod tests {
             unwrapped_layout: Arc::new(layout),
             wrap_boundaries,
             wrap_width: Some(px(width)),
+            hangs: SmallVec::new(),
         }
     }
 
@@ -2142,6 +2184,7 @@ mod tests {
                 wrap_boundaries: line.compute_wrap_boundaries(&text, width, None, &mut WrapScratch::default()),
                 unwrapped_layout: Arc::new(line),
                 wrap_width: Some(width),
+                hangs: SmallVec::new(),
             };
             let mut source_rows = vec![0; cells.len()];
             for (i, &(logical, index)) in order.iter().enumerate() {
@@ -2256,6 +2299,7 @@ mod tests {
                     wrap_boundaries: line.compute_wrap_boundaries(&text, Pixels::ZERO, None, &mut scratch),
                     unwrapped_layout: Arc::new(line),
                     wrap_width: Some(Pixels::ZERO),
+                    hangs: SmallVec::new(),
                 };
                 prop_assert_eq!(layout.source_breaks().collect_vec(), &breaks[..]);
                 prop_assert_eq!(layout.row_count(), groups.len());

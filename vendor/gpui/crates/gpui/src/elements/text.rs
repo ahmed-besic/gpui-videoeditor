@@ -1661,6 +1661,7 @@ mod tests {
                     },
                 ],
                 wrap_width: Some(px(20.)),
+                hangs: SmallVec::new(),
             }),
             text: text.into(),
             decoration_runs: Vec::new(),
