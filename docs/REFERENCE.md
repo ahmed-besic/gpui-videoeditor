@@ -67,6 +67,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 
 Limits:
 - Gradients have at most 4 stops; radial ones are CSS's default ellipse (no `circle` or sizes); no conic gradients or background images (use an absolute `<img>` with `object-cover`).
+- **Glows:** a radial gradient reaches its last stop at the box's corners, so `bg-radial from-sky-400 to-transparent` still shows the box's edges (as in CSS). End it early for a soft glow: `bg-radial from-sky-400 to-transparent to-70%`.
 - Clips are rectangles: `overflow-hidden` ignores rounded corners, and on a rotated or 3D-turned element clips to its bounding box (`rotated-clip`).
 - No filters besides blur, no blend modes, masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
 - A blurred element is clipped after it's blurred, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box.
