@@ -180,17 +180,9 @@ impl Worker {
         self.scene = None;
         let loaded = Scene::load(&self.path).and_then(|scene| {
             let size = [scene.meta.width, scene.meta.height];
-            match &mut self.renderer {
-                Some((renderer, old_size)) if !assets => {
-                    if *old_size != size {
-                        renderer.resize(size[0], size[1], self.want.scale)?;
-                        *old_size = size;
-                    }
-                }
-                _ => {
-                    self.renderer = None;
-                    self.renderer = Some((Renderer::new(scene.meta, &self.project, false)?, size));
-                }
+            if assets || !matches!(&self.renderer, Some((_, s)) if *s == size) {
+                self.renderer = None;
+                self.renderer = Some((Renderer::new(scene.meta, &self.project, false)?, size));
             }
             Ok(scene)
         });

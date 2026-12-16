@@ -367,6 +367,25 @@ fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
             .status
             .success()
     );
+
+    // A missing video on the last tile renders as an error tile without failing the sheet.
+    let broken = dir.scene(
+        r#"export const meta = { width: 320, height: 180, fps: 30, duration: 4 }
+           export default ({ t }: { t: number }) => (
+             <div class="size-full bg-slate-900 text-white">
+               {t > 3.5 ? <video src="missing.mp4" class="size-full" /> : <div>ok</div>}
+             </div>
+           )"#,
+    );
+    let broken_out = dir.0.join("broken-sheet.png");
+    let broken_out = broken_out.to_str().unwrap();
+    let output = gve(&["sheet", &broken, "--at", "0,3.8", "-o", broken_out]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(Path::new(broken_out).is_file());
 }
 
 #[test]

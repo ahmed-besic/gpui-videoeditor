@@ -454,6 +454,9 @@ impl Renderer {
         if self.scale == scale {
             return;
         }
+        // Clear the previous tree so the resize callback triggered by a scale change doesn't
+        // redraw a stale frame.
+        self.root.update(&mut self.cx, |root, _| root.tree = None);
         self.scale = scale;
         self.cx.simulate_window_scale_factor_change(self.window, scale);
     }
@@ -461,8 +464,14 @@ impl Renderer {
     /// Resizes the renderer's window and sets its scale factor, reusing the GPU context and fonts.
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
         let canvas = size(width as f32, height as f32);
-        self.cx
-            .update(|cx| cx.global_mut::<Assets>().set_canvas(canvas));
+        // Clear the previous tree and any failure before resizing: `simulate_window_scale_factor_change`
+        // triggers a redraw, which must not repaint a stale (possibly failing) tile.
+        self.root.update(&mut self.cx, |root, _| root.tree = None);
+        self.cx.update(|cx| {
+            let assets = cx.global_mut::<Assets>();
+            assets.take_failure();
+            assets.set_canvas(canvas);
+        });
         self.cx
             .update_window(self.window, |_, window, _| window.resize(canvas.map(px)))?;
         self.scale = scale;
