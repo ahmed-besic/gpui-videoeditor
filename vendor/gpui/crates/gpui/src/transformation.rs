@@ -25,7 +25,7 @@ pub struct TransformationMatrix {
     /// A point's `w` at the origin; one unless it projects.
     pub w: f32,
     /// Keeps the size a multiple of 8 bytes, as shaders lay it out.
-    pub pad: f32,
+    pad: f32,
 }
 
 impl PartialEq for TransformationMatrix {

@@ -4176,12 +4176,13 @@ mod tests {
                 bottom: 32.0.into(),
                 left: 33.0.into(),
             },
-            transformation: TransformationMatrix {
-                rotation_scale: [[34.0, 35.0], [36.0, 37.0]],
-                translation: [38.0, 39.0],
-                perspective: [40.0, 41.0],
-                w: 42.0,
-                pad: 43.0,
+            transformation: {
+                let mut transformation = TransformationMatrix::unit();
+                transformation.rotation_scale = [[34.0, 35.0], [36.0, 37.0]];
+                transformation.translation = [38.0, 39.0];
+                transformation.perspective = [40.0, 41.0];
+                transformation.w = 42.0;
+                transformation
             },
             pad: [0; 2],
         };
@@ -4240,7 +4241,7 @@ mod tests {
                 40.0_f32.to_bits(),
                 41.0_f32.to_bits(),
                 42.0_f32.to_bits(),
-                43.0_f32.to_bits(),
+                0,
                 0,
                 0,
             ]
