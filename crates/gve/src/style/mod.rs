@@ -21,7 +21,7 @@ use gpui::{
 };
 use serde_json::{Map, Value};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Parsed {
     pub refinement: StyleRefinement,
     pub transform: Transform,
@@ -178,9 +178,19 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+#[cfg(test)]
 pub fn parse(class: &str, style: &Map<String, Value>) -> Parsed {
-    let mut parsed = class::parse(class);
-    object::apply(&mut parsed, style);
+    finish(parse_class(class), class, style)
+}
+
+pub fn parse_class(class: &str) -> Parsed {
+    class::parse(class)
+}
+
+pub fn finish(mut parsed: Parsed, class: &str, style: &Map<String, Value>) -> Parsed {
+    if !style.is_empty() {
+        object::apply(&mut parsed, style);
+    }
     // Tailwind v4 borders default to currentColor, which we only know if this element sets it.
     let s = &mut parsed.refinement;
     let w = &s.border_widths;

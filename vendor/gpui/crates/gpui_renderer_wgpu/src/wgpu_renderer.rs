@@ -1,5 +1,5 @@
 use crate::wgpu_effects::{
-    BlurComposite, BlurPass, BlurPlan, EffectPipelines, EffectTexture, EffectTextures,
+    BlurComposite, BlurPass, BlurPlan, EffectPipelines, EffectTexture, EffectTextures, MAX_LEVEL,
     mirrored_edges,
 };
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
@@ -190,10 +190,11 @@ struct Blurred {
     scale: f32,
 }
 
-/// What draws a blurred image back into a scene.
+/// What draws one or more blurred images back into a scene.
 struct BlurDraw {
     composite: InstanceBinding,
     image: wgpu::BindGroup,
+    count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -220,14 +221,160 @@ fn collect_atlas_textures(scene: &Scene, texture_ids: &mut SmallVec<[AtlasTextur
     }
 }
 
-/// What ends a pass to be drawn offscreen.
-#[derive(Clone, Copy)]
-enum Offscreen<'a> {
-    Layer(&'a EffectLayer),
-    Backdrop(&'a BackdropBlur),
+/// One backdrop blur placed inside a batched offscreen run.
+struct BatchedBackdrop<'a> {
+    blur: &'a BackdropBlur,
+    /// Pixels read from the render target (`[left, top, right, bottom]`).
+    read_region: [i32; 4],
+    /// Pixels written to the render target (clipped by `content_mask`).
+    write_region: [i32; 4],
+    plan: BlurPlan,
+    /// Size at each level `0..=plan.level`.
+    level_sizes: [[i32; 2]; MAX_LEVEL + 1],
+    /// Destination origin in `effect_level(level)[0]` (for `level >= 1`) or `effect_level(0)[1]`
+    /// (for `level == 0` horizontal pass).
+    level_origins: [[i32; 2]; MAX_LEVEL + 1],
+    /// Destination origin in `batch_atlas` when a multi-blur run spans multiple levels.
+    atlas_origin: [i32; 2],
 }
 
-/// The part of a batch `offscreen_items` reads; batches aren't `Clone`.
+#[derive(Clone, Copy)]
+struct ShelfPacker {
+    max_w: i32,
+    max_h: i32,
+    x: i32,
+    y: i32,
+    row_h: i32,
+}
+
+impl ShelfPacker {
+    fn new([max_w, max_h]: [u32; 2]) -> Self {
+        Self {
+            max_w: max_w as i32,
+            max_h: max_h as i32,
+            x: 0,
+            y: 0,
+            row_h: 0,
+        }
+    }
+
+    fn alloc(&mut self, [w, h]: [i32; 2]) -> Option<[i32; 2]> {
+        let x = if self.x == 0 { 0 } else { self.x + 1 };
+        if x + w <= self.max_w && self.y + h <= self.max_h {
+            self.x = x + w;
+            self.row_h = self.row_h.max(h);
+            return Some([x, self.y]);
+        }
+        let next_y = if self.row_h == 0 {
+            self.y
+        } else {
+            self.y + self.row_h + 1
+        };
+        if w <= self.max_w && next_y + h <= self.max_h {
+            self.x = w;
+            self.y = next_y;
+            self.row_h = h;
+            return Some([0, next_y]);
+        }
+        None
+    }
+}
+
+fn regions_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+fn level_dims(size: Size<DevicePixels>, level: usize) -> [u32; 2] {
+    [size.width.0, size.height.0].map(|side| (side as u32).div_ceil(1 << level))
+}
+
+/// Partitions a batch's drawable backdrop blurs into runs of mutually non-overlapping blurs
+/// that fit into the scratch textures, so each run costs only one render-pass break.
+fn backdrop_blur_runs<'a>(
+    backdrops: &'a [BackdropBlur],
+    size: Size<DevicePixels>,
+) -> SmallVec<[SmallVec<[BatchedBackdrop<'a>; 4]>; 2]> {
+    let mut runs: SmallVec<[SmallVec<[BatchedBackdrop<'a>; 4]>; 2]> = SmallVec::new();
+    let new_packers = || {
+        let levels = std::array::from_fn(|l| ShelfPacker::new(level_dims(size, l)));
+        let atlas = ShelfPacker::new(level_dims(size, 0));
+        (levels, atlas)
+    };
+    let (mut level_packers, mut atlas_packer) = new_packers();
+    let mut current: SmallVec<[BatchedBackdrop<'a>; 4]> = SmallVec::new();
+
+    for blur in backdrops {
+        let bounds = backdrop_bounds(blur);
+        let Some(write_region) = pixel_region(bounds.intersect(&blur.content_mask.bounds), size)
+        else {
+            continue;
+        };
+        let Some(read_region) = pixel_region(bounds, size) else {
+            continue;
+        };
+        let plan = BlurPlan::new(blur.blur_radius.0);
+        let mut level_sizes = [[0; 2]; MAX_LEVEL + 1];
+        level_sizes[0] = [
+            read_region[2] - read_region[0],
+            read_region[3] - read_region[1],
+        ];
+        for l in 1..=plan.level {
+            level_sizes[l] = level_sizes[l - 1].map(|s| (s as u32).div_ceil(2) as i32);
+        }
+
+        let try_place = |levels: &mut [ShelfPacker; MAX_LEVEL + 1], atlas: &mut ShelfPacker| {
+            let mut next_levels = *levels;
+            let mut next_atlas = *atlas;
+            let mut origins = [[0; 2]; MAX_LEVEL + 1];
+            if plan.level == 0 {
+                origins[0] = next_levels[0].alloc(level_sizes[0])?;
+            } else {
+                for l in 1..=plan.level {
+                    origins[l] = next_levels[l].alloc(level_sizes[l])?;
+                }
+            }
+            let atlas_origin = next_atlas.alloc(level_sizes[plan.level])?;
+            *levels = next_levels;
+            *atlas = next_atlas;
+            Some((origins, atlas_origin))
+        };
+
+        let overlaps = current
+            .iter()
+            .any(|prev| regions_overlap(read_region, prev.write_region));
+        let placed = if !overlaps {
+            try_place(&mut level_packers, &mut atlas_packer)
+        } else {
+            None
+        };
+        let (level_origins, atlas_origin) = match placed {
+            Some(p) => p,
+            None => {
+                if !current.is_empty() {
+                    runs.push(std::mem::take(&mut current));
+                    (level_packers, atlas_packer) = new_packers();
+                }
+                // A single blur always fits in fresh target-sized packers.
+                try_place(&mut level_packers, &mut atlas_packer).unwrap_or(([[0; 2]; MAX_LEVEL + 1], [0, 0]))
+            }
+        };
+        current.push(BatchedBackdrop {
+            blur,
+            read_region,
+            write_region,
+            plan,
+            level_sizes,
+            level_origins,
+            atlas_origin,
+        });
+    }
+    if !current.is_empty() {
+        runs.push(current);
+    }
+    runs
+}
+
+/// The part of a batch `encode_scene` and `pass_end_quad_cursors` inspect; batches aren't `Clone`.
 enum OffscreenBatch {
     Layers(Range<usize>),
     Backdrops(Range<usize>),
@@ -242,37 +389,15 @@ fn offscreen_batch(batch: &PrimitiveBatch) -> OffscreenBatch {
     }
 }
 
-/// The backdrop blurs and effect layers of a batch that are drawn: those the target can
-/// draw and that draw something on it.
-fn offscreen_items<'a>(
+/// Drawable effect layers of a batch.
+fn drawable_effect_layers<'a>(
     scene: &'a Scene,
-    batch: &OffscreenBatch,
-    can_blur: bool,
-    can_draw_layers: bool,
+    range: Range<usize>,
     size: Size<DevicePixels>,
-) -> impl Iterator<Item = Offscreen<'a>> + use<'a> {
-    let (layers, backdrops) = match batch {
-        OffscreenBatch::Layers(range) if can_draw_layers => {
-            (&scene.effect_layers[range.clone()], &[][..])
-        }
-        OffscreenBatch::Backdrops(range) if can_blur => {
-            (&[][..], &scene.backdrop_blurs[range.clone()])
-        }
-        _ => (&[][..], &[][..]),
-    };
-    let draws = move |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
-        pixel_region(bounds.intersect(&mask), size).is_some()
-    };
-    layers
-        .iter()
-        .filter(move |layer| draws(layer.bounds, layer.effect.content_mask.bounds))
-        .map(Offscreen::Layer)
-        .chain(
-            backdrops
-                .iter()
-                .filter(move |blur| draws(backdrop_bounds(blur), blur.content_mask.bounds))
-                .map(Offscreen::Backdrop),
-        )
+) -> impl Iterator<Item = &'a EffectLayer> + use<'a> {
+    scene.effect_layers[range].iter().filter(move |layer| {
+        pixel_region(layer.bounds.intersect(&layer.effect.content_mask.bounds), size).is_some()
+    })
 }
 
 /// The bounds of a backdrop blur's transformed box, which it reads.
@@ -1926,48 +2051,81 @@ impl WgpuRendererCore {
                 PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => {}
             }
 
-            // Each backdrop blur or effect layer ends the pass to draw offscreen, then is
-            // composited at the start of the next, after its share of opaque quads.
-            for item in offscreen_items(scene, &batch_copy, can_blur, can_draw_layers, size) {
-                Self::end_pass(pass, queries);
-                let composite = match item {
-                    Offscreen::Layer(layer) => {
-                        self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?
+            // Each effect layer or non-overlapping run of backdrop blurs ends the pass to draw
+            // offscreen, then is composited at the start of the next, after its share of opaque
+            // quads.
+            match batch_copy {
+                OffscreenBatch::Layers(range) if can_draw_layers => {
+                    for layer in drawable_effect_layers(scene, range, size) {
+                        Self::end_pass(pass, queries);
+                        let composite = self.draw_effect_layer(
+                            encoder, frame, queries, layer, size, nesting,
+                        )?;
+                        pass_index += 1;
+                        pass = self.begin_scene_pass(
+                            encoder,
+                            target_view,
+                            &depth_view,
+                            wgpu::LoadOp::Load,
+                            globals,
+                            queries,
+                        );
+                        self.draw_instances(
+                            &bindings.quads,
+                            &self.resources().pipelines.opaque_quads,
+                            opaque_quads(pass_index),
+                            &mut pass,
+                        );
+                        pass.set_viewport(
+                            0.0,
+                            0.0,
+                            viewport_width,
+                            viewport_height,
+                            minimum_depth,
+                            maximum_depth,
+                        );
+                        self.draw_blur_composite(&composite, &mut pass)?;
                     }
-                    Offscreen::Backdrop(blur) => self.blur_backdrop(
-                        encoder,
-                        &mut frame.instance_offset,
-                        queries,
-                        globals,
-                        blur,
-                        target,
-                        size,
-                    )?,
-                };
-                pass_index += 1;
-                pass = self.begin_scene_pass(
-                    encoder,
-                    target_view,
-                    &depth_view,
-                    wgpu::LoadOp::Load,
-                    globals,
-                    queries,
-                );
-                self.draw_instances(
-                    &bindings.quads,
-                    &self.resources().pipelines.opaque_quads,
-                    opaque_quads(pass_index),
-                    &mut pass,
-                );
-                pass.set_viewport(
-                    0.0,
-                    0.0,
-                    viewport_width,
-                    viewport_height,
-                    minimum_depth,
-                    maximum_depth,
-                );
-                self.draw_blur_composite(&composite, &mut pass)?;
+                }
+                OffscreenBatch::Backdrops(range) if can_blur => {
+                    for run in backdrop_blur_runs(&scene.backdrop_blurs[range], size) {
+                        Self::end_pass(pass, queries);
+                        let composite = self.blur_backdrop_run(
+                            encoder,
+                            &mut frame.instance_offset,
+                            queries,
+                            globals,
+                            &run,
+                            target,
+                            size,
+                        )?;
+                        pass_index += 1;
+                        pass = self.begin_scene_pass(
+                            encoder,
+                            target_view,
+                            &depth_view,
+                            wgpu::LoadOp::Load,
+                            globals,
+                            queries,
+                        );
+                        self.draw_instances(
+                            &bindings.quads,
+                            &self.resources().pipelines.opaque_quads,
+                            opaque_quads(pass_index),
+                            &mut pass,
+                        );
+                        pass.set_viewport(
+                            0.0,
+                            0.0,
+                            viewport_width,
+                            viewport_height,
+                            minimum_depth,
+                            maximum_depth,
+                        );
+                        self.draw_blur_composite(&composite, &mut pass)?;
+                    }
+                }
+                _ => {}
             }
         }
         Self::end_pass(pass, queries);
@@ -2034,7 +2192,7 @@ impl WgpuRendererCore {
             && target.usage().contains(wgpu::TextureUsages::COPY_SRC)
     }
 
-    /// How many quads are drawn before each backdrop blur and effect layer that ends a pass.
+    /// How many quads are drawn before each backdrop blur run and effect layer that ends a pass.
     fn pass_end_quad_cursors(
         scene: &Scene,
         can_blur: bool,
@@ -2050,9 +2208,16 @@ impl WgpuRendererCore {
             if let PrimitiveBatch::Quads(range) = &batch {
                 quad_cursor += range.len() as u32;
             }
-            let batch = offscreen_batch(&batch);
-            let items = offscreen_items(scene, &batch, can_blur, can_draw_layers, size).count();
-            cursors.extend(std::iter::repeat_n(quad_cursor, items));
+            let breaks = match offscreen_batch(&batch) {
+                OffscreenBatch::Layers(range) if can_draw_layers => {
+                    drawable_effect_layers(scene, range, size).count()
+                }
+                OffscreenBatch::Backdrops(range) if can_blur => {
+                    backdrop_blur_runs(&scene.backdrop_blurs[range], size).len()
+                }
+                _ => 0,
+            };
+            cursors.extend(std::iter::repeat_n(quad_cursor, breaks));
         }
         cursors
     }
@@ -2140,6 +2305,7 @@ impl WgpuRendererCore {
             region_size: region_size.map(|side| side as f32),
             level_scale,
             opacity: layer.effect.opacity,
+            atlas_origin: [0., 0.],
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(
@@ -2148,6 +2314,7 @@ impl WgpuRendererCore {
                 &[composite],
             )?,
             image: self.create_texture_bind_group("layer_image_bind_group", &image),
+            count: 1,
         })
     }
 
@@ -2177,6 +2344,233 @@ impl WgpuRendererCore {
             .as_mut()
             .context("blur textures missing")?;
         Ok(textures.level(&device, level).clone())
+    }
+
+    fn effect_batch_atlas(&mut self) -> Result<EffectTexture> {
+        let device = self.resources.device.clone();
+        let textures = self
+            .effect_textures
+            .as_mut()
+            .context("blur textures missing")?;
+        Ok(textures.batch_atlas(&device).clone())
+    }
+
+    /// Copies and blurs a run of mutually non-overlapping backdrop blurs in one offscreen trip,
+    /// returning a single instanced composite draw.
+    #[allow(clippy::too_many_arguments)]
+    fn blur_backdrop_run(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        instance_offset: &mut u64,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        globals: &wgpu::BindGroup,
+        run: &[BatchedBackdrop<'_>],
+        target: &wgpu::Texture,
+        size: Size<DevicePixels>,
+    ) -> Result<BlurDraw> {
+        if let [only] = run {
+            return self.blur_backdrop(
+                encoder,
+                instance_offset,
+                queries,
+                globals,
+                only.blur,
+                target,
+                size,
+            );
+        }
+
+        let [copy, _] = self.effect_level(0)?;
+        for item in run {
+            let [left, top, right, bottom] = item.read_region;
+            let origin = wgpu::Origin3d {
+                x: left as u32,
+                y: top as u32,
+                z: 0,
+            };
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: target,
+                    mip_level: 0,
+                    origin,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &copy.texture,
+                    mip_level: 0,
+                    origin,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: (right - left) as u32,
+                    height: (bottom - top) as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        let max_level = run.iter().map(|i| i.plan.level).max().unwrap_or(0);
+        let shared_level = run
+            .first()
+            .map(|first| first.plan.level)
+            .filter(|&l| l > 0 && run.iter().all(|i| i.plan.level == l));
+
+        let mut passes: SmallVec<[BlurPass; 8]> = SmallVec::new();
+        for level in 1..=max_level {
+            let [src, _] = self.effect_level(level - 1)?;
+            let [dst, _] = self.effect_level(level)?;
+            let dst_texture_size = self.effect_level_size(level)?;
+            passes.clear();
+            for item in run.iter().filter(|i| i.plan.level >= level) {
+                let src_origin = if level == 1 {
+                    [item.read_region[0], item.read_region[1]]
+                } else {
+                    item.level_origins[level - 1]
+                };
+                passes.push(BlurPass {
+                    dst_size: item.level_sizes[level].map(|s| s as f32),
+                    dst_texture_size,
+                    src_origin,
+                    src_size: item.level_sizes[level - 1],
+                    direction: [0, 0],
+                    sigma: item.plan.sigma,
+                    radius: item.plan.radius(),
+                    edges: mirrored_edges([true; 4]),
+                    dst_origin: item.level_origins[level],
+                    pad: 0,
+                });
+            }
+            if !passes.is_empty() {
+                self.blur_passes(
+                    encoder,
+                    instance_offset,
+                    queries,
+                    globals,
+                    BlurStep::Downsample,
+                    &src.view,
+                    &dst.view,
+                    &passes,
+                )?;
+            }
+        }
+
+        let (result_view, result_texture_size) = match shared_level {
+            Some(level) => {
+                let [res, _] = self.effect_level(level)?;
+                (res.view, self.effect_level_size(level)?)
+            }
+            None => (self.effect_batch_atlas()?.view, self.effect_level_size(0)?),
+        };
+
+        for level in 0..=max_level {
+            let [src_level, across] = self.effect_level(level)?;
+            let level_tex_size = self.effect_level_size(level)?;
+            passes.clear();
+            for item in run.iter().filter(|i| i.plan.level == level) {
+                let src_origin = if level == 0 {
+                    [item.read_region[0], item.read_region[1]]
+                } else {
+                    item.level_origins[level]
+                };
+                passes.push(BlurPass {
+                    dst_size: item.level_sizes[level].map(|s| s as f32),
+                    dst_texture_size: level_tex_size,
+                    src_origin,
+                    src_size: item.level_sizes[level],
+                    direction: [1, 0],
+                    sigma: item.plan.sigma,
+                    radius: item.plan.radius(),
+                    edges: mirrored_edges([true; 4]),
+                    dst_origin: item.level_origins[level],
+                    pad: 0,
+                });
+            }
+            if passes.is_empty() {
+                continue;
+            }
+            self.blur_passes(
+                encoder,
+                instance_offset,
+                queries,
+                globals,
+                BlurStep::Gaussian,
+                &src_level.view,
+                &across.view,
+                &passes,
+            )?;
+
+            passes.clear();
+            for item in run.iter().filter(|i| i.plan.level == level) {
+                let dst_origin = if shared_level.is_some() {
+                    item.level_origins[level]
+                } else {
+                    item.atlas_origin
+                };
+                passes.push(BlurPass {
+                    dst_size: item.level_sizes[level].map(|s| s as f32),
+                    dst_texture_size: result_texture_size,
+                    src_origin: item.level_origins[level],
+                    src_size: item.level_sizes[level],
+                    direction: [0, 1],
+                    sigma: item.plan.sigma,
+                    radius: item.plan.radius(),
+                    edges: mirrored_edges([true; 4]),
+                    dst_origin,
+                    pad: 0,
+                });
+            }
+            self.blur_passes(
+                encoder,
+                instance_offset,
+                queries,
+                globals,
+                BlurStep::Gaussian,
+                &across.view,
+                &result_view,
+                &passes,
+            )?;
+        }
+
+        let composites: SmallVec<[BlurComposite; 8]> = run
+            .iter()
+            .map(|item| {
+                let blur = item.blur;
+                let atlas_origin = if shared_level.is_some() {
+                    item.level_origins[item.plan.level]
+                } else {
+                    item.atlas_origin
+                };
+                BlurComposite {
+                    bounds: bounds_array(blur.bounds),
+                    content_mask: bounds_array(blur.content_mask.bounds),
+                    corner_radii: [
+                        blur.corner_radii.top_left.0,
+                        blur.corner_radii.top_right.0,
+                        blur.corner_radii.bottom_right.0,
+                        blur.corner_radii.bottom_left.0,
+                    ],
+                    rotation_scale: blur.transformation.rotation_scale,
+                    translation: blur.transformation.translation,
+                    perspective: blur.transformation.perspective,
+                    w: blur.transformation.w,
+                    pad: 0.,
+                    region_origin: [item.read_region[0] as f32, item.read_region[1] as f32],
+                    region_size: item.level_sizes[item.plan.level].map(|side| side as f32),
+                    level_scale: (1 << item.plan.level) as f32,
+                    opacity: blur.opacity,
+                    atlas_origin: atlas_origin.map(|side| side as f32),
+                }
+            })
+            .collect();
+        Ok(BlurDraw {
+            composite: self.write_instance_binding(
+                "blur_composite_bind_group",
+                instance_offset,
+                &composites,
+            )?,
+            image: self.create_texture_bind_group("blurred_bind_group", &result_view),
+            count: composites.len() as u32,
+        })
     }
 
     /// Copies what is drawn under `blur` out of `target` and blurs it, returning what draws
@@ -2249,6 +2643,7 @@ impl WgpuRendererCore {
             region_size: blurred.size.map(|side| side as f32),
             level_scale: blurred.scale,
             opacity: blur.opacity,
+            atlas_origin: [0., 0.],
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(
@@ -2257,6 +2652,7 @@ impl WgpuRendererCore {
                 &[composite],
             )?,
             image: self.create_texture_bind_group("blurred_bind_group", &blurred.view),
+            count: 1,
         })
     }
 
@@ -2284,7 +2680,8 @@ impl WgpuRendererCore {
             sigma: plan.sigma,
             radius: plan.radius(),
             edges,
-            pad: [0; 3],
+            dst_origin: [0, 0],
+            pad: 0,
         };
         let mut source = source.clone();
         for level in 1..=plan.level {
@@ -2352,8 +2749,32 @@ impl WgpuRendererCore {
         target: &wgpu::TextureView,
         params: BlurPass,
     ) -> Result<()> {
+        self.blur_passes(
+            encoder,
+            instance_offset,
+            queries,
+            globals,
+            step,
+            source,
+            target,
+            &[params],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_passes(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        instance_offset: &mut u64,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+        globals: &wgpu::BindGroup,
+        step: BlurStep,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        passes: &[BlurPass],
+    ) -> Result<()> {
         let params =
-            self.write_instance_binding("blur_pass_bind_group", instance_offset, &[params])?;
+            self.write_instance_binding("blur_pass_bind_group", instance_offset, passes)?;
         let image = self.create_texture_bind_group("blur_source_bind_group", source);
         let pipelines = self
             .resources()
@@ -2387,7 +2808,7 @@ impl WgpuRendererCore {
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, &params.bind_group, &[]);
         pass.set_bind_group(2, &image, &[]);
-        pass.draw(0..4, 0..1);
+        pass.draw(0..4, 0..passes.len() as u32);
         if let Some(queries) = queries.as_deref_mut() {
             queries.pass_ending(&mut pass);
         }
@@ -2404,7 +2825,7 @@ impl WgpuRendererCore {
         pass.set_pipeline(&pipelines.blur_composite);
         pass.set_bind_group(1, &blur.composite.bind_group, &[]);
         pass.set_bind_group(2, &blur.image, &[]);
-        pass.draw(0..4, 0..1);
+        pass.draw(0..4, 0..blur.count);
         Ok(())
     }
 

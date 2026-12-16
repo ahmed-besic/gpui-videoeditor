@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use gpui::{DevicePixels, Size};
 
 /// A blurred region is at most this many times smaller than the original per axis.
-const MAX_LEVEL: usize = 6;
+pub(crate) const MAX_LEVEL: usize = 6;
 
 /// The standard deviation, in texels, below which a level isn't halved again: wide enough
 /// that the 2x2 averages and the bilinear stretch don't show.
@@ -70,7 +70,8 @@ pub(crate) struct BlurPass {
     pub(crate) sigma: f32,
     pub(crate) radius: i32,
     pub(crate) edges: u32,
-    pub(crate) pad: [u32; 3],
+    pub(crate) pad: u32,
+    pub(crate) dst_origin: [i32; 2],
 }
 
 #[repr(C)]
@@ -88,6 +89,7 @@ pub(crate) struct BlurComposite {
     pub(crate) region_size: [f32; 2],
     pub(crate) level_scale: f32,
     pub(crate) opacity: f32,
+    pub(crate) atlas_origin: [f32; 2],
 }
 
 pub(crate) struct EffectPipelines {
@@ -190,6 +192,9 @@ pub(crate) struct EffectTextures {
     levels: Vec<[EffectTexture; 2]>,
     /// What effect layers are drawn into, one per nesting, as large as the target.
     layers: Vec<EffectTexture>,
+    /// Holds the finished blurred regions of a batched run of non-overlapping backdrop blurs
+    /// when they span multiple blur levels, so all of them composite in one pass.
+    batch_atlas: Option<EffectTexture>,
 }
 
 impl EffectTextures {
@@ -199,7 +204,20 @@ impl EffectTextures {
             format,
             levels: Vec::new(),
             layers: Vec::new(),
+            batch_atlas: None,
         }
+    }
+
+    pub(crate) fn batch_atlas(&mut self, device: &wgpu::Device) -> &EffectTexture {
+        if self.batch_atlas.is_none() {
+            self.batch_atlas = Some(self.texture(
+                device,
+                "blur_batch_atlas",
+                self.level_size(0),
+                wgpu::TextureUsages::empty(),
+            ));
+        }
+        self.batch_atlas.as_ref().unwrap()
     }
 
     pub(crate) fn is_for(&self, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> bool {

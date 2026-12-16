@@ -9,7 +9,7 @@ mod transpile;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     rc::Rc,
@@ -19,8 +19,8 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rquickjs::{
-    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, JsLifetime, Module, Object,
-    Persistent, Runtime, Value,
+    Atom, CatchResultExt, CaughtError, Context, Ctx, Exception, Function, JsLifetime, Module,
+    Object, Persistent, Runtime, Type, Value,
     context::EvalOptions,
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
@@ -29,9 +29,11 @@ use serde::Deserialize;
 
 use packages::{Cache, Kind};
 pub use transpile::declarations;
-use transpile::{CommonJsExports, LIBRARY, Transpiled, code_frame, is_module, transpile};
+use transpile::{
+    CommonJsExports, Transpiled, code_frame, is_module, library_contains, library_get, transpile,
+};
 
-use crate::tree::Node;
+use crate::tree::{Element, Kind as ElementKind, Node};
 
 /// The scene's `meta` export.
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -85,6 +87,10 @@ pub struct Scene {
     modules: Modules,
     /// When the running JS gets interrupted; `None` between calls.
     deadline: Rc<Cell<Option<Instant>>>,
+    /// Prop names already warned about as dropped (functions/symbols); once per prop per scene.
+    dropped_props: RefCell<HashSet<String>>,
+    /// When set (`gve check`), dropped-prop warnings collect here instead of printing to stderr.
+    collected_warnings: RefCell<Option<Vec<(String, String)>>>,
     // Field order matters: persistent values, then the context, drop before the runtime.
     frame: Persistent<Function<'static>>,
     component: Persistent<Function<'static>>,
@@ -113,6 +119,7 @@ impl Scene {
             root,
             real_root,
             loaded: RefCell::default(),
+            watched: RefCell::default(),
             error: RefCell::default(),
         }));
         let runtime = Runtime::new()?;
@@ -138,7 +145,7 @@ impl Scene {
             // The host module goes first, so determinism is in place before scene code (and
             // packages, CommonJS included: they run where they're imported) runs.
             let entry = format!(
-                "import {{ frame }} from \"gve/host\";\nimport * as scene from {};\nexport {{ frame, scene }};\n",
+                "import {{ frameNode }} from \"gve/host\";\nimport * as scene from {};\nexport {{ frameNode, scene }};\n",
                 serde_json::to_string(&format!("./{file}"))?
             );
             let entry_name = modules.0.root.join("<gve>").to_string_lossy().into_owned();
@@ -176,7 +183,7 @@ impl Scene {
             video.set("height", meta.height)?;
             video.set("fps", meta.fps)?;
             video.set("duration", meta.duration)?;
-            let frame: Function = module.get("frame")?;
+            let frame: Function = module.get("frameNode")?;
             Ok((
                 meta,
                 Persistent::save(&ctx, frame),
@@ -188,12 +195,34 @@ impl Scene {
             meta,
             modules,
             deadline,
+            dropped_props: RefCell::default(),
+            collected_warnings: RefCell::default(),
             frame,
             component,
             video,
             context,
             _runtime: runtime,
         })
+    }
+
+    /// Collects decode warnings (dropped function/symbol props) for `take_warnings` instead of
+    /// printing them to stderr.
+    pub fn collect_warnings(&self) {
+        *self.collected_warnings.borrow_mut() = Some(Vec::new());
+    }
+
+    /// Warnings collected since the last call, as `(at, message)`.
+    pub fn take_warnings(&self) -> Vec<(String, String)> {
+        self.collected_warnings
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Project files (outside `node_modules`) imported or required while loading this scene.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
+        self.modules.0.watched.borrow().iter().cloned().collect()
     }
 
     /// Renders the scene at `t` seconds into its node tree.
@@ -208,14 +237,281 @@ impl Scene {
             let frame = self.frame.clone().restore(&ctx)?;
             let component = self.component.clone().restore(&ctx)?;
             let video = self.video.clone().restore(&ctx)?;
-            let json: String = budgeted(&self.deadline, BUDGET, || {
+            let value: Value = budgeted(&self.deadline, BUDGET, || {
                 frame.call((component, t, video, frame_t)).catch(&ctx)
             })
             .map_err(|(e, overran)| self.modules.failure(e, overran, &format!("frame(t={t})")))?;
-            serde_json::from_str(&json)
+            let atoms = NodeAtoms::new(&ctx)?;
+            let mut warn = |tag: &str, prop: &str| {
+                if !self.dropped_props.borrow_mut().insert(prop.to_owned()) {
+                    return;
+                }
+                let at = format!("<{tag} {prop}>");
+                let message =
+                    format!("{at}: event handlers and refs do nothing in a video; dropped");
+                match &mut *self.collected_warnings.borrow_mut() {
+                    Some(warnings) => warnings.push((at, message)),
+                    None => eprintln!("warning: {message}"),
+                }
+            };
+            decode_node(&ctx, value, &atoms, &mut warn)
                 .with_context(|| format!("rendering t={t}s: invalid node tree"))
         })
     }
+}
+
+/// Pre-interned QuickJS property atoms for decoding the node tree without JSON serialization.
+pub(crate) struct NodeAtoms<'js> {
+    r#type: Atom<'js>,
+    props: Atom<'js>,
+    children: Atom<'js>,
+    class: Atom<'js>,
+    style: Atom<'js>,
+    id: Atom<'js>,
+    src: Atom<'js>,
+    markup: Atom<'js>,
+    time: Atom<'js>,
+    rate: Atom<'js>,
+    volume: Atom<'js>,
+    muted: Atom<'js>,
+    key: Atom<'js>,
+    name: Atom<'js>,
+    from: Atom<'js>,
+    duration: Atom<'js>,
+}
+
+impl<'js> NodeAtoms<'js> {
+    pub(crate) fn new(ctx: &Ctx<'js>) -> rquickjs::Result<Self> {
+        Ok(Self {
+            r#type: Atom::from_str(ctx.clone(), "type")?,
+            props: Atom::from_str(ctx.clone(), "props")?,
+            children: Atom::from_str(ctx.clone(), "children")?,
+            class: Atom::from_str(ctx.clone(), "class")?,
+            style: Atom::from_str(ctx.clone(), "style")?,
+            id: Atom::from_str(ctx.clone(), "id")?,
+            src: Atom::from_str(ctx.clone(), "src")?,
+            markup: Atom::from_str(ctx.clone(), "markup")?,
+            time: Atom::from_str(ctx.clone(), "time")?,
+            rate: Atom::from_str(ctx.clone(), "rate")?,
+            volume: Atom::from_str(ctx.clone(), "volume")?,
+            muted: Atom::from_str(ctx.clone(), "muted")?,
+            key: Atom::from_str(ctx.clone(), "key")?,
+            name: Atom::from_str(ctx.clone(), "name")?,
+            from: Atom::from_str(ctx.clone(), "from")?,
+            duration: Atom::from_str(ctx.clone(), "duration")?,
+        })
+    }
+}
+
+pub(crate) fn decode_node<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    a: &NodeAtoms<'js>,
+    on_dropped_prop: &mut impl FnMut(&str, &str),
+) -> Result<Node> {
+    if value.type_of() == Type::String {
+        return Ok(Node::Text(value.into_string().unwrap().to_string()?));
+    }
+    let obj = value
+        .into_object()
+        .ok_or_else(|| anyhow!("expected a string or an element"))?;
+    let tag_val: Value = obj.get(a.r#type.clone())?;
+    let tag = tag_val
+        .into_string()
+        .ok_or_else(|| anyhow!("element missing string `type`"))?
+        .to_string()?;
+
+    let mut class = String::new();
+    let mut style = serde_json::Map::new();
+    let mut id: Option<String> = None;
+
+    let mut src: Option<String> = None;
+    let mut markup: Option<String> = None;
+    let mut time: Option<f64> = None;
+    let mut rate: Option<f64> = None;
+    let mut volume: Option<f64> = None;
+    let mut muted: Option<bool> = None;
+    let mut key: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut from: Option<f64> = None;
+    let mut duration: Option<f64> = None;
+
+    let props_val: Value = obj.get(a.props.clone())?;
+    if !props_val.is_undefined() {
+        let props = props_val
+            .into_object()
+            .ok_or_else(|| anyhow!("<{tag}>: `props` must be an object"))?;
+        for entry in props.props::<Atom<'js>, Value<'js>>() {
+            let (prop, val) = entry?;
+            if val.is_undefined() {
+                continue;
+            }
+            if matches!(val.type_of(), Type::Function | Type::Symbol) {
+                let prop_name = prop.to_string()?;
+                on_dropped_prop(&tag, &prop_name);
+                continue;
+            }
+            if prop == a.class {
+                class = val
+                    .into_string()
+                    .ok_or_else(|| anyhow!("<{tag}>: `class` must be a string"))?
+                    .to_string()?;
+            } else if prop == a.style {
+                style = decode_style(ctx, val, &tag)?;
+            } else if prop == a.id {
+                if !val.is_null() {
+                    id = Some(
+                        val.into_string()
+                            .ok_or_else(|| anyhow!("<{tag}>: `id` must be a string"))?
+                            .to_string()?,
+                    );
+                }
+            } else if prop == a.src && matches!(tag.as_str(), "img" | "video" | "audio") {
+                src = Some(expect_string(val, &tag, "src")?);
+            } else if prop == a.markup && tag == "svg" {
+                markup = Some(expect_string(val, &tag, "markup")?);
+            } else if prop == a.time && matches!(tag.as_str(), "video" | "audio") {
+                time = Some(expect_f64(val, &tag, "time")?);
+            } else if prop == a.rate && matches!(tag.as_str(), "video" | "audio") {
+                rate = Some(expect_f64(val, &tag, "rate")?);
+            } else if prop == a.volume && matches!(tag.as_str(), "video" | "audio") {
+                volume = Some(expect_f64(val, &tag, "volume")?);
+            } else if prop == a.muted && tag == "video" {
+                muted = Some(
+                    val.as_bool()
+                        .ok_or_else(|| anyhow!("<{tag}>: `muted` must be a boolean"))?,
+                );
+            } else if prop == a.key && matches!(tag.as_str(), "video" | "audio") {
+                key = Some(expect_string(val, &tag, "key")?);
+            } else if prop == a.name && tag == "sequence" {
+                name = Some(expect_string(val, &tag, "name")?);
+            } else if prop == a.from && tag == "sequence" {
+                from = Some(expect_f64(val, &tag, "from")?);
+            } else if prop == a.duration && tag == "sequence" {
+                duration = Some(expect_f64(val, &tag, "duration")?);
+            } else {
+                let prop_name = prop.to_string()?;
+                return Err(anyhow!("<{tag}>: unknown field `{prop_name}`"));
+            }
+        }
+    }
+
+    let missing = |field: &str| anyhow!("<{tag}>: missing field `{field}`");
+    let kind = match tag.as_str() {
+        "div" => ElementKind::Div {},
+        "span" => ElementKind::Span {},
+        "img" => ElementKind::Img {
+            src: src.ok_or_else(|| missing("src"))?,
+        },
+        "svg" => ElementKind::Svg {
+            markup: markup.ok_or_else(|| missing("markup"))?,
+        },
+        "video" => ElementKind::Video {
+            src: src.ok_or_else(|| missing("src"))?,
+            time: time.ok_or_else(|| missing("time"))?,
+            rate: rate.ok_or_else(|| missing("rate"))?,
+            volume: volume.ok_or_else(|| missing("volume"))?,
+            muted: muted.ok_or_else(|| missing("muted"))?,
+            key: key.ok_or_else(|| missing("key"))?,
+        },
+        "audio" => ElementKind::Audio {
+            src: src.ok_or_else(|| missing("src"))?,
+            time: time.ok_or_else(|| missing("time"))?,
+            rate: rate.ok_or_else(|| missing("rate"))?,
+            volume: volume.ok_or_else(|| missing("volume"))?,
+            key: key.ok_or_else(|| missing("key"))?,
+        },
+        "sequence" => ElementKind::Sequence {
+            name: name.ok_or_else(|| missing("name"))?,
+            from: from.ok_or_else(|| missing("from"))?,
+            duration: duration.ok_or_else(|| missing("duration"))?,
+        },
+        _ => return Err(anyhow!("<{tag}>: unknown variant `{tag}`")),
+    };
+
+    let children_val: Value = obj.get(a.children.clone())?;
+    let children = if children_val.is_undefined() {
+        Vec::new()
+    } else {
+        let arr = children_val
+            .into_array()
+            .ok_or_else(|| anyhow!("<{tag}>: `children` must be an array"))?;
+        let len = arr.len();
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            out.push(decode_node(ctx, arr.get(i)?, a, on_dropped_prop)?);
+        }
+        out
+    };
+
+    Ok(Node::Element(Element {
+        kind,
+        class,
+        style,
+        id,
+        children,
+    }))
+}
+
+fn expect_string<'js>(val: Value<'js>, tag: &str, field: &str) -> Result<String> {
+    Ok(val
+        .into_string()
+        .ok_or_else(|| anyhow!("<{tag}>: `{field}` must be a string"))?
+        .to_string()?)
+}
+
+fn expect_f64<'js>(val: Value<'js>, tag: &str, field: &str) -> Result<f64> {
+    val.as_number()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| anyhow!("<{tag}>: `{field}` must be a finite number"))
+}
+
+fn decode_style<'js>(
+    ctx: &Ctx<'js>,
+    val: Value<'js>,
+    tag: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let obj = val
+        .into_object()
+        .ok_or_else(|| anyhow!("<{tag}>: `style` must be an object"))?;
+    let mut map = serde_json::Map::new();
+    for entry in obj.props::<String, Value<'js>>() {
+        let (k, v) = entry?;
+        if v.is_undefined() {
+            continue;
+        }
+        let json = match v.type_of() {
+            Type::Int => serde_json::Value::Number(v.as_int().unwrap().into()),
+            Type::Float => {
+                let f = v.as_float().unwrap();
+                if f.is_finite()
+                    && f.fract() == 0.0
+                    && f >= i64::MIN as f64
+                    && f <= i64::MAX as f64
+                {
+                    serde_json::Value::Number((f as i64).into())
+                } else {
+                    serde_json::Number::from_f64(f)
+                        .map_or(serde_json::Value::Null, serde_json::Value::Number)
+                }
+            }
+            Type::String => serde_json::Value::String(v.into_string().unwrap().to_string()?),
+            Type::Bool => serde_json::Value::Bool(v.as_bool().unwrap()),
+            Type::Null => serde_json::Value::Null,
+            Type::BigInt => {
+                return Err(anyhow!(
+                    "<{tag}>: style.{k}: BigInt values aren't supported in style"
+                ));
+            }
+            _ => match ctx.json_stringify(v).catch(ctx) {
+                Ok(Some(s)) => serde_json::from_str(&s.to_string()?)?,
+                Ok(None) => continue,
+                Err(e) => return Err(anyhow!("<{tag}>: style.{k}: {e}")),
+            },
+        };
+        map.insert(k, json);
+    }
+    Ok(map)
 }
 
 /// Resolves and loads one scene's modules: project files under `root`, and the `gve` library.
@@ -229,6 +525,8 @@ struct ModuleSet {
     real_root: PathBuf,
     /// The files modules were loaded from, for mapping errors back to their sources.
     loaded: RefCell<HashMap<String, Arc<File>>>,
+    /// Project files (outside `node_modules`) read by this scene, for Studio's fast watch poll.
+    watched: RefCell<HashSet<PathBuf>>,
     /// The first resolve/load failure, reported as is (QuickJS only sees a generic error).
     error: RefCell<Option<String>>,
 }
@@ -257,8 +555,7 @@ impl Modules {
     fn resolve_name(&self, base: &str, name: &str, kind: Kind) -> Result<String, String> {
         let library = |file: String| {
             let module = format!("gve:{file}");
-            LIBRARY
-                .contains_key(&module)
+            library_contains(&module)
                 .then_some(module)
                 .ok_or_else(|| format!("there's no module \"{name}\""))
         };
@@ -372,6 +669,9 @@ impl Modules {
             |_| path.to_path_buf(),
             |relative| self.0.real_root.join(relative),
         );
+        if !in_package {
+            self.0.watched.borrow_mut().insert(real.clone());
+        }
         let common_js = |source: String| {
             // A `#!` line becomes a comment, keeping line numbers.
             let source = match source.strip_prefix("#!") {
@@ -404,7 +704,7 @@ impl Modules {
 
     /// A module's code, and whether it runs a CommonJS module (it needs `import.meta.require`).
     fn load_code(&self, name: &str) -> Result<(String, bool), String> {
-        if let Some(module) = LIBRARY.get(name) {
+        if let Some(module) = library_get(name) {
             return Ok((module.code.clone(), false));
         }
         let file = self.file(name)?;
@@ -486,7 +786,7 @@ impl Modules {
     }
 
     fn with_module<R>(&self, name: &str, f: impl FnOnce(&Transpiled) -> R) -> Option<R> {
-        match LIBRARY.get(name) {
+        match library_get(name) {
             Some(module) => Some(f(module)),
             None => self
                 .0

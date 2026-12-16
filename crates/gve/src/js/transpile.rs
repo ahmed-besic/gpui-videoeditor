@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::OnceLock,
 };
 
 use oxc::{
@@ -52,18 +52,26 @@ const LIBRARY_SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Module names of library files are `gve:<file>`; transpiled once per process.
-pub static LIBRARY: LazyLock<HashMap<String, Transpiled>> = LazyLock::new(|| {
-    LIBRARY_SOURCES
-        .iter()
-        .map(|(file, source)| {
-            let name = format!("gve:{file}");
-            let module =
-                transpile(&name, source).unwrap_or_else(|e| panic!("embedded gve library: {e}"));
-            (name, module)
-        })
-        .collect()
-});
+/// Module names of library files are `gve:<file>`; each file is transpiled lazily on first use.
+static LIBRARY_CACHE: [OnceLock<Transpiled>; LIBRARY_SOURCES.len()] =
+    [const { OnceLock::new() }; LIBRARY_SOURCES.len()];
+
+fn library_index(name: &str) -> Option<usize> {
+    let file = name.strip_prefix("gve:")?;
+    LIBRARY_SOURCES.iter().position(|(f, _)| *f == file)
+}
+
+pub fn library_contains(name: &str) -> bool {
+    library_index(name).is_some()
+}
+
+pub fn library_get(name: &str) -> Option<&'static Transpiled> {
+    let idx = library_index(name)?;
+    let (_, source) = LIBRARY_SOURCES[idx];
+    Some(LIBRARY_CACHE[idx].get_or_init(|| {
+        transpile(name, source).unwrap_or_else(|e| panic!("embedded gve library: {e}"))
+    }))
+}
 
 pub struct Transpiled {
     pub code: String,

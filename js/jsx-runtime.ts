@@ -188,15 +188,23 @@ const INLINE: Record<string, string> = {
   code: "font-mono",
 };
 
-function joinClass(...classes: unknown[]): string | undefined {
-  const joined = classes.filter((c) => typeof c === "string" && c !== "").join(" ");
-  return joined === "" ? undefined : joined;
+function joinClass(a: unknown, b?: unknown, c?: unknown): string | undefined {
+  let out = typeof a === "string" && a !== "" ? a : "";
+  if (typeof b === "string" && b !== "") out = out === "" ? b : `${out} ${b}`;
+  if (typeof c === "string" && c !== "") out = out === "" ? c : `${out} ${c}`;
+  return out === "" ? undefined : out;
 }
 
 /** Common props, with `className` folded into `class`. */
 function commonProps(props: Props, defaultClass?: string): Record<string, unknown> {
-  const { children: _, className, class: cls, ...rest } = props;
-  return { ...rest, class: joinClass(defaultClass, cls, className) };
+  const out: Record<string, unknown> = {};
+  for (const key in props) {
+    if (key === "children" || key === "class" || key === "className") continue;
+    out[key] = props[key];
+  }
+  const cls = joinClass(defaultClass, props.class, props.className);
+  if (cls !== undefined) out.class = cls;
+  return out;
 }
 
 function pushText(out: Node[], text: string): void {
@@ -222,7 +230,12 @@ function resolveInto(child: unknown, out: Node[]): void {
   out.push(intrinsic(type, props, child.key));
 }
 
+const EMPTY_CHILDREN: Node[] = [];
+
 function resolveChildren(children: unknown): Node[] {
+  if (children == null || typeof children === "boolean") return EMPTY_CHILDREN;
+  if (typeof children === "string") return [children];
+  if (typeof children === "number") return [String(children)];
   const out: Node[] = [];
   resolveInto(children, out);
   return out;
@@ -238,26 +251,26 @@ function intrinsic(tag: string, props: Props, key: string | number | undefined):
   }
   switch (tag) {
     case "img":
-      return { type: "img", props: commonProps(props), children: [] };
+      return { type: "img", props: commonProps(props), children: EMPTY_CHILDREN };
     case "svg": {
       const { class: cls, className, style, id, ...attrs } = props;
       let markup = svgElement("svg", { xmlns: "http://www.w3.org/2000/svg", ...attrs });
       if (markup.includes(" xlink:")) markup = markup.replace("<svg", '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
-      return { type: "svg", props: { markup, class: joinClass(cls, className), style, id }, children: [] };
+      return { type: "svg", props: { markup, class: joinClass(cls, className), style, id }, children: EMPTY_CHILDREN };
     }
     case "video": {
       const { src, trimStart = 0, playbackRate = 1, volume = 1, muted = false, ...rest } = props;
       const { t, path } = currentScope("<video>");
       const time = Number(trimStart) + t * Number(playbackRate);
       const id = mediaKey(path, src, key);
-      return { type: "video", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, muted, key: id }, children: [] };
+      return { type: "video", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, muted, key: id }, children: EMPTY_CHILDREN };
     }
     case "audio": {
       const { src, trimStart = 0, playbackRate = 1, volume = 1, ...rest } = props;
       const { t, path } = currentScope("<audio>");
       const time = Number(trimStart) + t * Number(playbackRate);
       const id = mediaKey(path, src, key);
-      return { type: "audio", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, key: id }, children: [] };
+      return { type: "audio", props: { ...commonProps(rest), src, time, rate: playbackRate, volume, key: id }, children: EMPTY_CHILDREN };
     }
     default:
       throw new Error(`<${tag}> isn't supported. Use div (or any block tag), span, b, i, code, img, svg, video or audio.`);

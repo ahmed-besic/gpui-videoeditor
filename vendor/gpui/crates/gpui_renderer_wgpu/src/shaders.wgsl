@@ -110,6 +110,9 @@ const TRANSFORMED_PRIMITIVE_FLAG: u32 = 0x40000000u;
 // Also set on those transformed with perspective, whose local space is scaled per fragment
 // (see `projective_scale`).
 const PROJECTIVE_PRIMITIVE_FLAG: u32 = 0x20000000u;
+// Untransformed quad with no rounded corners or borders, but a non-solid background (gradient
+// or pattern): skips clip, projective and SDF math in `fs_quad`.
+const UNSHAPED_PRIMITIVE_FLAG: u32 = 0x10000000u;
 
 struct Bounds {
     origin: vec2<f32>,
@@ -605,8 +608,63 @@ fn dither_offset(position: vec2<f32>) -> f32 {
     return (f32(threshold) + 0.5) * (1.0 / 8.0) - 1.0;
 }
 
-fn background_color(prepared: PreparedBackground, background: Background, bounds: Bounds,
-    position: vec2<f32>) -> vec4<f32> {
+// Precomputes `(gradient.xy, gradient.z)` for a linear gradient so `t = saturate(dot(position - center, gradient.xy) + gradient.z)`.
+fn linear_gradient_params(angle_deg: f32, stop0: f32, stop1: f32, bounds_size: vec2<f32>) -> vec3<f32> {
+    // -90 degrees to match the CSS gradient angle.
+    let radians = (angle_deg % 360.0 - 90.0) * M_PI_F / 180.0;
+    var direction = vec2<f32>(cos(radians), sin(radians));
+
+    // Expand the short side to be the same as the long side
+    if (bounds_size.x > bounds_size.y) {
+        direction.y *= bounds_size.y / bounds_size.x;
+    } else {
+        direction.x *= bounds_size.x / bounds_size.y;
+    }
+
+    let extent = select(bounds_size.y, bounds_size.x, abs(direction.x) > abs(direction.y));
+    let direction_length = length(direction);
+    let span = stop1 - stop0;
+    // The half-extent term is exactly half of `extent`, so the
+    // position-independent part reduces to this.
+    let offset = 0.5 - stop0;
+
+    if (direction_length != 0.0 && extent != 0.0) {
+        if (span == 0.0) {
+            const STEP: f32 = 1e30;
+            return vec3<f32>(direction / (direction_length * extent) * STEP, offset * STEP);
+        } else {
+            return vec3<f32>(direction / (direction_length * extent * span), offset / span);
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
+fn eval_linear_gradient(
+    prepared: PreparedBackground,
+    color_space: u32,
+    gradient: vec3<f32>,
+    bounds: Bounds,
+    position: vec2<f32>,
+) -> vec4<f32> {
+    let center = bounds.origin + bounds.size * 0.5;
+    let t = saturate(dot(position - center, gradient.xy) + gradient.z);
+    var color = mix(prepared.color0, prepared.color1, t);
+    if (color_space == 1u) {
+        color = linear_to_srgba(oklab_to_linear_srgb(color));
+    }
+
+    // Dither to reduce banding in gradients (especially dark/alpha).
+    let dither = dither_offset(position);
+    return vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+}
+
+fn background_color_with_params(
+    prepared: PreparedBackground,
+    color_space: u32,
+    params: vec3<f32>,
+    bounds: Bounds,
+    position: vec2<f32>,
+) -> vec4<f32> {
     var color = prepared.color0;
     if (prepared.tag == 0u) {
         return color;
@@ -614,54 +672,14 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
 
     switch (prepared.tag) {
         case 1u: {
-            // -90 degrees to match the CSS gradient angle.
-            let radians = (background.gradient_angle_or_pattern_height % 360.0 - 90.0)
-                * M_PI_F / 180.0;
-            var direction = vec2<f32>(cos(radians), sin(radians));
-
-            // Expand the short side to be the same as the long side
-            if (bounds.size.x > bounds.size.y) {
-                direction.y *= bounds.size.y / bounds.size.x;
-            } else {
-                direction.x *= bounds.size.x / bounds.size.y;
-            }
-
-            let extent = select(bounds.size.y, bounds.size.x, abs(direction.x) > abs(direction.y));
-            let direction_length = length(direction);
-            let span = background.colors[1].percentage - background.colors[0].percentage;
-            // The half-extent term is exactly half of `extent`, so the
-            // position-independent part reduces to this.
-            let offset = 0.5 - background.colors[0].percentage;
-
-            // t = dot(position - center, gradient.xy) + gradient.z
-            var gradient = vec3<f32>(0.0);
-            if (direction_length != 0.0 && extent != 0.0) {
-                if (span == 0.0) {
-                    const STEP: f32 = 1e30;
-                    gradient = vec3<f32>(direction / (direction_length * extent) * STEP, offset * STEP);
-                } else {
-                    gradient = vec3<f32>(direction / (direction_length * extent * span), offset / span);
-                }
-            }
-            let center = bounds.origin + bounds.size * 0.5;
-            let t = saturate(dot(position - center, gradient.xy) + gradient.z);
-            color = mix(prepared.color0, prepared.color1, t);
-            if (background.color_space == 1u) {
-                color = linear_to_srgba(oklab_to_linear_srgb(color));
-            }
-
-            // Dither to reduce banding in gradients (especially dark/alpha).
-            let dither = dither_offset(position);
-            color = vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+            color = eval_linear_gradient(prepared, color_space, params, bounds, position);
         }
         case 2u: {
             // pattern slash
-            let pattern_height_encoded = background.gradient_angle_or_pattern_height;
+            let pattern_height_encoded = params.x;
             let pattern_width = (pattern_height_encoded / 65535.0) / 255.0;
             let pattern_interval = (pattern_height_encoded % 65535.0) / 255.0;
             let pattern_height = pattern_width + pattern_interval;
-            // Only the rotated x coordinate is used, and multiplying by the
-            // rotation reduces it to dot(v, vec2(cos a, sin a)).
             let stripe_angle = M_PI_F / 4.0;
             let stripe_direction = vec2<f32>(cos(stripe_angle), sin(stripe_angle));
             let pattern_period = pattern_height * sin(stripe_angle);
@@ -672,7 +690,7 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
         }
         case 3u: {
             // checkerboard
-            let cell_size = background.gradient_angle_or_pattern_height;
+            let cell_size = params.x;
             let relative_position = position - bounds.origin;
             let x_index = floor(relative_position.x / cell_size);
             let y_index = floor(relative_position.y / cell_size);
@@ -682,6 +700,20 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
     }
 
     return color;
+}
+
+fn background_color(prepared: PreparedBackground, background: Background, bounds: Bounds,
+    position: vec2<f32>) -> vec4<f32> {
+    var params = vec3<f32>(background.gradient_angle_or_pattern_height, 0.0, 0.0);
+    if (prepared.tag == 1u) {
+        params = linear_gradient_params(
+            background.gradient_angle_or_pattern_height,
+            background.colors[0].percentage,
+            background.colors[1].percentage,
+            bounds.size,
+        );
+    }
+    return background_color_with_params(prepared, background.color_space, params, bounds, position);
 }
 
 // --- quads --- //
@@ -790,8 +822,11 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
         let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
         out.position = to_device_position_impl(clipped.position);
         out.clip_distances = vec4<f32>(1.0);
-        let simple = !is_shaped(quad) && quad.background.tag == 0u;
-        out.quad_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
+        if (!is_shaped(quad)) {
+            out.quad_id = instance_id | select(UNSHAPED_PRIMITIVE_FLAG, SIMPLE_PRIMITIVE_FLAG, quad.background.tag == 0u);
+        } else {
+            out.quad_id = instance_id;
+        }
     }
     // Clip positions are homogeneous under perspective; otherwise w is one.
     out.position.z = quad_depth(instance_id) * out.position.w;
@@ -805,8 +840,17 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.corner_radii = corners_to_vec4(quad.corner_radii) * radius_scale(scale);
     out.border_widths = vec4<f32>(quad.border_widths.top, quad.border_widths.right,
         quad.border_widths.bottom, quad.border_widths.left) * scale.yxyx;
-    out.background_params = vec3<f32>(quad.background.gradient_angle_or_pattern_height,
-        quad.background.colors[0].percentage, quad.background.colors[1].percentage);
+    if (background.tag == 1u && (out.quad_id & PROJECTIVE_PRIMITIVE_FLAG) == 0u) {
+        out.background_params = linear_gradient_params(
+            quad.background.gradient_angle_or_pattern_height,
+            quad.background.colors[0].percentage,
+            quad.background.colors[1].percentage,
+            out.bounds.zw,
+        );
+    } else {
+        out.background_params = vec3<f32>(quad.background.gradient_angle_or_pattern_height,
+            quad.background.colors[0].percentage, quad.background.colors[1].percentage);
+    }
     out.styles = vec2<u32>(quad.background.color_space, quad.border_style);
     return out;
 }
@@ -816,6 +860,13 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(input.background_color0, 1.0);
     }
+    if ((input.quad_id & UNSHAPED_PRIMITIVE_FLAG) != 0u) {
+        let prepared = PreparedBackground(input.background_color0, input.background_color1,
+            input.background_tag);
+        let background = background_color_with_params(prepared, input.styles.x,
+            input.background_params, Bounds(input.bounds.xy, input.bounds.zw), input.position.xy);
+        return blend_color(background, 1.0);
+    }
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
@@ -823,6 +874,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     var bounds = input.bounds;
     var corner_radii = input.corner_radii;
     var border_widths = input.border_widths;
+    var bg_params = input.background_params;
     if ((input.quad_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
         let scale = projective_scale(input.projection_matrix, input.projection_row,
             input.position.xy, position, rounded_rect_normal(position, bounds, corner_radii));
@@ -830,6 +882,14 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         bounds *= scale;
         corner_radii *= scale;
         border_widths *= scale;
+        if (input.background_tag == 1u) {
+            bg_params = linear_gradient_params(
+                bg_params.x,
+                bg_params.y,
+                bg_params.z,
+                bounds.zw,
+            );
+        }
     }
 
     var quad: Quad;
@@ -838,14 +898,10 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     quad.border_widths = Edges(border_widths.x, border_widths.y, border_widths.z,
         border_widths.w);
     quad.border_style = input.styles.y;
-    quad.background.tag = input.background_tag;
-    quad.background.color_space = input.styles.x;
-    quad.background.gradient_angle_or_pattern_height = input.background_params.x;
-    quad.background.colors[0].percentage = input.background_params.y;
-    quad.background.colors[1].percentage = input.background_params.z;
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
-    let background = background_color(prepared, quad.background, quad.bounds, position);
+    let background = background_color_with_params(prepared, input.styles.x, bg_params,
+        quad.bounds, position);
     let unrounded = !has_rounded_corners(quad.corner_radii);
 
     let size = quad.bounds.size;

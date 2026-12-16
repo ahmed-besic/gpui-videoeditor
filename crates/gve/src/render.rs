@@ -336,6 +336,7 @@ pub struct Renderer {
     window: AnyWindowHandle,
     root: Entity<Root>,
     transparent: bool,
+    scale: f32,
     /// Motion blur's running sums, kept to reuse their memory.
     sums: Accumulator,
     pub timings: Timings,
@@ -373,17 +374,31 @@ impl Renderer {
     /// A renderer for `meta`-sized frames of the scene in the `project` folder. A `transparent`
     /// one starts frames from transparent instead of black, and reads them back premultiplied.
     pub fn new(meta: Meta, project: &Path, transparent: bool) -> Result<Self> {
+        Self::build(meta, project, transparent, true)
+    }
+
+    /// A layout-only renderer for `gve check` and `gve inspect`: uses the same text system and
+    /// asset loading, without initializing Vulkan/wgpu or compiling shaders.
+    pub fn new_layout_only(meta: Meta, project: &Path) -> Result<Self> {
+        Self::build(meta, project, false, false)
+    }
+
+    fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
-        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
-            let renderer = WgpuHeadlessRenderer::new()?;
-            Ok(Some(Box::new(if transparent {
-                renderer.with_transparent_background()
-            } else {
-                renderer
-            })))
-        });
-        let fonts = assets::fonts(project)?;
+        let mut cx = if gpu {
+            HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
+                let renderer = WgpuHeadlessRenderer::new()?;
+                Ok(Some(Box::new(if transparent {
+                    renderer.with_transparent_background()
+                } else {
+                    renderer
+                })))
+            })
+        } else {
+            HeadlessAppContext::new(text_system)
+        };
+        let (fonts, font_paths) = assets::fonts_with_paths(project)?;
         let faces = assets::faces(&fonts);
         // The app's text system is the one windows use; register before the first draw.
         let families = cx.update(|cx| -> Result<_> {
@@ -391,12 +406,22 @@ impl Renderer {
             Ok(cx.text_system().all_font_names())
         })?;
         let canvas = size(meta.width as f32, meta.height as f32);
-        cx.update(|cx| cx.set_global(Assets::new(project.to_path_buf(), families, faces, canvas)));
+        cx.update(|cx| {
+            cx.set_global(Assets::new(
+                project.to_path_buf(),
+                families,
+                faces,
+                canvas,
+                font_paths,
+            ))
+        });
         let window_size = canvas.map(px);
-        let window = cx.open_window(window_size, |_, cx| cx.new(|_| Root {
+        let window = cx.open_window(window_size, |_, cx| {
+            cx.new(|_| Root {
                 tree: None,
                 probes: None,
-            }))?;
+            })
+        })?;
         let root = window.entity(&cx).context("window has no root view")?;
         let window = window.into();
         // The test window defaults to a 2x display; one logical pixel must be one video pixel.
@@ -406,6 +431,7 @@ impl Renderer {
             window,
             root,
             transparent,
+            scale: 1.0,
             sums: Accumulator::default(),
             timings: Timings::default(),
         })
@@ -433,7 +459,44 @@ impl Renderer {
     /// Rasterizes later frames at `scale` times the video size (Studio's smaller previews).
     /// Layout stays in video pixels; 1.0, the default, is the exported frame.
     pub fn set_scale(&mut self, scale: f32) {
+        if self.scale == scale {
+            return;
+        }
+        // Clear the previous tree so the resize callback triggered by a scale change doesn't
+        // redraw a stale frame.
+        self.root.update(&mut self.cx, |root, _| root.tree = None);
+        self.scale = scale;
         self.cx.simulate_window_scale_factor_change(self.window, scale);
+    }
+
+    /// Resizes the renderer's window and sets its scale factor, reusing the GPU context and fonts.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+        let canvas = size(width as f32, height as f32);
+        // Clear the previous tree and any failure before resizing: `simulate_window_scale_factor_change`
+        // triggers a redraw, which must not repaint a stale (possibly failing) tile.
+        self.root.update(&mut self.cx, |root, _| root.tree = None);
+        self.cx.update(|cx| {
+            let assets = cx.global_mut::<Assets>();
+            assets.take_failure();
+            assets.set_canvas(canvas);
+        });
+        self.cx
+            .update_window(self.window, |_, window, _| window.resize(canvas.map(px)))?;
+        self.scale = scale;
+        self.cx
+            .simulate_window_scale_factor_change(self.window, scale);
+        Ok(())
+    }
+
+    /// Registers an in-memory raster image for `<img src={key}>` without touching disk.
+    pub fn insert_raster(&mut self, key: String, image: Arc<gpui::RenderImage>) {
+        self.cx
+            .update(|cx| cx.global_mut::<Assets>().insert_raster(key, image));
+    }
+
+    /// Project files (fonts, images, SVGs, media) this renderer has read.
+    pub fn watched_files(&mut self) -> Vec<PathBuf> {
+        self.cx.update(|cx| cx.global::<Assets>().watched_files())
     }
 
     /// Lays `tree` out and paints it without reading pixels back, recording every element's and
@@ -446,6 +509,11 @@ impl Renderer {
         self.root.update(&mut self.cx, |root, _| root.probes = None);
         drawn?;
         Ok(std::mem::take(&mut probes.borrow_mut().boxes))
+    }
+
+    /// Takes back the `Node` tree last passed to `inspect` or `render_frame`, avoiding a clone.
+    pub fn take_tree(&mut self) -> Option<Node> {
+        self.root.update(&mut self.cx, |root, _| root.tree.take())
     }
 
     /// From now on, keeps warnings for `take_warnings` instead of printing them.
@@ -1925,13 +1993,26 @@ mod tests {
     #[test]
     fn should_compare_pictures_without_audio() {
         let tree = |left: u32, audio_time: f64| -> Node {
-            serde_json::from_value(serde_json::json!({
-                "type": "div", "props": { "style": { "left": left } }, "children": [
-                    { "type": "audio", "props": { "src": "a.mp3", "time": audio_time, "rate": 1, "volume": 1, "key": "a" }, "children": [] },
-                    "text",
-                ]
-            }))
-            .unwrap()
+            let mut div = Element::new(
+                Kind::Div {},
+                "",
+                vec![
+                    Node::Element(Element::new(
+                        Kind::Audio {
+                            src: "a.mp3".into(),
+                            time: audio_time,
+                            rate: 1.0,
+                            volume: 1.0,
+                            key: "a".into(),
+                        },
+                        "",
+                        Vec::new(),
+                    )),
+                    Node::Text("text".into()),
+                ],
+            );
+            div.style.insert("left".into(), serde_json::json!(left));
+            Node::Element(div)
         };
         assert!(same_picture(&tree(0, 1.), &tree(0, 1.1)));
         assert!(!same_picture(&tree(0, 1.), &tree(1, 1.)));

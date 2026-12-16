@@ -212,7 +212,7 @@ fn main() -> Result<()> {
             let t = args.seconds("--t")?;
             let scene = Scene::load(scene_path)?;
             let meta = scene.meta;
-            let mut renderer = Renderer::new(meta, render::project_dir(scene_path), false)?;
+            let mut renderer = Renderer::new_layout_only(meta, render::project_dir(scene_path))?;
             let boxes = renderer.inspect(scene.frame(t)?)?;
             let canvas = gpui::size(meta.width as f32, meta.height as f32);
             let laid = inspect::tree(&boxes, canvas);
