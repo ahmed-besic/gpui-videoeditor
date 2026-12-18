@@ -593,8 +593,9 @@ fn mux_adds_the_mixed_audio_with_the_container_codec() {
         (&h264, "out.mov", "pcm_s24le"),
         (&vp9, "out.webm", "opus"),
     ] {
-        let out = dir.join(out);
-        mux(video, &wav, &out).unwrap();
+        let (out, audio) = (dir.join(out), dir.join(&format!("audio-{out}")));
+        encode_audio(&wav, &audio).unwrap();
+        mux(video, &audio, &out).unwrap();
         let probe = ffprobe_json(&out);
         let streams: Vec<_> = probe["streams"]
             .as_array()

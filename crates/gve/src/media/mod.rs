@@ -4,9 +4,10 @@
 //! Media time 0 is the file's start (ffprobe's format `start_time`), for video and audio alike.
 //!
 //! Wiring: the bridge's `Assets` keeps a `VideoDecoder` per clip and paints `frame_at(time)`;
-//! `render.rs` collects each frame's `AudioEvent`s with `collect_audio`, and after encoding the
-//! video `mix`es them to a WAV and `mux`es it in. `Format::encoder_args` gives the ffmpeg command
-//! for each `--format` except mp4, which render.rs encodes itself (quality presets, AVX2 YUV).
+//! `render.rs` collects each frame's `AudioEvent`s with `collect_audio`, `mix`es them to a WAV and
+//! `encode_audio`s it while the frames render, then `mux`es it in after the video.
+//! `Format::encoder_args` gives the ffmpeg command for each `--format` except mp4, which
+//! render.rs encodes itself (quality presets, AVX2 YUV).
 
 mod audio;
 mod video;
@@ -174,22 +175,38 @@ fn rational(s: &str) -> Option<f64> {
 pub fn audio_codec(out: &Path) -> Option<&'static [&'static str]> {
     let ext = out.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "mp4" | "m4v" => &["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+        "mp4" | "m4v" => &["-c:a", "aac", "-b:a", "192k"],
         "mov" => &["-c:a", "pcm_s24le"],
         "webm" => &["-c:a", "libopus", "-b:a", "192k"],
         _ => return None,
     })
 }
 
-/// Muxes `video` (stream-copied) with `audio`, encoding the audio for `out`'s container (see
-/// `audio_codec`). Writes a sibling temp file and renames it over `out` on success.
-pub fn mux(video: &Path, audio: &Path, out: &Path) -> Result<()> {
+/// Encodes `wav` into the audio-only file `out`, with the codec for `out`'s container (see
+/// `audio_codec`), ready for `mux`.
+pub fn encode_audio(wav: &Path, out: &Path) -> Result<()> {
     let Some(codec) = audio_codec(out) else {
         bail!(
             "can't add audio to '{}': expected .mp4, .mov or .webm",
             out.display()
         );
     };
+    let status = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-nostdin", "-i"])
+        .arg(wav)
+        .args(codec)
+        .arg(out)
+        .status()
+        .context("spawning ffmpeg")?;
+    if !status.success() {
+        bail!("ffmpeg audio encode failed: {status}");
+    }
+    Ok(())
+}
+
+/// Muxes `video` with `audio` from `encode_audio`, both stream-copied, into `out` (the same
+/// container as `audio`). Writes a sibling temp file and renames it over `out` on success.
+pub fn mux(video: &Path, audio: &Path, out: &Path) -> Result<()> {
     let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
     let name = out
         .file_stem()
@@ -197,16 +214,16 @@ pub fn mux(video: &Path, audio: &Path, out: &Path) -> Result<()> {
         .to_string_lossy();
     // Not render.rs's temp name: the video being muxed may be that file.
     let temp = out.with_file_name(format!(".{name}.{}.gve-mux.{ext}", std::process::id()));
-    let status = Command::new("ffmpeg")
-        .args(["-y", "-v", "error", "-nostdin", "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-nostdin", "-i"])
         .arg(video)
         .arg("-i")
         .arg(audio)
-        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"])
-        .args(codec)
-        .arg(&temp)
-        .status()
-        .context("spawning ffmpeg")?;
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"]);
+    if ["mp4", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let status = cmd.arg(&temp).status().context("spawning ffmpeg")?;
     let result = if status.success() {
         fs::rename(&temp, out).with_context(|| format!("renaming to {}", out.display()))
     } else {

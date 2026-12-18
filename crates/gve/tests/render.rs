@@ -201,6 +201,51 @@ fn mistakes_fail_before_the_render_finishes_and_leave_no_output() {
 }
 
 #[test]
+fn rendering_audio_leaves_only_the_output_or_nothing_on_failure() {
+    // Given a good audio file and one that only fails once it's mixed, after the frames,
+    let dir = TempDir::new("audio-temps");
+    let tone = dir.0.join("tone.wav");
+    let args = ["-y", "-v", "error", "-f", "lavfi", "-i", "sine=d=1"];
+    run("ffmpeg", &[&args[..], &[tone.to_str().unwrap()]].concat());
+    fs::write(dir.0.join("bad.wav"), "not audio").unwrap();
+    for (src, ok) in [("tone.wav", true), ("bad.wav", false)] {
+        let scene = dir.0.join("scene.tsx");
+        fs::write(
+            &scene,
+            format!(
+                "export const meta = {{ width: 16, height: 16, fps: 30, duration: 1 }};\n\
+                 export default () => <audio src=\"{src}\" />;"
+            ),
+        )
+        .unwrap();
+
+        // when each is rendered,
+        let out = dir.0.join("out.mp4");
+        let status = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .args([
+                "render",
+                scene.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+            .status;
+
+        // then the output appears only on success, and no temp video or audio is left.
+        assert_eq!(status.success(), ok, "{src}");
+        let mut left: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with('.') || name == "out.mp4")
+            .collect();
+        left.sort();
+        assert_eq!(left, if ok { vec!["out.mp4"] } else { vec![] }, "{src}");
+        let _ = fs::remove_file(&out);
+    }
+}
+
+#[test]
 fn png_sequence_files_are_numbered_by_frame() {
     // Given a scene, when frames 3..5 are rendered as a PNG sequence,
     let dir = TempDir::new("pngseq");
