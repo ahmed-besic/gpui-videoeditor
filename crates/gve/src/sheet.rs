@@ -33,11 +33,20 @@ const PAD: u32 = 20;
 /// The label under each tile: its line height and the gap above it.
 const LABEL: u32 = 20 + 6;
 
-/// A tile: its time, and the sequences active then.
+/// A tile: its time, the sequences active then, and the error if it failed.
 #[derive(serde::Serialize)]
 pub struct Shown {
     pub t: f64,
     pub sequences: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
+}
+
+/// Why a tile failed, as `check` reports errors: the message, and `file:line:col` when known.
+#[derive(serde::Serialize)]
+pub struct Failure {
+    pub message: String,
+    pub at: Option<String>,
 }
 
 /// Renders the sheet to `out`; returns what each tile shows.
@@ -66,14 +75,10 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
         } else {
             scene.frame(t)
         };
-        let tile = match frame_result {
+        let (names, picture) = match frame_result {
             Ok(tree) => {
                 let names = active_sequences(&tree, t);
-                shown.push(Shown {
-                    t,
-                    sequences: names.clone(),
-                });
-                match renderer.render_frame(tree) {
+                let picture = match renderer.render_frame(tree) {
                     Ok(image) => {
                         let key = format!("__gve_sheet_tile_{i:03}");
                         let size = image.size();
@@ -96,20 +101,24 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
                         renderer
                             .insert_raster(key.clone(), Arc::new(RenderImage::from_frames([frame])));
-                        tile(tile_w, tile_h, t, Ok(&key), &names)
+                        Ok(key)
                     }
-                    Err(e) => tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &names),
-                }
+                    Err(e) => Err(format!("{e:#}")),
+                };
+                (names, picture)
             }
-            Err(e) => {
-                shown.push(Shown {
-                    t,
-                    sequences: Vec::new(),
-                });
-                tile(tile_w, tile_h, t, Err(&format!("{e:#}")), &[])
-            }
+            Err(e) => (Vec::new(), Err(format!("{e:#}"))),
         };
-        tiles.push(tile);
+        let frame = picture.as_deref().map_err(String::as_str);
+        tiles.push(tile(tile_w, tile_h, t, frame, &names));
+        shown.push(Shown {
+            t,
+            sequences: names,
+            error: picture.err().map(|message| Failure {
+                at: crate::check::location(&message),
+                message,
+            }),
+        });
     }
     let cols = options
         .cols

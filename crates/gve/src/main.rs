@@ -236,7 +236,17 @@ fn main() -> Result<()> {
             let tiles = sheet::sheet(scene, &options, out)?;
             match args.json {
                 true => print_json(&json!({ "out": out, "tiles": tiles })),
-                false => println!("wrote {out}: {} frames", tiles.len()),
+                false => {
+                    println!("wrote {out}: {} frames", tiles.len());
+                    for tile in &tiles {
+                        if let Some(error) = &tile.error {
+                            eprintln!("error at {:.2}s: {}", tile.t, error.message);
+                        }
+                    }
+                }
+            }
+            if tiles.iter().any(|tile| tile.error.is_some()) {
+                std::process::exit(1);
             }
         }
         "inspect" => {

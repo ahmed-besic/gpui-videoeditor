@@ -380,24 +380,31 @@ fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
             .success()
     );
 
-    // A missing video on the last tile renders as an error tile without failing the sheet.
+    // A tile that throws, or can't be drawn, is an error tile: the sheet is still written, the
+    // tile reports its error and the command fails.
     let broken = dir.scene(
         r#"export const meta = { width: 320, height: 180, fps: 30, duration: 4 }
+           const items: { name: string }[] = []
            export default ({ t }: { t: number }) => (
              <div class="size-full bg-slate-900 text-white">
-               {t > 3.5 ? <video src="missing.mp4" class="size-full" /> : <div>ok</div>}
+               {t > 3.5 ? <video src="missing.mp4" class="size-full" /> : t > 0.5 ? items[0].name : "ok"}
              </div>
            )"#,
     );
     let broken_out = dir.0.join("broken-sheet.png");
     let broken_out = broken_out.to_str().unwrap();
-    let output = gve(&["sheet", &broken, "--at", "0,3.8", "-o", broken_out]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = gve(&[
+        "sheet", &broken, "--at", "0,1,3.8", "-o", broken_out, "--json",
+    ]);
+    assert!(!output.status.success());
     assert!(Path::new(broken_out).is_file());
+    let sheet: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tiles = sheet["tiles"].as_array().unwrap();
+    assert_eq!(tiles[0], serde_json::json!({ "t": 0.0, "sequences": [] }));
+    let error = |i: usize, key: &str| tiles[i]["error"][key].to_string();
+    assert!(error(1, "at").contains("scene.tsx:5:"), "{sheet}");
+    assert!(error(1, "message").contains("TypeError"), "{sheet}");
+    assert!(error(2, "message").contains("missing.mp4"), "{sheet}");
 }
 
 #[test]
