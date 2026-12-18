@@ -41,6 +41,8 @@ pub enum Problem {
     Load,
     /// The component threw.
     Runtime,
+    /// A size `gve render`'s default mp4 can't encode.
+    Size,
     /// The frame can't be drawn: a missing media file, a shared media key, a failed decode.
     Frame,
     /// A class or style key the renderer warned about.
@@ -75,6 +77,7 @@ impl Problem {
         match self {
             Problem::Load
             | Problem::Runtime
+            | Problem::Size
             | Problem::Frame
             | Problem::Sequence
             | Problem::Nondeterminism => Severity::Error,
@@ -86,6 +89,7 @@ impl Problem {
         match self {
             Problem::Load => "load",
             Problem::Runtime => "runtime",
+            Problem::Size => "size",
             Problem::Frame => "frame",
             Problem::Style => "style",
             Problem::Asset => "asset",
@@ -148,7 +152,11 @@ impl Problem {
                 "draw repeating marks as one inline <svg>, avoid markup that changes every frame, \
                  and keep node counts down"
             }
-            Problem::Frame | Problem::Style | Problem::Asset | Problem::Layout(_) => return None,
+            Problem::Size
+            | Problem::Frame
+            | Problem::Style
+            | Problem::Asset
+            | Problem::Layout(_) => return None,
         })
     }
 }
@@ -208,6 +216,9 @@ pub fn check(scene_path: &str) -> Report {
     };
     scene.collect_warnings();
     let meta = scene.meta;
+    if let Err(e) = render::check_even_size(meta) {
+        items.push(Problem::Size, None, Some("meta".into()), format!("{e:#}"));
+    }
     let project = render::project_dir(scene_path);
     let mut renderer = match Renderer::new_layout_only(meta, project) {
         Ok(renderer) => renderer,

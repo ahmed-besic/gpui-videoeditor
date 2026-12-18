@@ -172,6 +172,13 @@ fn check_reports_each_mistake_once_and_nothing_else() {
             Some(("sequence", "error", "Outro", "that's 3.00s at 30 fps")),
         ),
         (
+            "an odd width, which mp4 can't encode",
+            r#"export const meta = { width: 321, height: 180, fps: 30, duration: 1 }
+               export default () => <div class="size-full bg-slate-900" />"#
+                .into(),
+            Some(("size", "error", "meta", "set meta's width: 320,")),
+        ),
+        (
             "module-level state",
             r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
                let calls = 0
