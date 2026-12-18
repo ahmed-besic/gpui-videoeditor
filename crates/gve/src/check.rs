@@ -859,7 +859,7 @@ fn tag(kind: &Kind) -> &'static str {
 
 /// The innermost project source location in an error: `scene.tsx:6:84` from a stack line
 /// `at Video (scene.tsx:6:84)` or a syntax error `scene.tsx:6:84: …`.
-fn location(message: &str) -> Option<String> {
+pub(crate) fn location(message: &str) -> Option<String> {
     let is_location = |s: &str| {
         let mut parts = s.rsplitn(3, ':');
         let (Some(col), Some(line), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
