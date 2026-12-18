@@ -228,6 +228,51 @@ fn png_sequence_files_are_numbered_by_frame() {
 }
 
 #[test]
+fn an_odd_size_fails_mp4_before_rendering_and_renders_in_formats_that_take_it() {
+    // Given a 33x31 scene,
+    let dir = TempDir::new("odd");
+    let scene = dir.0.join("scene.tsx");
+    fs::write(
+        &scene,
+        r#"export const meta = { width: 33, height: 31, fps: 30, duration: 0.1 };
+           export default () => <div class="size-full bg-white" />;"#,
+    )
+    .unwrap();
+    for (flags, out, ok) in [
+        ("", "a.mp4", false),
+        ("--quality lossless", "b.mp4", true),
+        ("--format mov-prores4444", "c.mov", true),
+        ("--format webm-vp9-alpha", "d.webm", true),
+        ("--format png-seq", "e-%03d.png", true),
+        ("--format gif", "f.gif", true),
+    ] {
+        // when it's rendered,
+        let out_path = dir.0.join(out);
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .args([
+                "render",
+                scene.to_str().unwrap(),
+                "-o",
+                out_path.to_str().unwrap(),
+            ])
+            .args(flags.split_whitespace())
+            .output()
+            .unwrap();
+
+        // then x264's yuv420p fails up front, naming the even size; the rest render.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), ok, "{flags}: {stderr}");
+        if !ok {
+            assert!(
+                stderr.contains("set meta's width: 32, height: 30,") && !stderr.contains("ffmpeg"),
+                "{stderr}"
+            );
+            assert!(!out_path.exists());
+        }
+    }
+}
+
+#[test]
 fn a_missing_font_weight_warns_once_naming_the_face_used() {
     // Given text asking for faces the bundled families lack, twice each,
     let dir = TempDir::new("faces");

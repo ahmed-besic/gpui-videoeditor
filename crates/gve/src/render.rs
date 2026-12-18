@@ -1003,6 +1003,25 @@ pub fn validate_range(range: Option<(u32, u32)>, total_frames: u32) -> Result<Ra
     Ok(a..b)
 }
 
+/// Fails unless x264's yuv420p can encode the scene's size: it needs an even width and height.
+/// That's mp4 unless lossless, `gve render`'s default; the other formats take any size.
+pub fn check_even_size(meta: Meta) -> Result<()> {
+    let fix: Vec<String> = [("width", meta.width), ("height", meta.height)]
+        .into_iter()
+        .filter(|(_, n)| n % 2 == 1)
+        .map(|(side, n)| format!("{side}: {}", (n - 1).max(2)))
+        .collect();
+    ensure!(
+        fix.is_empty(),
+        "mp4 needs an even width and height, not {}x{}: set meta's {}, or render with --format \
+         png-seq, mov-prores4444, webm-vp9-alpha or gif",
+        meta.width,
+        meta.height,
+        fix.join(", ")
+    );
+    Ok(())
+}
+
 /// The project folder: the scene file's folder. Asset paths and `fonts/` are relative to it.
 pub fn project_dir(scene_path: &str) -> &Path {
     match Path::new(scene_path).parent() {
@@ -1026,6 +1045,9 @@ pub fn render_video(
     config.format.check_output(out)?;
     let audio_problem = config.format.audio_problem(out);
     let pipe = config.pixel_pipe();
+    if pipe == PixelPipe::Yuv420p {
+        check_even_size(meta)?;
+    }
     let buf_len = frame_byte_len(meta, pipe);
 
     let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
