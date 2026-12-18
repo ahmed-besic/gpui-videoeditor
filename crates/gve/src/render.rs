@@ -1,6 +1,6 @@
 //! Headless GPUI rendering: single-worker loop that reads frame N back while the GPU draws N+1,
 //! zero-copy AVX2/NEON BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
-//! Audio nodes are collected per frame; if any were audible, the mix is muxed in at the end.
+//! Once a frame has audio nodes, the mix is made and encoded alongside; it's muxed in at the end.
 
 use std::{
     cell::OnceCell,
@@ -10,7 +10,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     rc::Rc,
-    sync::{Arc, LazyLock, mpsc},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -27,7 +31,7 @@ use crate::{
     assets::{self, Assets, Warning},
     bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
-    media::{self, AudioEvent, Format},
+    media::{self, Format},
     tree::{Element, Kind, Node},
 };
 
@@ -706,22 +710,73 @@ enum WriterMsg {
     Finish(Option<Soundtrack>),
 }
 
-/// The rendered range's audio, mixed and muxed in once the video is encoded.
+/// The rendered range's audio, mixed and encoded on its own thread while the frames render, so
+/// only a stream-copy mux is left once the video is encoded. The mix needs every frame's audio
+/// nodes up front, so the thread runs the scene's JS once more (cheap next to drawing), like
+/// Studio's soundtrack does.
 struct Soundtrack {
-    events: Vec<AudioEvent>,
-    fps: f64,
-    /// Seconds.
-    duration: f64,
+    /// The encoded audio-only file next to the video's temp; deleted on drop.
+    path: PathBuf,
+    thread: Option<thread::JoinHandle<Result<()>>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Soundtrack {
-    /// Mixes the audio and muxes it with `video` into `out`, via a temp WAV next to `video`.
-    fn mux(&self, video: &Path, out: &Path) -> Result<()> {
-        let wav = video.with_extension("wav");
-        let result = media::mix(&self.events, self.fps, self.duration, &wav)
-            .and_then(|()| media::mux(video, &wav, out));
-        let _ = fs::remove_file(&wav);
-        result
+    /// Starts on `frames` of the scene at `scene_path`, for an output whose temp is `video`.
+    fn spawn(scene_path: &str, frames: Range<u32>, video: &Path) -> Result<Self> {
+        let ext = video.extension().unwrap_or_default().to_string_lossy();
+        let path = video.with_extension(format!("audio.{ext}"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (scene_path, audio, cancelled) = (scene_path.to_owned(), path.clone(), cancel.clone());
+        let thread = thread::Builder::new()
+            .name("gve-audio".into())
+            .spawn(move || -> Result<()> {
+                let scene = Scene::load(&scene_path)?;
+                // The render's own scene prints them.
+                scene.collect_warnings();
+                let project = project_dir(&scene_path);
+                let fps = scene.meta.fps;
+                let mut events = Vec::new();
+                for index in frames.clone() {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let tree = scene.frame(f64::from(index) / fps)?;
+                    media::collect_audio(&tree, index - frames.start, project, &mut events)?;
+                }
+                let wav = audio.with_extension("wav");
+                let duration = f64::from(frames.end - frames.start) / fps;
+                let result = media::mix(&events, fps, duration, &wav)
+                    .and_then(|()| media::encode_audio(&wav, &audio));
+                let _ = fs::remove_file(&wav);
+                result
+            })
+            .context("spawning audio thread")?;
+        Ok(Self {
+            path,
+            thread: Some(thread),
+            cancel,
+        })
+    }
+
+    /// Waits for the audio and muxes it with `video` into `out`.
+    fn mux(mut self, video: &Path, out: &Path) -> Result<()> {
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| anyhow!("audio thread panicked"))??;
+        }
+        media::mux(video, &self.path, out)
+    }
+}
+
+impl Drop for Soundtrack {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -1087,6 +1142,7 @@ pub fn render_video(
     let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
     let render_result: Result<()> = (|| {
         let mut events = Vec::new();
+        let mut soundtrack = None;
         // The buffer of the frame the GPU is drawing while this thread prepares the next one,
         // read back once the next frame is submitted (or before a motion-blurred one is drawn).
         let mut in_flight: Option<Vec<u8>> = None;
@@ -1130,6 +1186,12 @@ pub fn render_video(
                     first.src.display()
                 );
             }
+            if soundtrack.is_none() && !events.is_empty() && config.format.has_audio() {
+                // Can hold audio (checked above), so it's a file with a temp.
+                if let Some(temp) = temp_output_path(Path::new(out)) {
+                    soundtrack = Some(Soundtrack::spawn(scene_path, frames.clone(), &temp)?);
+                }
+            }
             if !sent {
                 break;
             }
@@ -1137,18 +1199,9 @@ pub fn render_video(
         if let Some(last) = in_flight.take() {
             send_submitted(&mut renderer, last)?;
         }
-        let soundtrack = if events.is_empty() {
-            None
-        } else if !config.format.has_audio() {
+        if !events.is_empty() && !config.format.has_audio() {
             eprintln!("warning: this format has no audio; the scene's audio is left out");
-            None
-        } else {
-            Some(Soundtrack {
-                events,
-                fps: meta.fps,
-                duration: f64::from(frames.end - frames.start) / meta.fps,
-            })
-        };
+        }
         let _ = done_tx.send(WriterMsg::Finish(soundtrack));
         Ok(())
     })();

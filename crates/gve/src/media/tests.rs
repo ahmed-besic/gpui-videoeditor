@@ -593,8 +593,16 @@ fn mux_adds_the_mixed_audio_with_the_container_codec() {
         (&h264, "out.mov", "pcm_s24le"),
         (&vp9, "out.webm", "opus"),
     ] {
-        let out = dir.join(out);
-        mux(video, &wav, &out).unwrap();
+        let (out, audio) = (dir.join(out), dir.join(&format!("audio-{out}")));
+        encode_audio(&wav, &audio).unwrap();
+        mux(video, &audio, &out).unwrap();
+        // The audio keeps its start, negative for Opus (pre-skip), when copied in.
+        let first_pts = |path: &Path| {
+            let args = ["-select_streams", "a", "-show_entries", "packet=pts_time"];
+            let probe: serde_json::Value = ffprobe(path, &args).unwrap();
+            probe["packets"][0]["pts_time"].clone()
+        };
+        assert_eq!(first_pts(&out), first_pts(&audio), "{}", out.display());
         let probe = ffprobe_json(&out);
         let streams: Vec<_> = probe["streams"]
             .as_array()
