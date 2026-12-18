@@ -215,7 +215,8 @@ pub fn mux(video: &Path, audio: &Path, out: &Path) -> Result<()> {
     // Not render.rs's temp name: the video being muxed may be that file.
     let temp = out.with_file_name(format!(".{name}.{}.gve-mux.{ext}", std::process::id()));
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-y", "-v", "error", "-nostdin", "-i"])
+    // `-copyts` keeps the audio's negative start (Opus pre-skip), as encoding in this mux would.
+    cmd.args(["-y", "-v", "error", "-nostdin", "-copyts", "-i"])
         .arg(video)
         .arg("-i")
         .arg(audio)
