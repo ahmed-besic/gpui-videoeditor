@@ -2,17 +2,19 @@
 //! frame, the composer of a new one, what the last reload changed, and the error overlay.
 
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, Size, canvas, div, outline, point, prelude::*, px, quad,
-    relative, size, svg,
+    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, MouseButton, MouseDownEvent,
+    Pixels, Point, Size, canvas, div, outline, point, prelude::*, px, quad, size,
 };
 
-use super::{Studio, composer, theme};
+use super::{
+    Studio, composer,
+    panel::{BADGE as PIN, badge, section_mark},
+    theme,
+};
 use crate::notes::{Note, Status};
 
-/// A pin's diameter.
-const PIN: f32 = 24.;
-pub const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>"##;
+/// How far an element's outline (lit, or changed by a reload) sits outside its box.
+const OUTLINE: f32 = 3.;
 
 pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let area = studio.canvas_bounds.clone();
@@ -27,7 +29,6 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let flashed = studio
         .flash()
         .map(|(strength, changed)| (strength, changed.to_vec()));
-    let last_good = studio.shown.is_some();
     div()
         .flex_1()
         .min_h_0()
@@ -87,7 +88,13 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                 })
                 .when_some(video.filter(|_| before), |d, video| {
                     d.child(before_label(fit(video, laid).origin - laid.origin))
-                }),
+                })
+                .children(studio.error.clone().map(|message| {
+                    // Inside the video's bottom edge (the area's, before there's a video); the
+                    // last good frame stays visible above it.
+                    let at = video.map_or(laid, |video| fit(video, laid));
+                    error(message, at, laid, studio.shown.is_some())
+                })),
         )
         .when(studio.shown.is_none() && studio.error.is_none(), |d| {
             d.child(
@@ -101,52 +108,60 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     .child("Loading…"),
             )
         })
-        .children(studio.error.clone().map(|message| {
-            // Over the bottom of the video; the last good frame stays visible above it.
+}
+
+/// The error over the bottom of the frame at `at` (in the canvas area `area`), saying whether the
+/// last good frame shows above it.
+fn error(
+    message: gpui::SharedString,
+    at: Bounds<Pixels>,
+    area: Bounds<Pixels>,
+    last_good: bool,
+) -> impl IntoElement {
+    let inset = px(theme::GUTTER);
+    div()
+        .absolute()
+        .left(at.left() - area.left() + inset)
+        .right(area.right() - at.right() + inset)
+        .bottom(area.bottom() - at.bottom() + inset)
+        .max_h((at.size.height - inset * 2.).max(px(0.)))
+        .flex()
+        .overflow_hidden()
+        .rounded(px(theme::RADIUS))
+        .border_1()
+        .border_color(theme::LINE_STRONG)
+        .bg(theme::alpha(theme::PANEL, 0.96))
+        .shadow_md()
+        .child(div().w(px(2.)).flex_none().bg(theme::ERROR))
+        .child(
             div()
-                .absolute()
-                .left(px(theme::GUTTER * 2.))
-                .right(px(theme::GUTTER * 2.))
-                .bottom(px(theme::GUTTER * 2.))
-                .max_h(relative(0.7))
                 .flex()
-                .overflow_hidden()
-                .rounded_md()
-                .border_1()
-                .border_color(theme::LINE_STRONG)
-                .bg(theme::alpha(theme::PANEL, 0.96))
-                .child(div().w(px(2.)).flex_none().bg(theme::ERROR))
+                .flex_col()
+                .gap_2()
+                .min_w_0()
+                .p_3()
                 .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap_2()
-                        .min_w_0()
-                        .px_4()
-                        .py_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_color(theme::ERROR).child("Error"))
-                                .when(last_good, |d| {
-                                    d.child(
-                                        div()
-                                            .text_color(theme::FAINT)
-                                            .child("showing the last good frame"),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(theme::SMALL))
-                                .text_color(theme::MUTED)
-                                .child(message),
-                        ),
+                        .child(div().text_color(theme::ERROR).child("Error"))
+                        .when(last_good, |d| {
+                            d.child(
+                                div()
+                                    .text_color(theme::FAINT)
+                                    .child("showing the last good frame"),
+                            )
+                        }),
                 )
-        }))
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(theme::SMALL))
+                        .text_color(theme::MUTED)
+                        .child(message),
+                ),
+        )
 }
 
 /// The pins of the notes on this frame, and the element of a lit one outlined, placed on the
@@ -176,32 +191,33 @@ fn marks(
         })
         .chain(studio.composing_target())
         .map(|target| {
+            // The same shape as a reload's change outline.
             let b = target.bounds;
-            let origin = place(f32::from(b.origin.x), f32::from(b.origin.y));
+            let origin = place(f32::from(b.origin.x), f32::from(b.origin.y))
+                - point(px(OUTLINE), px(OUTLINE));
             div()
                 .absolute()
                 .left(origin.x)
                 .top(origin.y)
-                .w(b.size.width * scale)
-                .h(b.size.height * scale)
-                .rounded(px(2.))
+                .w(b.size.width * scale + px(OUTLINE * 2.))
+                .h(b.size.height * scale + px(OUTLINE * 2.))
+                .rounded(px(theme::RADIUS_SM))
                 .border_1()
                 .border_color(theme::ACCENT)
                 .bg(theme::alpha(theme::ACCENT, 0.08))
                 .into_any_element()
         });
     let pins = here().map(|(i, note)| {
-        let flip = f32::from(place(note.x as f32, 0.).x) > f32::from(area.size.width) * 0.6;
-        pin(
-            i,
-            note,
-            place(note.x as f32, note.y as f32),
-            flip,
-            studio,
-            cx,
-        )
-        .into_any_element()
+        pin(i, note, place(note.x as f32, note.y as f32), studio, cx).into_any_element()
     });
+    // The hovered pin's note, over every pin.
+    let hovered = here()
+        .filter(|(_, n)| studio.hot.as_deref() == Some(n.id.as_str()))
+        .map(|(_, note)| {
+            let at = place(note.x as f32, note.y as f32);
+            let flip = f32::from(at.x) > f32::from(area.size.width) * 0.6;
+            tooltip(note, at, flip).into_any_element()
+        });
     // The new note's spot and its composer, over the pins.
     let composing = studio.composer.as_ref().into_iter().flat_map(|c| {
         let at = place(f32::from(c.at.x), f32::from(c.at.y));
@@ -210,7 +226,11 @@ fn marks(
             composer::render(studio, c, at, area.size, cx).into_any_element(),
         ]
     });
-    outlines.chain(pins).chain(composing).collect()
+    outlines
+        .chain(pins)
+        .chain(hovered)
+        .chain(composing)
+        .collect()
 }
 
 /// Where the note being written goes: an accent dot ringed in black.
@@ -228,25 +248,17 @@ fn spot(at: Point<Pixels>) -> impl IntoElement {
         .shadow_md()
 }
 
-/// Note `i`'s pin, centred on `at`: its number, or ✓ once answered, and a section note's bar
-/// under it, as on the timeline. Hovered, it says the note, on its left when `flip`.
+/// Note `i`'s pin, centred on `at`: its card's badge, and a section note's bar under it.
 fn pin(
     i: usize,
     note: &Note,
     at: Point<Pixels>,
-    flip: bool,
     studio: &Studio,
     cx: &Context<Studio>,
 ) -> impl IntoElement {
     let done = note.status == Status::Done;
     let lit = studio.lit(&note.id);
-    let hot = studio.hot.as_deref() == Some(note.id.as_str());
     let (hover_id, click_id) = (note.id.clone(), note.id.clone());
-    let ring = match (lit, note.tag()) {
-        (true, _) => theme::ACCENT,
-        (false, Some(tag)) => theme::tag(tag),
-        (false, None) => theme::alpha(theme::BG, 0.7),
-    };
     div()
         .id(("pin", i))
         .absolute()
@@ -262,79 +274,57 @@ fn pin(
             }),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.show_note(&click_id, cx)))
-        .child(
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_2()
-                .border_color(ring)
-                .shadow_md()
-                .font_family(theme::MONO)
-                .text_size(px(theme::SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|d| match done {
-                    true => d
-                        .bg(theme::alpha(theme::PANEL, 0.9))
-                        .child(svg().data(CHECK).size(px(13.)).text_color(theme::TEXT)),
-                    false => d
-                        .bg(theme::TEXT)
-                        .text_color(theme::BG)
-                        .child((i + 1).to_string()),
-                }),
-        )
+        .child(badge(i, note, lit).size_full().shadow_md())
         .when(note.until().is_some(), |d| {
             d.child(
-                div()
+                section_mark()
                     .absolute()
                     .top(px(PIN + 3.))
-                    .left(px(PIN / 2. - 7.))
-                    .w(px(14.))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(match (lit, done) {
-                        (true, _) => theme::ACCENT,
-                        (false, false) => theme::TEXT,
-                        (false, true) => theme::MUTED,
-                    })
+                    .left(px(PIN / 2. - 6.))
+                    .bg(theme::note(done, lit))
                     .shadow_md(),
             )
         })
-        .when(hot, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .map(|d| match flip {
-                        true => d.right(px(PIN + 6.)),
-                        false => d.left(px(PIN + 6.)),
-                    })
-                    .w(px(260.))
-                    .flex()
-                    .when(flip, |d| d.justify_end())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .max_w_full()
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme::LINE_STRONG)
-                            .bg(theme::alpha(theme::PANEL, 0.96))
-                            .shadow_md()
-                            .text_size(px(theme::SMALL))
-                            .child(div().line_clamp(3).child(note.note.clone()))
-                            .children(note.reply.clone().filter(|_| done).map(|reply| {
-                                div().text_color(theme::MUTED).line_clamp(2).child(reply)
-                            })),
-                    ),
-            )
+}
+
+/// A hovered pin's note (and reply, once answered), beside the pin at `at`; on its left when
+/// `flip`.
+fn tooltip(note: &Note, at: Point<Pixels>, flip: bool) -> impl IntoElement {
+    const WIDTH: f32 = 260.;
+    let done = note.status == Status::Done;
+    let side = px(PIN / 2. + 6.);
+    div()
+        .absolute()
+        .top(at.y - px(PIN / 2.))
+        .map(|d| match flip {
+            true => d.left(at.x - side - px(WIDTH)),
+            false => d.left(at.x + side),
         })
+        .w(px(WIDTH))
+        .flex()
+        .when(flip, |d| d.justify_end())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(theme::RADIUS))
+                .border_1()
+                .border_color(theme::LINE_STRONG)
+                .bg(theme::alpha(theme::PANEL, 0.96))
+                .shadow_md()
+                .text_size(px(theme::SMALL))
+                .child(div().line_clamp(3).child(note.note.clone()))
+                .children(
+                    note.reply
+                        .clone()
+                        .filter(|_| done)
+                        .map(|reply| div().text_color(theme::MUTED).line_clamp(2).child(reply)),
+                ),
+        )
 }
 
 /// Outlines on the elements a reload changed (`changed`, in video px) on the frame drawn at `at`,
@@ -352,10 +342,10 @@ fn paint_changed(
             at.origin + point(b.origin.x * scale, b.origin.y * scale),
             size(b.size.width * scale, b.size.height * scale),
         )
-        .dilate(px(4.));
+        .dilate(px(OUTLINE));
         window.paint_quad(quad(
             bounds,
-            px(4.),
+            px(theme::RADIUS_SM),
             theme::alpha(theme::ACCENT, 0.06 * strength),
             px(1.5),
             theme::alpha(theme::ACCENT, strength),
@@ -376,7 +366,7 @@ fn before_label(corner: Point<Pixels>) -> impl IntoElement {
         .gap_1p5()
         .px_2()
         .py_0p5()
-        .rounded_md()
+        .rounded(px(theme::RADIUS_SM))
         .border_1()
         .border_color(theme::LINE_STRONG)
         .bg(theme::alpha(theme::PANEL, 0.9))

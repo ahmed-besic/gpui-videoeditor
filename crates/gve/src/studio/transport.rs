@@ -25,7 +25,7 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
     let section = studio
         .meta
         .zip(studio.section)
-        .map(|(meta, s)| short_span(f64::from(s.from) / meta.fps, f64::from(s.to) / meta.fps));
+        .map(|(meta, s)| span(f64::from(s.from) / meta.fps, f64::from(s.to) / meta.fps));
     div()
         .flex()
         .flex_none()
@@ -54,7 +54,7 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
                 .h(px(32.))
                 .px(px(3.))
                 .gap(px(2.))
-                .rounded_md()
+                .rounded(px(theme::RADIUS))
                 .border_1()
                 .border_color(theme::LINE)
                 .bg(theme::PANEL)
@@ -119,13 +119,13 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
         .child(div().flex().flex_1().min_w_0().justify_end().child(keys()))
 }
 
-/// A section's times, `mm:ss.cc – mm:ss.cc`, as the notes panel says them.
-pub fn span(from: f64, to: f64) -> String {
-    format!("{} – {}", clock(from), clock(to))
+/// A note's time, `8.00s`, as `check` and the ruler say it; the playhead has the `clock`.
+pub fn seconds(t: f64) -> String {
+    format!("{t:.2}s")
 }
 
-/// A section's times, `3.00–5.47s`, as the ruler says them.
-pub fn short_span(from: f64, to: f64) -> String {
+/// A section's times, `3.00–5.47s`, wherever one is shown.
+pub fn span(from: f64, to: f64) -> String {
     format!("{from:.2}–{to:.2}s")
 }
 
@@ -142,7 +142,7 @@ fn button(id: &'static str, icon: &'static [u8], color: Rgba) -> gpui::Stateful<
         .items_center()
         .justify_center()
         .size(px(26.))
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
         .hover(|s| s.bg(theme::RAISED))
         .child(svg().data(icon).size(px(14.)).text_color(color))
@@ -186,7 +186,7 @@ fn keys() -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .p_3()
-                .rounded_md()
+                .rounded(px(theme::RADIUS))
                 .border_1()
                 .border_color(theme::LINE_STRONG)
                 .bg(theme::PANEL)
