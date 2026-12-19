@@ -639,6 +639,18 @@ fn unsupported_input_explains_itself() {
         ("perspective-far", json!({}), "perspective-far", "midrange"),
         ("translate-z-1/2", json!({}), "translate-z-1/2", "px or rem"),
         (
+            "grid-cols-[120px_banana]",
+            json!({}),
+            "grid-cols-[120px_banana]",
+            "[320px_1fr]",
+        ),
+        (
+            "grid-rows-[]",
+            json!({}),
+            "grid-rows-[]",
+            "px, %, fr or auto",
+        ),
+        (
             "",
             json!({ "backfaceVisibility": "none" }),
             "style.backfaceVisibility: \"none\"",

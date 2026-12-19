@@ -445,6 +445,50 @@ fn inspect_reports_boxes_after_transforms() {
 }
 
 #[test]
+fn grid_track_lists_size_their_tracks() {
+    // A 1000×300 grid; each child: its class, then its start and size along the grid's axis.
+    let cases: &[(&str, &[(&str, f64, f64)])] = &[
+        ("grid-cols-[320px_1fr]", &[("", 0., 320.), ("", 320., 680.)]),
+        (
+            "grid-cols-[25%_1fr_2fr]",
+            &[("", 0., 250.), ("", 250., 250.), ("", 500., 500.)],
+        ),
+        (
+            "grid-cols-[auto_1fr]",
+            &[("w-[100px]", 0., 100.), ("", 100., 900.)],
+        ),
+        ("grid-rows-[100px_1fr]", &[("", 0., 100.), ("", 100., 200.)]),
+    ];
+    let dir = TempDir::new("grid");
+    for (grid, want) in cases {
+        let children: String = want
+            .iter()
+            .map(|(class, ..)| format!(r#"<div class="{class}" />"#))
+            .collect();
+        let scene = dir.scene(&format!(
+            r#"export const meta = {{ width: 1000, height: 300, fps: 30, duration: 1 }}
+               export default () => <div class="grid size-full {grid}">{children}</div>"#
+        ));
+        let output = gve(&["inspect", &scene, "--t", "0", "--json"]);
+        assert!(output.status.success(), "{grid}");
+        let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let [at, size] = if grid.starts_with("grid-cols") {
+            ["x", "w"]
+        } else {
+            ["y", "h"]
+        };
+        let got: Vec<(f64, f64)> = laid["boxes"][0]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| (b[at].as_f64().unwrap(), b[size].as_f64().unwrap()))
+            .collect();
+        let want: Vec<(f64, f64)> = want.iter().map(|&(_, a, s)| (a, s)).collect();
+        assert_eq!(got, want, "{grid}");
+    }
+}
+
+#[test]
 fn new_projects_check_clean() {
     let dir = TempDir::new("new");
     for template in ["blank", "explainer", "data-story"] {
