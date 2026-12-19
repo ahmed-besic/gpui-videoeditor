@@ -58,10 +58,8 @@ fn measure(scene: &Path, original: &[u8]) -> Result<Timings> {
 
     let frame_ms = median(RUNS, |i| {
         let start = Instant::now();
-        requests.send(Want {
-            frame: middle + i,
-            scale: 1.0,
-        })?;
+        // A paused frame: full size, with its element boxes, as Studio draws it.
+        requests.send(Want::Still(middle + i))?;
         next_frame(&events)?;
         Ok(ms(start))
     })?;
@@ -105,7 +103,7 @@ fn playback(meta: Meta, requests: &Sender<Want>, events: &Receiver<Event>) -> Re
     while start.elapsed() < PLAY {
         let frame = ((start.elapsed().as_secs_f64() * meta.fps) as u32).min(last);
         if sent != Some(frame) {
-            requests.send(Want {
+            requests.send(Want::Moving {
                 frame,
                 scale: PREVIEW,
             })?;
@@ -114,7 +112,7 @@ fn playback(meta: Meta, requests: &Sender<Want>, events: &Receiver<Event>) -> Re
         match events.recv_timeout(TICK) {
             Ok(Event::Frame(_)) => shown += 1,
             Ok(Event::Failed(e)) => bail!(e),
-            Ok(Event::Loaded(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Event::Loaded(_) | Event::Notes(_)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("the render thread stopped"),
         }
     }
