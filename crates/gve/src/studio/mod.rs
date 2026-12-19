@@ -221,6 +221,8 @@ struct Studio {
     transport: Transport,
     looping: bool,
     drag: Option<Drag>,
+    /// The note mark a timeline press started on: let go without dragging, it goes to the note.
+    pressed_note: Option<String>,
     /// The section dragged on the timeline: notes go on it, and L loops it.
     section: Option<Section>,
     /// The last good frame.
@@ -303,6 +305,7 @@ impl Studio {
             transport: Transport::Paused,
             looping: false,
             drag: None,
+            pressed_note: None,
             section: None,
             shown: None,
             holding_before: false,
@@ -566,7 +569,6 @@ impl Studio {
     /// it.
     fn press_tracks(&mut self, x: Pixels, seek: Option<u32>, cx: &mut Context<Self>) {
         let Some(meta) = self.meta else { return };
-        self.pause();
         let at = frame_at(x, self.timeline_bounds.get(), meta);
         self.drag = Some(Drag::Select {
             anchor: at,
@@ -576,6 +578,22 @@ impl Studio {
             self.section = None;
         }
         self.seek(seek.unwrap_or(at));
+        cx.notify();
+    }
+
+    /// A press on a note's mark at `x`: like a press on the tracks, so a drag can start there.
+    fn press_note(&mut self, id: &str, x: Pixels, cx: &mut Context<Self>) {
+        self.press_tracks(x, None, cx);
+        self.pressed_note = Some(id.to_owned());
+    }
+
+    /// The end of a timeline press: a press on a note's mark that didn't drag goes to the note.
+    fn release(&mut self, cx: &mut Context<Self>) {
+        let note = self.pressed_note.take();
+        if let (Some(id), Some(Drag::Select { moved: false, .. })) = (note, self.drag) {
+            self.go_to_note(&id, cx);
+        }
+        self.drag = None;
         cx.notify();
     }
 
@@ -589,6 +607,8 @@ impl Studio {
             Drag::Scrub => self.seek(at),
             // Wiggling on the pressed frame is still a click.
             Drag::Select { anchor, moved } if moved || at != anchor => {
+                // A click seeks and keeps playing; selecting a section pauses.
+                self.pause();
                 self.drag = Some(Drag::Select {
                     anchor,
                     moved: true,
@@ -611,7 +631,9 @@ impl Studio {
         match (self.transport, self.looped(meta)) {
             (Transport::Playing { .. }, _) => self.pause(),
             // Looping a section plays it, wherever the playhead is.
-            (Transport::Paused, Some(s)) if !s.contains(self.frame) => self.play_from(s.from),
+            (Transport::Paused, Some(s)) if !s.contains(self.frame) || self.frame == s.to => {
+                self.play_from(s.from)
+            }
             (Transport::Paused, _) if self.frame >= last_frame(meta) => self.play_from(0),
             (Transport::Paused, _) => self.play_from(self.frame),
         }
@@ -835,19 +857,17 @@ impl Render for Studio {
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.drag.is_some() {
-                    this.drag_to(e.position.x);
-                    if e.pressed_button != Some(MouseButton::Left) {
-                        this.drag = None;
+                    // Let go outside the window: the release never reached us.
+                    match e.pressed_button == Some(MouseButton::Left) {
+                        true => this.drag_to(e.position.x),
+                        false => this.release(cx),
                     }
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.drag = None;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, _, cx| this.release(cx)),
             )
             .child(header::render(self))
             .child(

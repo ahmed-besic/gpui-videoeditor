@@ -278,9 +278,9 @@ fn tick(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.go_to_note(&click_id, cx);
+                this.press_note(&click_id, e.position.x, cx);
             }),
         )
 }
