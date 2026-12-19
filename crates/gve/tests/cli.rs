@@ -489,6 +489,50 @@ fn grid_track_lists_size_their_tracks() {
 }
 
 #[test]
+fn media_sized_on_both_axes_keeps_that_size_in_a_parent_as_wide_as_it() {
+    // A 100×50 image and clip, `size-[100px]` in a 100 px parent: the parent's width caps
+    // theirs (`max-width: 100%`), which must not also cap the set height through the ratio.
+    let dir = TempDir::new("media-size");
+    fs::write(
+        dir.0.join("wide.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50"/></svg>"#,
+    )
+    .unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=100x50:r=30:d=1",
+        ])
+        .args(["-c:v", "libx264", dir.0.join("wide.mp4").to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let scene = dir.scene(
+        r#"export const meta = { width: 400, height: 300, fps: 30, duration: 1 }
+           export default () => (
+             <div class="w-[100px]">
+               <img src="wide.svg" class="size-[100px]" />
+               <video src="wide.mp4" class="size-[100px] object-cover" />
+             </div>
+           )"#,
+    );
+    let output = gve(&["inspect", &scene, "--t", "0", "--json"]);
+    assert!(output.status.success());
+    let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let media = laid["boxes"][0]["children"].as_array().unwrap();
+    assert_eq!(media.len(), 2, "{laid:#}");
+    for m in media {
+        let size = ["w", "h"].map(|k| m[k].as_f64().unwrap());
+        assert_eq!(size, [100., 100.], "{m:#}");
+    }
+}
+
+#[test]
 fn new_projects_check_clean() {
     let dir = TempDir::new("new");
     for template in ["blank", "explainer", "data-story"] {
