@@ -1,15 +1,19 @@
-//! The timeline: a ruler in seconds, sequences as clips, a lane kept for note marks, and the
-//! playhead. Press anywhere but on a clip to scrub; press a clip to jump to its start.
+//! The timeline: a ruler in seconds, sequences as clips, a tick per note, and the playhead.
+//! Press anywhere but on a clip or tick to scrub; press a clip to jump to its start, a tick to
+//! its note.
 
 use gpui::{Context, MouseButton, MouseDownEvent, canvas, div, prelude::*, px, relative};
 
 use super::{Studio, first_frame, theme, worker::Track};
-use crate::js::Meta;
+use crate::{
+    js::Meta,
+    notes::{Note, Status},
+};
 
 const RULER: f32 = 22.;
 const ROW: f32 = 24.;
 const CLIP: f32 = 20.;
-/// Room under the clips for note marks (#44).
+/// The lane under the clips with a tick per note.
 const NOTES: f32 = 14.;
 /// The least room between two ruler labels.
 const LABEL_ROOM: f32 = 56.;
@@ -43,7 +47,15 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     .enumerate()
                     .map(move |(i, track)| clip(i, track, meta, cx))
             }))
-            .when(studio.meta.is_some(), |d| d.child(playhead(at))),
+            .when(studio.meta.is_some(), |d| d.child(playhead(at)))
+            // Over the playhead, so a note on the current frame still shows.
+            .children(studio.meta.into_iter().flat_map(|meta| {
+                let top = RULER + ROW * rows as f32;
+                let notes = studio.notes.iter().enumerate();
+                notes
+                    .map(|(i, note)| tick(i, note, top, meta, studio, cx))
+                    .collect::<Vec<_>>()
+            })),
     )
 }
 
@@ -137,6 +149,68 @@ fn clip(i: usize, track: &Track, meta: Meta, cx: &Context<Studio>) -> impl IntoE
                 cx.stop_propagation();
                 this.seek(frame);
                 cx.notify();
+            }),
+        )
+}
+
+/// Note `i`'s tick in the lane at `top`: a mark at its time, or a bar across its section. Lit
+/// with its pin and card; pressing it pauses on the note.
+fn tick(
+    i: usize,
+    note: &Note,
+    top: f32,
+    meta: Meta,
+    studio: &Studio,
+    cx: &Context<Studio>,
+) -> impl IntoElement {
+    let start = (note.t / meta.duration).clamp(0., 1.) as f32;
+    let end = note
+        .until()
+        .map(|u| (u / meta.duration).clamp(0., 1.) as f32);
+    let lit = studio.lit(&note.id);
+    let color = match (lit, note.status) {
+        (true, _) => theme::ACCENT,
+        (false, Status::Open) => theme::TEXT,
+        (false, Status::Done) => theme::FAINT,
+    };
+    let (hover_id, click_id) = (note.id.clone(), note.id.clone());
+    div()
+        .id(("tick", i))
+        .absolute()
+        .top(px(top))
+        .h(px(NOTES))
+        .left(relative(start))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .map(|d| match end {
+            // A section: a bar from its start to its end.
+            Some(end) => d.w(relative(end - start)).min_w(px(2.)).child(
+                div()
+                    .w_full()
+                    .h(px(if lit { 4. } else { 3. }))
+                    .rounded_full()
+                    .bg(color),
+            ),
+            // A wider target than the mark, centred on it.
+            None => d.w(px(9.)).ml(px(-4.)).justify_center().child(
+                div()
+                    .w(px(2.))
+                    .h(px(if lit { 12. } else { 10. }))
+                    .rounded_full()
+                    .bg(color),
+            ),
+        })
+        .on_hover(
+            cx.listener(move |this, hovered: &bool, _, cx| {
+                this.hover_note(&hover_id, *hovered, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.go_to_note(&click_id, cx);
             }),
         )
 }

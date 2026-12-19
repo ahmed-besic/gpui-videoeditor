@@ -1,4 +1,5 @@
-//! The transport: one control group (step, play/pause, step, time, loop) and quiet key hints.
+//! The transport: the frame number, one control group (step, play/pause, step, time, loop)
+//! centred under the video, and a quiet `?` that lists the keys.
 
 use gpui::{Context, Rgba, SharedString, div, prelude::*, px, svg};
 
@@ -29,9 +30,21 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
         .px(px(theme::GUTTER))
         .border_t_1()
         .border_color(theme::LINE)
+        // Equal sides, so the group sits in the middle.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::MONO)
+                .text_size(px(theme::SMALL))
+                .text_color(theme::FAINT)
+                .child(frame),
+        )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .h(px(32.))
                 .px(px(3.))
@@ -86,24 +99,7 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx))),
                 ),
         )
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(theme::SMALL))
-                .text_color(theme::FAINT)
-                .child(frame),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .gap_4()
-                .text_size(px(theme::SMALL))
-                .text_color(theme::FAINT)
-                .child(hint("Space", "play"))
-                .child(hint("← →", "frame"))
-                .child(hint("L", "loop")),
-        )
+        .child(div().flex().flex_1().min_w_0().justify_end().child(keys()))
 }
 
 /// `mm:ss.cc`.
@@ -129,10 +125,60 @@ fn divider() -> impl IntoElement {
     div().w(px(1.)).h(px(16.)).mx_1().bg(theme::LINE_STRONG)
 }
 
-fn hint(key: &'static str, what: &'static str) -> impl IntoElement {
+/// A `?` that, hovered, shows the keys above it.
+fn keys() -> impl IntoElement {
     div()
-        .flex()
-        .gap_1p5()
-        .child(div().text_color(theme::MUTED).child(key))
-        .child(what)
+        .id("keys")
+        .group("keys")
+        .relative()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme::LINE_STRONG)
+                .text_size(px(theme::TINY))
+                .text_color(theme::FAINT)
+                .group_hover("keys", |s| {
+                    s.text_color(theme::TEXT).border_color(theme::FAINT)
+                })
+                .child("?"),
+        )
+        .child(
+            div()
+                .invisible()
+                .group_hover("keys", |s| s.visible())
+                .absolute()
+                .bottom(px(28.))
+                .right_0()
+                .w(px(200.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::LINE_STRONG)
+                .bg(theme::PANEL)
+                .shadow_md()
+                .text_size(px(theme::SMALL))
+                .text_color(theme::MUTED)
+                .child(hint("Space", "Play / pause"))
+                .child(hint("← →", "Step a frame"))
+                .child(hint("Home End", "Start / end"))
+                .child(hint("L", "Loop"))
+                .child(hint("N", "Notes panel")),
+        )
+}
+
+fn hint(key: &'static str, what: &'static str) -> impl IntoElement {
+    div().flex().justify_between().child(what).child(
+        div()
+            .font_family(theme::MONO)
+            .text_color(theme::FAINT)
+            .child(key),
+    )
 }

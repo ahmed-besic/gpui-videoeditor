@@ -1,15 +1,23 @@
-use std::{path::Path, sync::mpsc::Receiver, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    time::Duration,
+};
 
 use gpui::{Bounds, point, px, size};
 
 use super::{
     canvas::fit,
-    first_frame,
+    first_frame, note_frame,
     timeline::label_step,
     transport::clock,
     worker::{self, Event, Frame, RenderThread, Want},
 };
-use crate::{js::Scene, render::Renderer};
+use crate::{
+    js::{Meta, Scene},
+    notes,
+    render::Renderer,
+};
 
 const SCENE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -23,7 +31,7 @@ fn next_frame(events: &Receiver<Event>) -> Frame {
             .expect("render thread answered")
         {
             Event::Frame(frame) => return frame,
-            Event::Loaded(_) => {}
+            Event::Loaded(_) | Event::Notes(_) => {}
             Event::Failed(e) => panic!("{e}"),
         }
     }
@@ -39,22 +47,19 @@ fn should_show_the_exported_frame_when_paused_after_a_preview() {
     } = worker::spawn(Path::new(SCENE)).unwrap();
     next_frame(&events);
     requests
-        .send(Want {
+        .send(Want::Moving {
             frame: 150,
             scale: 0.5,
         })
         .unwrap();
     let preview = next_frame(&events);
     assert_eq!(preview.image.size(0).width.0, 960);
+    assert!(preview.targets.is_empty(), "boxes only on a still frame");
 
-    // When it draws the paused frame at full size
-    requests
-        .send(Want {
-            frame: 150,
-            scale: 1.0,
-        })
-        .unwrap();
+    // When it draws the paused frame at full size, measuring its boxes in the same draw
+    requests.send(Want::Still(150)).unwrap();
     let paused = next_frame(&events);
+    assert!(!paused.targets.is_empty());
 
     // Then it's byte for byte what `gve frame --t 5` renders
     let scene = Scene::load(SCENE).unwrap();
@@ -85,12 +90,7 @@ fn should_reload_on_scene_edit() {
         thread,
     } = worker::spawn(&scene_path).unwrap();
     next_frame(&events);
-    requests
-        .send(Want {
-            frame: 45,
-            scale: 1.0,
-        })
-        .unwrap();
+    requests.send(Want::Still(45)).unwrap();
     let first = next_frame(&events);
 
     let edited = orig.replace("How GVE makes videos", "Reloaded title");
@@ -101,6 +101,95 @@ fn should_reload_on_scene_edit() {
     drop(requests);
     assert!(thread.join().is_ok());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A scene in its own temp folder: a card with a dot in it, and a box drawn 300 px right of
+/// where it's laid out, on a black page.
+fn boxes_scene(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gve-studio-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("scene.tsx");
+    std::fs::write(
+        &scene,
+        r#"export const meta = { width: 400, height: 200, fps: 10, duration: 1 }
+export default function Video() {
+  return (
+    <div class="size-full bg-black">
+      <div id="card" class="absolute left-[20px] top-[20px] w-[200px] h-[100px] bg-white">
+        <div id="dot" class="absolute left-[10px] top-[10px] size-[20px] bg-red-500" />
+      </div>
+      <div id="moved" class="absolute left-0 top-[150px] size-[40px] bg-blue-500" style={{ x: 300 }} />
+    </div>
+  )
+}
+"#,
+    )
+    .unwrap();
+    scene
+}
+
+#[test]
+fn should_find_the_innermost_element_under_a_point_on_a_still_frame() {
+    let scene = boxes_scene("hit");
+    let RenderThread {
+        requests,
+        events,
+        thread,
+    } = worker::spawn(&scene).unwrap();
+    let still = next_frame(&events);
+
+    let at = |x: f32, y: f32| {
+        still
+            .target_at(point(px(x), px(y)))
+            .map(|t| t.path.as_str())
+    };
+    for (x, y, hit) in [
+        (40., 40., Some("#dot")),
+        (100., 100., Some("#card")),
+        // Where the moved box is drawn, not where it's laid out.
+        (320., 170., Some("#moved")),
+        (20., 170., None),
+        // Only the page behind.
+        (370., 20., None),
+    ] {
+        assert_eq!(at(x, y), hit, "at {x},{y}");
+    }
+
+    drop(requests);
+    assert!(thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
+fn should_reload_notes_when_the_file_changes_without_reloading_the_scene() {
+    // Given Studio on a scene without notes
+    let scene = boxes_scene("notes");
+    let RenderThread {
+        requests,
+        events,
+        thread,
+    } = worker::spawn(&scene).unwrap();
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(60)),
+        Ok(Event::Notes(Ok(notes))) if notes.is_empty()
+    ));
+    next_frame(&events);
+
+    // When the agent writes the notes file
+    let json = r#"{ "notes": [{ "id": "n1", "t": 0.5, "x": 1, "y": 2, "note": "later" }] }"#;
+    std::fs::write(notes::path(&scene), json).unwrap();
+
+    // Then the notes arrive, and nothing else: the scene doesn't reload
+    match events.recv_timeout(Duration::from_secs(10)) {
+        Ok(Event::Notes(Ok(notes))) => assert_eq!(notes[0].note, "later"),
+        _ => panic!("expected the new notes first"),
+    }
+    assert!(events.recv_timeout(Duration::from_millis(1500)).is_err());
+
+    drop(requests);
+    assert!(thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
 }
 
 #[test]
@@ -154,5 +243,14 @@ fn should_space_ruler_labels_so_they_fit() {
             step,
             "{duration} s on {width} px"
         );
+    }
+}
+
+#[test]
+fn should_seek_to_the_frame_where_a_notes_pin_shows() {
+    // A note's card seeks to its nearest frame, the one its pin is drawn on, even past the end.
+    for (t, fps, duration, frame) in [(1.01, 29.97, 4.0, 30), (1.99, 30.0, 2.0, 59), (-0.2, 30.0, 2.0, 0)] {
+        let meta = Meta { width: 64, height: 64, fps, duration, motion_blur: None };
+        assert_eq!(note_frame(t, meta), frame, "t={t} at {fps} fps");
     }
 }
