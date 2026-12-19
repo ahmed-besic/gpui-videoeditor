@@ -52,6 +52,8 @@ pub enum Event {
 }
 
 pub struct Frame {
+    /// The request this frame answers.
+    pub want: Want,
     pub image: Arc<RenderImage>,
     pub tracks: Vec<Track>,
     /// What a click can land on, in drawing order; only on a still frame.
@@ -62,6 +64,8 @@ pub struct Frame {
 pub struct Target {
     /// The path `inspect` and `check` print: `#title` or `div[0] > text[1]`.
     pub path: String,
+    /// Its text, or its first text child's: what a note says it's on.
+    pub text: Option<String>,
     /// Its box after transforms (a text block's lines), cut by its ancestors' clips.
     pub bounds: Bounds<Pixels>,
 }
@@ -69,7 +73,6 @@ pub struct Target {
 impl Frame {
     /// The innermost element under `point` (video px): the last one drawn there. None on empty
     /// space, or on a moving frame.
-    #[cfg_attr(not(test), expect(dead_code, reason = "click to pin a note (#44)"))]
     pub fn target_at(&self, point: Point<Pixels>) -> Option<&Target> {
         self.targets
             .iter()
@@ -317,7 +320,7 @@ impl Worker {
             let (image, targets) = match self.want {
                 Want::Still(_) => {
                     let (image, boxes) = renderer.render_measured(tree)?;
-                    (image, targets(boxes, meta))
+                    (image, targets(&boxes, meta))
                 }
                 Want::Moving { .. } => (renderer.render_frame(tree)?, Vec::new()),
             };
@@ -326,6 +329,7 @@ impl Worker {
                 delay: Duration::ZERO,
             };
             anyhow::Ok(Frame {
+                want: self.want,
                 image: Arc::new(RenderImage::from_frames([image])),
                 tracks,
                 targets,
@@ -350,21 +354,33 @@ impl Worker {
 
 /// The boxes a click can land on: drawn, and not the background. A box covering the whole frame
 /// (the page, a sequence, a backdrop) counts as empty space.
-fn targets(boxes: Vec<Measured>, meta: Meta) -> Vec<Target> {
+fn targets(boxes: &[Measured], meta: Meta) -> Vec<Target> {
     let covers = |b: Bounds<Pixels>| {
         f32::from(b.left()) <= 0.5
             && f32::from(b.top()) <= 0.5
             && f32::from(b.right()) >= meta.width as f32 - 0.5
             && f32::from(b.bottom()) >= meta.height as f32 - 0.5
     };
+    // A box's children follow it, so its first text child is the next box with text that names
+    // it as the parent.
+    let text = |i: usize| {
+        boxes[i].text.clone().or_else(|| {
+            boxes[i + 1..]
+                .iter()
+                .find(|c| c.parent == Some(i) && c.text.is_some())
+                .and_then(|c| c.text.clone())
+        })
+    };
     boxes
-        .into_iter()
-        .filter(|b| b.opacity > 0.)
-        .filter_map(|b| {
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.opacity > 0.)
+        .filter_map(|(i, b)| {
             let bounds = b.ink.unwrap_or(b.bounds).intersect(&b.mask);
             let shows = !bounds.is_empty() && !covers(b.bounds);
-            shows.then_some(Target {
-                path: b.path,
+            shows.then(|| Target {
+                path: b.path.clone(),
+                text: text(i),
                 bounds,
             })
         })

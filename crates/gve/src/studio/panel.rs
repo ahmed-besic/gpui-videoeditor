@@ -99,7 +99,7 @@ fn count(n: usize, what: &'static str, color: Rgba) -> impl IntoElement {
         .child(what)
 }
 
-fn key(key: &'static str) -> impl IntoElement {
+pub fn key(key: &'static str) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -175,14 +175,16 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
                         .text_size(px(theme::SMALL))
                         .text_color(theme::MUTED)
                         .child(div().flex_none().child(time))
-                        .children(subject(note).map(|subject| {
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme::SANS)
-                                .text_color(theme::FAINT)
-                                .child(subject)
-                        })),
+                        .children(subject(note.element.as_deref(), note.text.as_deref()).map(
+                            |subject| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(theme::SANS)
+                                    .text_color(theme::FAINT)
+                                    .child(subject)
+                            },
+                        )),
                 )
                 .child(div().text_color(theme::TEXT).child(note.note.clone()))
                 .when(done, |d| {
@@ -228,12 +230,12 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
         )
 }
 
-/// What the note is on: the element's text, or the end of its path (`div[1] > text[0]`).
-fn subject(note: &Note) -> Option<String> {
-    if let Some(text) = &note.text {
+/// What a note is on: the element's text, or the end of its path (`div[1] > text[0]`).
+pub fn subject(element: Option<&str>, text: Option<&str>) -> Option<String> {
+    if let Some(text) = text {
         return Some(format!("“{text}”"));
     }
-    let path = note.element.as_deref()?;
+    let path = element?;
     let tail = path.rsplitn(3, " > ").collect::<Vec<_>>();
     Some(tail.into_iter().rev().collect::<Vec<_>>().join(" > "))
 }
@@ -318,7 +320,10 @@ fn empty(studio: &Studio) -> impl IntoElement {
             div()
                 .text_size(px(theme::SMALL))
                 .text_color(theme::MUTED)
-                .child("Notes pinned on the video are kept in"),
+                .child(
+                    "Pause, then click the video where something should change, and type a \
+                     note. Notes are kept in",
+                ),
         )
         .child(
             div()
@@ -332,8 +337,8 @@ fn empty(studio: &Studio) -> impl IntoElement {
                 .text_size(px(theme::SMALL))
                 .text_color(theme::MUTED)
                 .child(
-                    "They show here, on the video and on the timeline. Your agent answers them \
-                     with gve check; accept or reopen each answer here.",
+                    "Your agent reads them with gve check and answers each; accept or reopen \
+                     the answer here.",
                 ),
         )
 }

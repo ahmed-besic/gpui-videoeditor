@@ -4,9 +4,10 @@ use std::{
     time::Duration,
 };
 
-use gpui::{Bounds, point, px, size};
+use gpui::{Bounds, KeyContext, Keymap, Keystroke, point, px, size};
 
 use super::{
+    bindings,
     canvas::fit,
     first_frame, note_frame,
     timeline::label_step,
@@ -252,5 +253,31 @@ fn should_seek_to_the_frame_where_a_notes_pin_shows() {
     for (t, fps, duration, frame) in [(1.01, 29.97, 4.0, 30), (1.99, 30.0, 2.0, 59), (-0.2, 30.0, 2.0, 0)] {
         let meta = Meta { width: 64, height: 64, fps, duration, motion_blur: None };
         assert_eq!(note_frame(t, meta), frame, "t={t} at {fps} fps");
+    }
+}
+
+#[test]
+fn should_leave_studio_keys_to_the_note_field_while_typing() {
+    let keymap = Keymap::new(bindings());
+    let studio = KeyContext::parse("Studio").unwrap();
+    let field = KeyContext::parse("NoteField").unwrap();
+    let action = |key: &'static str, contexts: &[KeyContext]| {
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
+        found.first().map(|b| b.action().name())
+    };
+    for (key, outside, typing) in [
+        ("space", "studio::PlayPause", None),
+        ("l", "studio::ToggleLoop", None),
+        ("n", "studio::ToggleNotes", None),
+        ("left", "studio::StepBack", Some("note_field::Left")),
+        ("home", "studio::JumpStart", Some("note_field::Home")),
+    ] {
+        assert_eq!(
+            action(key, std::slice::from_ref(&studio)),
+            Some(outside),
+            "{key}"
+        );
+        let typed = action(key, &[studio.clone(), field.clone()]);
+        assert_eq!(typed, typing, "{key} while typing");
     }
 }

@@ -19,6 +19,8 @@ rquickjs = { version = "0.15", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: package.json `exports` conditions match in the order packages list them.
 serde_json = { version = "1", features = ["preserve_order"] }
+# Studio's note field moves and deletes by grapheme, like a text box should.
+unicode-segmentation = "1"
 ttf-parser = { version = "0.25", default-features = false, features = ["variable-fonts"] }
 usvg = { version = "0.51", default-features = false }
 # WOFF/WOFF2 project fonts, decoded to TrueType/OpenType at load.
