@@ -20,6 +20,9 @@ use crate::js::Meta;
 
 /// Samples per measure; the median is reported.
 const RUNS: u32 = 15;
+/// Paused frames are ~12 ms and noisy: a median of 45 (the same 15 frames, three times) holds
+/// a build against itself within a few percent.
+const FRAMES: u32 = 45;
 /// How long playback runs.
 const PLAY: Duration = Duration::from_secs(3);
 /// The size Studio's default window (1280×800 on a 1× display) previews a 1080p video at.
@@ -56,10 +59,10 @@ fn measure(scene: &Path, original: &[u8]) -> Result<Timings> {
     next_frame(&events)?;
     let middle = meta.total_frames() / 2;
 
-    let frame_ms = median(RUNS, |i| {
+    let frame_ms = median(FRAMES, |i| {
         let start = Instant::now();
         // A paused frame: full size, with its element boxes, as Studio draws it.
-        requests.send(Want::Still(middle + i))?;
+        requests.send(Want::Still(middle + i % RUNS))?;
         next_frame(&events)?;
         Ok(ms(start))
     })?;
