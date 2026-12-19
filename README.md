@@ -1,17 +1,60 @@
-<img src="assets/icon.svg" width="96" height="96" alt="GVE icon: stacked video frames with a play button">
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="GVE icon: stacked video frames with a play button">
+</p>
 
-# GVE
+<h1 align="center">GVE</h1>
 
-**Videos as code, rendered natively on the GPU.** A video is one TSX file: a component that is a pure function of time, styled with Tailwind classes. `gve` renders it frame by frame with [GPUI](https://github.com/zed-industries/gpui) (Zed's UI framework) and ffmpeg. No browser, no Node, no build step.
+<p align="center">
+  <strong>Videos as code, rendered natively on the GPU with <a href="https://github.com/zed-industries/gpui">GPUI</a>.</strong><br>
+  Give your AI agent a fast way to turn a single TSX + Tailwind file into an MP4 — explainers, demos, charts, shorts.<br>
+  No headless Chrome, no Node, no bundler. One binary — a fast, native alternative to Remotion &amp; HyperFrames.
+</p>
 
-![Demo: the product-launch template, rendered by GVE](docs/media/demo.gif)
+<p align="center">
+  <a href="https://github.com/ahmed-besic/gpui-videoeditor/releases/latest"><strong>Download</strong></a> ·
+  <a href="#built-for-ai-agents">Agent workflow</a> ·
+  <a href="#preview-live-in-studio">Studio</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="docs/AGENTS.md">Agent guide</a>
+</p>
 
-- **Fast:** 1 min 42 s of 1080p video in **8.3 s** on an M1 Pro (~370 fps). **2–3× faster** than HyperFrames (HTML in headless Chrome) on the same machine and content, with **~2.4× less memory**.
-- **Small:** one binary of **25–37 MB** (a 10–15 MB download) vs 549 MB for Node + Chrome + HyperFrames. Needs only ffmpeg.
-- **Quick feedback:** a single frame in **0.3 s** (~10× faster), `gve check` in **0.1 s** (~50× faster).
-- **Built for AI agents:** plain files, a fast `check → sheet → render` loop, and a guide written for agents ([docs/AGENTS.md](docs/AGENTS.md), with [docs/REFERENCE.md](docs/REFERENCE.md)).
+<p align="center">
+  <img src="docs/media/demo.gif" alt="Demo: the product-launch template, rendered by GVE">
+</p>
+
+- **Built for AI agents:** plain TSX files, an instant `check → sheet → render` feedback loop, `--json` on every command, and a bundled guide written for agents ([docs/AGENTS.md](docs/AGENTS.md), [docs/REFERENCE.md](docs/REFERENCE.md)).
+- **Fast on the GPU:** 1 min 42 s of 1080p video in **8.3 s** on an M1 Pro (**~370 fps**, 12× real time). **2–3× faster** than HyperFrames (headless Chrome) on the same Linux VM with **~2.4× less RAM**.
+- **Instant feedback:** `gve check` catches layout and contrast bugs in **0.12 s** (~50× faster); `gve frame` renders a single frame in **0.28 s** (~10× faster).
+- **Tiny footprint:** one **25–37 MB** binary (10–15 MB download) vs **549 MB** for Node + Chrome + HyperFrames. Needs only `ffmpeg`.
 
 <sub>How these were measured: same Linux VM for both tools (5 cores, no GPU), same scenes, matched x264 settings where noted, medians of 5 interleaved runs. Full method and caveats in [Performance](#performance) and [docs/hyperframes-comparison.md](docs/hyperframes-comparison.md).</sub>
+
+---
+
+## Built for AI agents
+
+You don't need to hand-code keyframes. Scaffold a folder once — it includes `AGENTS.md`, `REFERENCE.md`, and `gve.d.ts` — and let Claude Code, Codex, or any coding agent write, verify, visually inspect, and render the video for you.
+
+![Agent workflow: prompt in, check layout, inspect contact sheet, render on GPU](docs/media/agent-loop.webp)
+
+```sh
+gve new q4-recap --template explainer
+```
+
+Then tell your agent:
+
+> *"Read `q4-recap/AGENTS.md` and turn our Q4 metrics into a 30-second explainer video, check it, inspect the sheet, and render `q4-recap.mp4`."*
+
+Because `gve check` runs in ~0.1 s and `gve sheet` renders the whole video into a single labelled contact sheet, the agent sees every beat at once and fixes overlaps, clipping, or bad contrast before exporting:
+
+![Contact sheet of the explainer template, made with gve sheet](docs/media/explainer-sheet.jpg)
+
+---
+
+## A video is one TSX file
+
+Every scene is a pure function of time (`t`, in seconds) styled with Tailwind classes. Nothing mutates between frames, so any frame can be rendered independently and deterministically.
 
 ```tsx
 import { interpolate, useTime } from "gve"
@@ -33,18 +76,11 @@ export default function Video() {
 gve render scene.tsx -o hello.mp4
 ```
 
-## Features
+---
 
-- **TSX + Tailwind v4** on an embedded QuickJS runtime (transpiled with oxc, source-mapped errors). A React-like API in seconds: `useTime`, `<Sequence>`, `interpolate`, `spring`, easing, transitions, captions.
-- **npm packages** (ESM and CommonJS), JSON/CSV/SRT/VTT imports, a component kit (titles, charts, counters, code blocks, backgrounds) and 5 templates.
-- **Deterministic**: seeded `Math.random`, frozen `Date`, no network or file access from scripts. The same frame always gives the same bytes.
-- **Rendering**: 2D and perspective transforms, gradients, shadows, text shadows, element blur, backdrop blur, inline SVG, images, motion blur.
-- **Media**: frame-accurate video decoding, a sample-accurate audio mixer, A/V mux.
-- **Outputs**: MP4 (H.264, BT.709), ProRes 4444, WebM VP9 with alpha, PNG sequence, GIF.
-- **Agent tools**: `gve check` (overflow, overlap, contrast, off-canvas, nondeterminism…), `gve inspect` (layout tree at a time), `gve sheet` (contact sheet), `gve types` (TypeScript declarations).
-- **Studio**: `gve studio scene.tsx` opens a live-reloading preview with playback, a timeline and audio. It shows exactly the frames `render` exports.
+## Preview live in Studio
 
-### Studio
+Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`.
 
 ![Studio playing the product-launch template; the chart's title and last bar change live when scene.tsx is saved](docs/media/studio.webp)
 
@@ -52,11 +88,28 @@ gve render scene.tsx -o hello.mp4
 |---|---|
 | ![Studio playing the explainer template, with the timeline of its sections](docs/media/studio-07-playing-3s.png) | ![Studio showing a syntax error with the source line, over the last good frame](docs/media/studio-04-syntax-error-overlay.png) |
 
-Save the scene file and the preview updates on the next frame. Space plays, arrow keys step frames, the timeline shows each `<Sequence>`.
+---
 
-![Contact sheet of the explainer template, made with gve sheet](docs/media/explainer-sheet.jpg)
+## How it works
+
+![How GVE works: direct GPU pipeline with oxc, QuickJS, GPUI, wgpu, and ffmpeg compared to a headless Chrome stack](docs/media/pipeline.webp)
+
+`scene.tsx` is transpiled by **oxc** and evaluated in an embedded **QuickJS** runtime for time `t` → turned into a plain-data node tree → laid out and painted by **GPUI** → rendered offscreen on the GPU via **wgpu** → piped straight to **ffmpeg**. Nothing animates by itself and nothing is kept between frames, so any frame can be rendered on its own. See [docs/architecture.md](docs/architecture.md).
+
+### What's included
+
+- **TSX + Tailwind v4:** React-like API in seconds (`useTime`, `<Sequence>`, `interpolate`, `spring`, easing, transitions, captions), source-mapped errors, no Node or bundler.
+- **Kit, templates & imports:** built-in component kit (titles, charts, counters, code blocks, backgrounds), 5 templates (`blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`), ESM/CJS npm packages, and JSON/CSV/SRT/VTT imports.
+- **Deterministic & sandboxed:** seeded `Math.random`, frozen `Date`, no network or filesystem access from scripts. Same frame always produces the same bytes.
+- **Visuals & media:** 2D and perspective transforms, gradients, shadows, text shadows, element & backdrop blur, inline SVG, images, motion blur, frame-accurate video decoding, sample-accurate audio mixer, and A/V mux.
+- **Outputs:** MP4 (H.264, BT.709), ProRes 4444, WebM VP9 with alpha, PNG sequence, GIF.
+- **Agent tooling:** `gve check` (overflow, overlap, contrast, off-canvas, nondeterminism…), `gve inspect` (laid-out boxes at time `t`), `gve sheet` (contact sheet), `gve types` (TypeScript declarations).
+
+---
 
 ## Performance
+
+![Measured benchmarks: GVE vs HyperFrames on check speed, install size, single frame, full render, and peak memory](docs/media/benchmarks.webp)
 
 ### Render speed
 
@@ -101,11 +154,13 @@ Not a best case but a typical one: a real video, an everyday laptop with other w
 
 Caveats: one run of each, on a busy machine (other Chrome and Node processes, 25–100% CPU before each run). On an idle machine the speed gap is likely closer to 1.5–2×; the memory and process numbers don't depend on load. GVE was an early v0.1.0 build using `--quality high` (x264 preset `fast`). Most of what the port had to work around then (variable-font weights, font features, multi-stop gradients, balanced wrapping, per-corner radii, a choice of x264 preset) has since been added.
 
+---
+
 ## Install
 
 ### Download
 
-Get a binary from the [latest release](https://github.com/ahmed-besic/gpui-videoeditor/releases/latest). Every platform also needs **ffmpeg 7 or newer** (with `ffprobe`) on `PATH`.
+Get a prebuilt binary from the [latest release](https://github.com/ahmed-besic/gpui-videoeditor/releases/latest). Every platform also needs **ffmpeg 7 or newer** (with `ffprobe`) on `PATH`.
 
 | Platform | File | ffmpeg |
 |---|---|---|
@@ -153,10 +208,6 @@ gve types                             TypeScript declarations for the gve librar
 
 Every command takes `--json` for machine-readable output.
 
-## How it works
-
-`scene.tsx` → oxc → QuickJS resolves the component tree for time `t` → a plain-data node tree → GPUI elements → wgpu renders offscreen → frames are piped to ffmpeg. Nothing animates by itself and nothing is kept between frames, so any frame can be rendered on its own. See [docs/architecture.md](docs/architecture.md).
-
 ## Repository layout
 
 | Path | What |
@@ -171,9 +222,9 @@ Every command takes `--json` for machine-readable output.
 ## Development
 
 ```sh
-cargo test --release            # Rust tests, including golden frames
+cargo test --release                        # Rust tests, including golden frames
 node --test js/*.test.ts js/kit/*.test.ts   # JS library tests
-scripts/bench-check             # performance budget against bench/baseline.txt
+scripts/bench-check                         # performance budget against bench/baseline.txt
 ```
 
 Known gaps and planned work are in [docs/review-followups.md](docs/review-followups.md).
