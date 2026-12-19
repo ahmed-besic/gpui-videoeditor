@@ -79,8 +79,6 @@ pub struct Target {
     pub text: Option<String>,
     /// Its box after transforms (a text block's lines), cut by its ancestors' clips.
     pub bounds: Bounds<Pixels>,
-    /// A text block's text.
-    pub text: Option<String>,
 }
 
 impl Frame {
@@ -431,7 +429,6 @@ fn targets(boxes: &[Measured], meta: Meta) -> Vec<Target> {
                 path: b.path.clone(),
                 text: text(i),
                 bounds,
-                text: b.text,
             })
         })
         .collect()
