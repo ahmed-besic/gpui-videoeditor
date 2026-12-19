@@ -533,6 +533,45 @@ fn media_sized_on_both_axes_keeps_that_size_in_a_parent_as_wide_as_it() {
 }
 
 #[test]
+fn check_lists_open_notes_and_warns_once_on_a_broken_notes_file() {
+    let dir = TempDir::new("notes");
+    let scene = dir.scene(
+        r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+           export default () => <div class="size-full bg-slate-950" />"#,
+    );
+    let notes = dir.0.join("scene.notes.json");
+    fs::write(
+        &notes,
+        r##"{ "notes": [
+            { "id": "n1", "t": 0.5, "x": 10, "y": 20, "element": "#title", "note": "too late" },
+            { "id": "n2", "t": 0.2, "x": 30, "y": 40, "note": "fixed", "status": "done",
+              "reply": "moved it" }
+        ] }"##,
+    )
+    .unwrap();
+    let (report, ok) = check(&scene);
+    assert!(ok, "{report:#}");
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report:#}");
+    let note = &items[0];
+    let got = ["kind", "id", "at", "message"].map(|key| note[key].as_str());
+    assert_eq!(
+        got,
+        [Some("note"), Some("n1"), Some("#title"), Some("too late")],
+        "{report:#}"
+    );
+    assert_eq!(note["t"], 0.5, "{report:#}");
+
+    fs::write(&notes, "{ \"notes\": [ { \"id\": ").unwrap();
+    let (report, ok) = check(&scene);
+    assert!(ok, "{report:#}");
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report:#}");
+    assert_eq!(items[0]["severity"], "warning", "{report:#}");
+    assert_eq!(items[0]["kind"], "notes-file", "{report:#}");
+}
+
+#[test]
 fn new_projects_check_clean() {
     let dir = TempDir::new("new");
     for template in ["blank", "explainer", "data-story"] {
