@@ -121,7 +121,7 @@ Not reported, but they bite:
 - **No variants** (`hover:`, `md:`), CSS transitions or `animate-*`: animate with `t`.
 - **Animated numbers** jiggle unless digits are tabular with a fixed decimal count: use `<Counter>`, or `tabular-nums` with `formatAs`.
 - **Spaces collapse** like HTML; a span inside a line of text only takes text styles (to move words, make each one a flex item: `splitWords`, `KineticText`).
-- `img`, `svg` and `video` sized on one axis (`w-*` or `h-*`) keep their aspect ratio. Sized on both, an `img` stretches to fill the box like CSS: add `object-cover` (crop) or `object-contain` to keep its aspect; a `video` letterboxes (`object-contain`) unless given another `object-*`; an inline `svg` always fits inside.
+- `img`, `svg` and `video` sized on one axis (`w-*` or `h-*`) keep their aspect ratio. Sized on both, an `img` stretches to fill the box like CSS: add `object-cover` (crop) or `object-contain` to keep its aspect; a `video` letterboxes (`object-contain`) unless given another `object-*`; an inline `svg` always fits inside. On `img` and `video`, `object-top` or `object-[30%_20%]` picks the part that shows (animate it with `style={{ objectPosition }}`).
 - `overflow-hidden` clips to a rectangle, ignoring rounded corners and rotation.
 
 ## REFERENCE.md

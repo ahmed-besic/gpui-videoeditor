@@ -15,8 +15,8 @@ use super::object::{gpui_shadow, gpui_text_shadow, split_top_level};
 use super::{
     Axis::{self, Both, X, Y},
     ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientShape,
-    GradientStop, Len, LenProp, NumProp, ObjectFit, Parsed, Side, TextTransform, angle, css_len,
-    farthest_corner, num, ratio, suggest,
+    GradientStop, Len, LenProp, NumProp, ObjectFit, Offset, Parsed, Side, TextTransform, angle,
+    css_len, farthest_corner, num, ratio, suggest,
 };
 
 pub(super) fn parse(class: &str) -> Parsed {
@@ -96,6 +96,8 @@ enum Rule {
     Leading,
     Tracking,
     Origin,
+    /// `object-*` positions (`object-cover` etc. are statics).
+    ObjectPosition,
     GridCols,
     GridRows,
     ColSpan,
@@ -234,6 +236,7 @@ const RULES: &[(&str, Rule)] = {
         ("leading", Rule::Leading),
         ("tracking", Rule::Tracking),
         ("origin", Rule::Origin),
+        ("object", Rule::ObjectPosition),
         ("grid-cols", Rule::GridCols),
         ("grid-rows", Rule::GridRows),
         ("col-span", Rule::ColSpan),
@@ -1079,6 +1082,24 @@ impl State {
                 self.out.transform.origin_y = y;
                 Ok(())
             }
+            Rule::ObjectPosition => {
+                // v3's `object-left-top` order is still accepted in v4.
+                let keyword = match v {
+                    "left-top" => "top-left",
+                    "right-top" => "top-right",
+                    "left-bottom" => "bottom-left",
+                    "right-bottom" => "bottom-right",
+                    v => v,
+                };
+                let position = (lookup(ORIGINS, keyword).map(|xy| xy.map(Offset::Fraction)))
+                    .or_else(|| arbitrary(v).and_then(|a| object_position(&a)))
+                    .ok_or(
+                        "expected cover, contain, fill, none, scale-down, or a position: center, \
+                         top, top-left, …, bottom-right, or [30%_20%]",
+                    )?;
+                self.out.object_position = Some(position);
+                Ok(())
+            }
             Rule::Perspective => {
                 self.out.transform.perspective = match v {
                     "none" => None,
@@ -1358,26 +1379,48 @@ fn count(v: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("expected a positive whole number, not '{v}'"))
 }
 
-/// CSS `transform-origin`: one or two keywords/percentages, e.g. `top`, `25% 75%`, `top left`.
-pub(super) fn origin_pair(s: &str) -> Option<[f32; 2]> {
+/// A CSS position's one or two parts as [x, y]: `top` is `center top`, `top left` is `left top`.
+fn position_parts(s: &str) -> Option<[&str; 2]> {
     let parts: Vec<&str> = s.split_whitespace().collect();
-    let keyword = |k: &str| match k {
-        "left" | "top" => Some(0.),
-        "center" => Some(0.5),
-        "right" | "bottom" => Some(1.),
-        _ => ratio(k),
-    };
     let vertical = |k: &str| matches!(k, "top" | "bottom");
     let horizontal = |k: &str| matches!(k, "left" | "right");
     // A lone vertical keyword sets y; a vertical keyword first (or horizontal second) swaps.
-    let (x, y) = match parts.as_slice() {
-        [a] if vertical(a) => ("center", *a),
-        [a] => (*a, "center"),
-        [a, b] if vertical(a) || horizontal(b) => (*b, *a),
-        [a, b] => (*a, *b),
-        _ => return None,
-    };
-    Some([keyword(x)?, keyword(y)?])
+    match parts.as_slice() {
+        [a] if vertical(a) => Some(["center", a]),
+        [a] => Some([a, "center"]),
+        [a, b] if vertical(a) || horizontal(b) => Some([b, a]),
+        [a, b] => Some([a, b]),
+        _ => None,
+    }
+}
+
+/// A position keyword as a fraction of the box.
+fn position_keyword(k: &str) -> Option<f32> {
+    match k {
+        "left" | "top" => Some(0.),
+        "center" => Some(0.5),
+        "right" | "bottom" => Some(1.),
+        _ => None,
+    }
+}
+
+/// CSS `transform-origin`: one or two keywords/percentages, e.g. `top`, `25% 75%`, `top left`.
+pub(super) fn origin_pair(s: &str) -> Option<[f32; 2]> {
+    let [x, y] = position_parts(s)?.map(|k| position_keyword(k).or_else(|| ratio(k)));
+    Some([x?, y?])
+}
+
+/// CSS `object-position`: one or two keywords, percentages or lengths, e.g. `30% 20%`, `top left`.
+pub(super) fn object_position(s: &str) -> Option<[Offset; 2]> {
+    let [x, y] = position_parts(s)?.map(|k| match position_keyword(k) {
+        Some(fraction) => Some(Offset::Fraction(fraction)),
+        None => match css_len(k)? {
+            Len::Px(v) => Some(Offset::Px(v)),
+            Len::Frac(f) => Some(Offset::Fraction(f)),
+            Len::Em(_) | Len::Auto => None,
+        },
+    });
+    Some([x?, y?])
 }
 
 /// Gradient stop colors as CSS renders them. A background color set alongside the gradient is

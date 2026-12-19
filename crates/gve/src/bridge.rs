@@ -731,6 +731,7 @@ impl<'a> Bridge<'a> {
             refinement,
             transform,
             object_fit,
+            object_position,
             letter_spacing,
             text_transform,
             gradient,
@@ -820,6 +821,7 @@ impl<'a> Bridge<'a> {
                     &mut style,
                     media,
                     object_fit.unwrap_or(ObjectFit::Fill),
+                    object_position.unwrap_or(CENTER),
                     parent_flow,
                 )),
                 Err(message) => {
@@ -841,6 +843,7 @@ impl<'a> Bridge<'a> {
                             &mut style,
                             Media::Vector(vector),
                             ObjectFit::Contain,
+                            CENTER,
                             parent_flow,
                         ));
                     }
@@ -853,6 +856,7 @@ impl<'a> Bridge<'a> {
                     media,
                     // Browsers letterbox video by default.
                     object_fit.unwrap_or(ObjectFit::Contain),
+                    object_position.unwrap_or(CENTER),
                     parent_flow,
                 )),
                 Err(message) => {
@@ -971,7 +975,13 @@ fn collapse_margins(above: &mut StyleRefinement, below: &mut StyleRefinement) {
 /// An `img` or `svg`'s content, which also sizes the element like CSS replaced content: an
 /// auto width is the natural width (at most the space available), an auto or unresolvable
 /// height follows the width's aspect ratio, and a set height gives an auto width its ratio.
-fn replaced(style: &mut StyleRefinement, media: Media, fit: ObjectFit, parent: Flow) -> AnyElement {
+fn replaced(
+    style: &mut StyleRefinement,
+    media: Media,
+    fit: ObjectFit,
+    position: [Offset; 2],
+    parent: Flow,
+) -> AnyElement {
     let natural = media.size();
     let auto = |l: Option<Length>| matches!(l, None | Some(Length::Auto));
     let (auto_width, auto_height) = (auto(style.size.width), auto(style.size.height));
@@ -990,6 +1000,7 @@ fn replaced(style: &mut StyleRefinement, media: Media, fit: ObjectFit, parent: F
     MediaContent {
         media,
         fit,
+        position,
         radii: inner_radii(style),
         measured: valid,
         fixed_width: !auto_width,
@@ -1028,6 +1039,7 @@ fn layer(window: &mut Window, cx: &mut App) -> LayoutId {
 struct MediaContent {
     media: Media,
     fit: ObjectFit,
+    position: [Offset; 2],
     radii: Corners<Pixels>,
     /// Lays out as the element's in-flow content, sized as `replaced` describes (an empty
     /// image just fills the padding box instead).
@@ -1110,7 +1122,7 @@ impl gpui::Element for MediaContent {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let target = object_fit(self.fit, bounds, self.media.size());
+        let target = object_fit(self.fit, self.position, bounds, self.media.size());
         let image = match &self.media {
             Media::Raster(image) => image.clone(),
             Media::Video(clip) => match cx.global_mut::<Assets>().video_frame(clip) {
@@ -1138,25 +1150,38 @@ impl gpui::Element for MediaContent {
     }
 }
 
-/// CSS `object-fit` with the default `object-position: center`.
-fn object_fit(fit: ObjectFit, bounds: Bounds<Pixels>, natural: Size<f32>) -> Bounds<Pixels> {
+/// CSS's default `object-position`.
+const CENTER: [Offset; 2] = [Offset::Fraction(0.5); 2];
+
+/// CSS `object-fit` and `object-position`: where content of `natural` size paints in `bounds`.
+fn object_fit(
+    fit: ObjectFit,
+    [x, y]: [Offset; 2],
+    bounds: Bounds<Pixels>,
+    natural: Size<f32>,
+) -> Bounds<Pixels> {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if natural.width <= 0. || natural.height <= 0. {
         return bounds;
     }
     let contain = (w / natural.width).min(h / natural.height);
-    let scale = match fit {
-        ObjectFit::Fill => return bounds,
-        ObjectFit::Contain => contain,
-        ObjectFit::Cover => (w / natural.width).max(h / natural.height),
-        ObjectFit::None => 1.,
-        ObjectFit::ScaleDown => contain.min(1.),
+    let scaled = |scale: f32| size(px(natural.width * scale), px(natural.height * scale));
+    let fitted = match fit {
+        ObjectFit::Fill => bounds.size,
+        ObjectFit::Contain => scaled(contain),
+        ObjectFit::Cover => scaled((w / natural.width).max(h / natural.height)),
+        ObjectFit::None => scaled(1.),
+        ObjectFit::ScaleDown => scaled(contain.min(1.)),
     };
-    let fitted = size(px(natural.width * scale), px(natural.height * scale));
+    // A fraction p puts the point p across the content at p across the box.
+    let offset = |position: Offset, free: Pixels| match position {
+        Offset::Px(v) => px(v),
+        Offset::Fraction(p) => free * p,
+    };
     Bounds {
         origin: point(
-            bounds.origin.x + (bounds.size.width - fitted.width) / 2.,
-            bounds.origin.y + (bounds.size.height - fitted.height) / 2.,
+            bounds.origin.x + offset(x, bounds.size.width - fitted.width),
+            bounds.origin.y + offset(y, bounds.size.height - fitted.height),
         ),
         size: fitted,
     }
@@ -1510,4 +1535,36 @@ fn transform_style(style: &mut StyleRefinement, transform: Transform) {
         true => BackfaceVisibility::Hidden,
         false => BackfaceVisibility::Visible,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_position_places_the_fitted_content_like_css() {
+        // A 200×100 box at (10, 20).
+        let bounds = Bounds {
+            origin: point(px(10.), px(20.)),
+            size: size(px(200.), px(100.)),
+        };
+        let (f, p) = (Offset::Fraction, Offset::Px);
+        let cases = [
+            // Cover scales a 100×100 image to 200×200: 100px overflow on y.
+            (ObjectFit::Cover, CENTER, [10., -30., 200., 200.]),
+            (ObjectFit::Cover, [f(0.5), f(0.)], [10., 20., 200., 200.]),
+            (ObjectFit::Cover, [f(0.3), f(0.2)], [10., 0., 200., 200.]),
+            // Contain keeps it 100×100: 100px spare on x.
+            (ObjectFit::Contain, [f(1.), f(1.)], [110., 20., 100., 100.]),
+            (ObjectFit::None, [p(5.), p(-10.)], [15., 10., 100., 100.]),
+        ];
+        for (fit, position, [x, y, w, h]) in cases {
+            let content = object_fit(fit, position, bounds, size(100., 100.));
+            let expected = Bounds {
+                origin: point(px(x), px(y)),
+                size: size(px(w), px(h)),
+            };
+            assert_eq!(content, expected, "{fit:?} {position:?}");
+        }
+    }
 }

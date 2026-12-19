@@ -40,7 +40,7 @@ div[0] 0,0 640×360
 |---|---|
 | `div` and block tags (`p`, `h1`…`h6`, `section`, `main`, `header`, `footer`, `article`, `aside`, `nav`, `ul`, `ol`, `li`, `button`, `figure`, `blockquote`, `pre`, `table`, `tr`, `td`, `hr`, …) | Rendered as `div`. |
 | `span`, `a`, `b`/`strong`, `i`/`em`, `code` | Inline runs inside a text block (`b` is bold, `i` italic, `code` mono): color, weight, italic, decoration, background, family. |
-| `img src` | PNG, JPG, WebP, GIF, SVG. With one size set (`w-*` or `h-*`) the other follows the aspect ratio; with both, the image stretches to fill the box (`object-fill`, CSS's default): `object-contain` or `object-cover` keep its aspect. Also `object-none`, `object-scale-down`. |
+| `img src` | PNG, JPG, WebP, GIF, SVG. With one size set (`w-*` or `h-*`) the other follows the aspect ratio; with both, the image stretches to fill the box (`object-fill`, CSS's default): `object-contain` or `object-cover` keep its aspect. Also `object-none`, `object-scale-down`. Position the content (also `video`) with `object-center`, `object-top`, `object-top-left`, …, `object-bottom-right` or `object-[30%_20%]` (percentages or px). |
 | `svg` (inline) | Any SVG markup (`path`, `linearGradient`, `pattern`, `text`, filters, …), rasterized as one image. Size it with `class`; the drawing always fits inside the box at its aspect ratio (`object-*` is ignored); `currentColor` is the text color; attributes in React camelCase (`strokeWidth`) or as written (`viewBox`). |
 | `video src` | `trimStart`, `playbackRate`, `volume`, `muted`. Sized like `img`, but with both sizes set it letterboxes (`object-contain`) unless given another `object-*`. |
 | `audio src` | `trimStart`, `playbackRate`, `volume`. Not drawn. |
@@ -49,6 +49,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 
 `style` overrides classes. Numbers are px, degrees for rotations; `opacity`, `scale*` and `fontWeight` are unitless, `lineHeight` a multiple of the font size, `originX`/`originY` fractions of the box. Keys:
 - Transform: `x`, `y` (translate; `"50%"` is of the element's own size), `translateZ`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`).
+- Media: `objectPosition` (`"30% 20%"`, `"0px 40px"`, `"top left"`), to pan inside an `img` or `video`.
 - Box: `width`, `height`, `left`, `top`, `right`, `bottom`, `padding`, `paddingTop`/`Right`/`Bottom`/`Left`/`X`/`Y`, the same for `margin`, `gap`, `columnGap`, `rowGap`, `borderWidth`, `borderRadius` (1–4 lengths, like CSS), `borderTopLeftRadius` and the other three corners.
 - Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length).
 - Text: `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`.
