@@ -11,7 +11,7 @@ use super::{
     first_frame, note_frame,
     timeline::label_step,
     transport::clock,
-    worker::{self, Event, Frame, RenderThread, Want},
+    worker::{self, Event, Frame, RenderThread, Target, Want},
 };
 use crate::{
     js::{Meta, Scene},
@@ -155,6 +155,74 @@ fn should_find_the_innermost_element_under_a_point_on_a_still_frame() {
     ] {
         assert_eq!(at(x, y), hit, "at {x},{y}");
     }
+
+    drop(requests);
+    assert!(thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
+fn should_flag_elements_that_moved_resized_changed_text_or_appeared() {
+    let target = |path: &str, x: f32, w: f32, text: Option<&str>| Target {
+        path: path.to_owned(),
+        bounds: Bounds::new(point(px(x), px(10.)), size(px(w), px(20.))),
+        text: text.map(str::to_owned),
+    };
+    let before = [
+        target("#moved", 0., 50., None),
+        target("#resized", 0., 50., None),
+        target("#retext", 0., 50., Some("Old")),
+        target("#same", 0., 50., Some("Same")),
+        target("#removed", 0., 50., None),
+    ];
+    let after = [
+        target("#moved", 30., 50., None),
+        target("#resized", 0., 80., None),
+        target("#retext", 0., 50., Some("New")),
+        target("#same", 0., 50., Some("Same")),
+        target("#new", 0., 50., None),
+    ];
+
+    let flagged: Vec<_> = worker::changed_since(&before, &after)
+        .map(|t| t.path.as_str())
+        .collect();
+
+    assert_eq!(flagged, ["#moved", "#resized", "#retext", "#new"]);
+}
+
+#[test]
+fn should_keep_the_frame_before_a_reload_until_the_playhead_moves() {
+    // Given Studio paused on a frame
+    let scene = boxes_scene("before");
+    let RenderThread {
+        requests,
+        events,
+        thread,
+    } = worker::spawn(&scene).unwrap();
+    let first = next_frame(&events);
+    assert!(first.before.is_none(), "nothing before the first load");
+
+    // When a save moves one box
+    let src = std::fs::read_to_string(&scene).unwrap();
+    std::fs::write(&scene, src.replace("x: 300", "x: 200")).unwrap();
+    let reloaded = next_frame(&events);
+
+    // Then the frame keeps the one shown before, and only the moved box changed
+    let before = reloaded
+        .before
+        .as_ref()
+        .expect("the frame before the reload");
+    assert!(before.image.as_bytes(0) == first.image.as_bytes(0));
+    let moved = reloaded
+        .targets
+        .iter()
+        .find(|t| t.path == "#moved")
+        .unwrap();
+    assert_eq!(before.changed, [moved.bounds]);
+
+    // And another frame has no "before": it's for the frame that was on screen
+    requests.send(Want::Still(5)).unwrap();
+    assert!(next_frame(&events).before.is_none());
 
     drop(requests);
     assert!(thread.join().is_ok());
