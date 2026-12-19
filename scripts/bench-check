@@ -10,9 +10,9 @@
 # full-size frame) and playback (frames per second while playing). A base build older than
 # studio-bench skips the Studio ones. Also says whether frame t=5 differs between the builds.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 (( $# == 2 )) || { sed -n 2,11p "$0"; exit 2; }
-base=$(realpath "$1") cand=$(realpath "$2")
+base=$(realpath "$1") cand=$(realpath "$2")  # before the cd: relative paths are the caller's
+cd "$(dirname "$0")/.."
 scene=bench/scene.tsx tol=${TOL:-10} runs=${RUNS:-9}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -64,7 +64,10 @@ printf '%-13s %10s %10s %8s\n' measure base candidate change
 fail=0
 for row in "render s" "check_ms ms" "reload_ms ms" "frame_ms ms" "playback_fps fps"; do
   read -r measure unit <<< "$row"
-  grep -q " $measure " "$tmp/samples" || continue
+  nb=$(values base "$measure" | wc -l) nc=$(values cand "$measure" | wc -l)
+  (( nb + nc )) || continue
+  # A measure one build reports and the other doesn't is a broken bench, never a pass.
+  (( nb == runs && nc == runs )) || { echo "$measure: base has $nb of $runs samples, candidate $nc" >&2; fail=1; continue; }
   b=$(values base "$measure" | median) c=$(values cand "$measure" | median)
   slower=$(slowdowns "$measure" "$([[ $unit == fps ]] && echo 1 || echo 0)" | median)
   awk -v m="$measure" -v u="$unit" -v b="$b" -v c="$c" -v s="$slower" -v t="$tol" 'BEGIN {
