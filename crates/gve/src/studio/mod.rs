@@ -10,6 +10,7 @@
 //! quit.
 
 mod audio;
+pub mod bench;
 mod canvas;
 mod header;
 mod panel;

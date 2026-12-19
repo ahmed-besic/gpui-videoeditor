@@ -1,14 +1,19 @@
-//! Golden frames: `gve frame tests/golden/<name>.tsx --t 0` must match `<name>.png` within a small
-//! per-channel tolerance (other Vulkan drivers antialias slightly differently). On a mismatch the
-//! actual frame is written to `<name>.actual.png`. `GVE_UPDATE_GOLDEN=1` rewrites the goldens;
-//! look at every one you commit.
+//! Golden frames: `gve frame tests/golden/<name>.tsx --t 0` must match `<name>.png` (see
+//! `mismatch` for what that allows). On a mismatch the actual frame is written to
+//! `<name>.actual.png`. `GVE_UPDATE_GOLDEN=1` rewrites the goldens; look at every one you commit.
 
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
 
-const TOLERANCE: u8 = 2;
+use image::RgbaImage;
+
+/// Every channel may be off by this much.
+const CLOSE: u8 = 2;
+/// Up to 1 pixel in `FEW` may be off by up to `NEAR`.
+const NEAR: u8 = 8;
+const FEW: u32 = 1000;
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
@@ -48,24 +53,76 @@ fn check(name: &str) {
         .expect("reading the golden")
         .into_rgba8();
     let actual_image = image::load_from_memory(&actual).unwrap().into_rgba8();
-    assert_eq!(
-        expected.dimensions(),
-        actual_image.dimensions(),
-        "{name}: size changed"
-    );
-    let worst = expected
-        .as_raw()
-        .iter()
-        .zip(actual_image.as_raw())
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap_or(0);
-    assert!(
-        worst <= TOLERANCE,
-        "{name}: a channel differs by {worst} (> {TOLERANCE}); see {}",
-        actual_path.display()
-    );
+    if let Some(why) = mismatch(&expected, &actual_image) {
+        panic!("{name}: {why}; see {}", actual_path.display());
+    }
     std::fs::remove_file(&actual_path).unwrap();
+}
+
+/// Why `actual` doesn't match the golden, if it doesn't. Renderers antialias a little
+/// differently (a boat draws one pixel of `transforms` 3 off), so a few pixels may be a little
+/// further off than the rest. A moved edge is far off, a wrong colour is off on many pixels.
+fn mismatch(expected: &RgbaImage, actual: &RgbaImage) -> Option<String> {
+    if expected.dimensions() != actual.dimensions() {
+        return Some(format!(
+            "size changed from {:?} to {:?}",
+            expected.dimensions(),
+            actual.dimensions()
+        ));
+    }
+    let off: Vec<u8> = (expected.pixels().zip(actual.pixels()))
+        .map(|(a, b)| {
+            (a.0.iter().zip(b.0))
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap()
+        })
+        .filter(|&d| d > CLOSE)
+        .collect();
+    let worst = off.iter().copied().max().unwrap_or(0);
+    let allowed = (expected.width() * expected.height() / FEW) as usize;
+    (worst > NEAR || off.len() > allowed).then(|| {
+        format!(
+            "{} pixels are off by more than {CLOSE} (at most {allowed} may be), \
+             the worst by {worst} (at most {NEAR})",
+            off.len()
+        )
+    })
+}
+
+#[test]
+fn tolerance_passes_other_renderers_but_not_a_moved_element_or_a_wrong_colour() {
+    let golden = image::open(dir().join("transforms.png"))
+        .unwrap()
+        .into_rgba8();
+    // Adds `n` to the blue of the pixels in x0..x1, y0..y1.
+    let bluer = |(x0, x1), (y0, y1), n| {
+        let mut image = golden.clone();
+        for (x, y) in (x0..x1).flat_map(|x| (y0..y1).map(move |y| (x, y))) {
+            let blue = &mut image.get_pixel_mut(x, y).0[2];
+            *blue = blue.saturating_add(n);
+        }
+        image
+    };
+    // The "Slid right" badge, 1 px further right.
+    let mut moved = golden.clone();
+    for (x, y) in (41..130).flat_map(|x| (198..230).map(move |y| (x, y))) {
+        *moved.get_pixel_mut(x, y) = *golden.get_pixel(x - 1, y);
+    }
+    for (what, image, passes) in [
+        // What a boat draws differently.
+        ("another renderer", bluer((100, 101), (30, 31), 3), true),
+        (
+            "a few antialiased pixels",
+            bluer((0, 90), (120, 121), NEAR),
+            true,
+        ),
+        ("a moved element", moved, false),
+        // The amber square, a little bluer.
+        ("a wrong colour", bluer((240, 280), (66, 106), 6), false),
+    ] {
+        assert_eq!(mismatch(&golden, &image).is_none(), passes, "{what}");
+    }
 }
 
 #[test]
