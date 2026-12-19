@@ -1,5 +1,6 @@
 //! The transport: the frame number, one control group (step, play/pause, step, time, loop)
-//! centred under the video, and a quiet `?` that lists the keys.
+//! centred under the video, and a quiet `?` that lists the keys. With a section selected, the
+//! loop control says its times: that's what L loops.
 
 use gpui::{Context, Rgba, SharedString, div, prelude::*, px, svg};
 
@@ -21,6 +22,10 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
         ),
         None => (clock(0.), clock(0.), String::new()),
     };
+    let section = studio
+        .meta
+        .zip(studio.section)
+        .map(|(meta, s)| short_span(f64::from(s.from) / meta.fps, f64::from(s.to) / meta.fps));
     div()
         .flex()
         .flex_none()
@@ -96,10 +101,32 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
                         },
                     )
                     .when(studio.looping, |b| b.bg(theme::alpha(theme::ACCENT, 0.15)))
+                    .when_some(section, |b, times| {
+                        b.w_auto()
+                            .gap_1p5()
+                            .px_2()
+                            .font_family(theme::MONO)
+                            .text_size(px(theme::SMALL))
+                            .text_color(match studio.looping {
+                                true => theme::ACCENT,
+                                false => theme::MUTED,
+                            })
+                            .child(times)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx))),
                 ),
         )
         .child(div().flex().flex_1().min_w_0().justify_end().child(keys()))
+}
+
+/// A section's times, `mm:ss.cc – mm:ss.cc`, as the notes panel says them.
+pub fn span(from: f64, to: f64) -> String {
+    format!("{} – {}", clock(from), clock(to))
+}
+
+/// A section's times, `3.00–5.47s`, as the ruler says them.
+pub fn short_span(from: f64, to: f64) -> String {
+    format!("{from:.2}–{to:.2}s")
 }
 
 /// `mm:ss.cc`.
@@ -154,7 +181,7 @@ fn keys() -> impl IntoElement {
                 .absolute()
                 .bottom(px(28.))
                 .right_0()
-                .w(px(200.))
+                .w(px(250.))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -169,7 +196,9 @@ fn keys() -> impl IntoElement {
                 .child(hint("Space", "Play / pause"))
                 .child(hint("← →", "Step a frame"))
                 .child(hint("Home End", "Start / end"))
-                .child(hint("L", "Loop"))
+                .child(hint("Drag clips", "Select a section"))
+                .child(hint("L", "Loop (the section)"))
+                .child(hint("Esc", "Clear the section"))
                 .child(hint("N", "Notes panel"))
                 .child(hint("Click", "Note on the paused video"))
                 .child(hint("Hold B", "Before a reload")),

@@ -256,6 +256,27 @@ mod tests {
     }
 
     #[test]
+    fn a_section_note_saves_its_range_and_loads_back_unchanged() {
+        let scene = answered("section");
+        let until = Map::from_iter([("until".to_owned(), Value::from(5.0))]);
+        let (_, id) = add(&scene, |id| Note {
+            t: 3.0,
+            extra: until,
+            ..note(id)
+        })
+        .unwrap();
+        let written = std::fs::read_to_string(path(&scene)).unwrap();
+
+        let loaded = load(&scene).unwrap();
+        save(&scene, &loaded).unwrap();
+
+        let section = loaded.notes.iter().find(|n| n.id == id).unwrap();
+        assert_eq!((section.t, section.until()), (3.0, Some(5.0)));
+        assert_eq!(std::fs::read_to_string(path(&scene)).unwrap(), written);
+        assert_eq!(saved(&scene)["notes"][2]["until"], 5.0);
+    }
+
+    #[test]
     fn accept_removes_only_that_note() {
         let scene = answered("accept");
         accept(&scene, "n2").unwrap();

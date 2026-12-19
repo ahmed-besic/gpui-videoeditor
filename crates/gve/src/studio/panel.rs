@@ -3,7 +3,12 @@
 
 use gpui::{Context, FontWeight, Rgba, SharedString, div, prelude::*, px, svg};
 
-use super::{Studio, canvas::CHECK, theme, transport::clock};
+use super::{
+    Studio,
+    canvas::CHECK,
+    theme,
+    transport::{clock, span},
+};
 use crate::notes::{self, Note, Status};
 
 const WIDTH: f32 = 300.;
@@ -123,7 +128,7 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
     let lit = studio.lit(&note.id);
     let (hover_id, click_id) = (note.id.clone(), note.id.clone());
     let time = match note.until() {
-        Some(until) => format!("{}–{}", clock(note.t), clock(until)),
+        Some(until) => span(note.t, until),
         None => clock(note.t).to_string(),
     };
     div()
@@ -174,6 +179,17 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
                         .font_family(theme::MONO)
                         .text_size(px(theme::SMALL))
                         .text_color(theme::MUTED)
+                        // A section's bar, as on the timeline and under its pin.
+                        .when(note.until().is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(10.))
+                                    .h(px(3.))
+                                    .rounded_full()
+                                    .bg(if lit { theme::ACCENT } else { theme::FAINT }),
+                            )
+                        })
                         .child(div().flex_none().child(time))
                         .children(subject(note.element.as_deref(), note.text.as_deref()).map(
                             |subject| {

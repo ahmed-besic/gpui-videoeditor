@@ -18,10 +18,10 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
-    Studio,
+    Section, Studio,
     panel::{key, subject},
     theme,
-    transport::clock,
+    transport::{clock, span},
     worker::Target,
 };
 
@@ -65,6 +65,8 @@ pub fn bindings() -> [KeyBinding; 9] {
 pub struct Composer {
     /// The paused frame.
     pub frame: u32,
+    /// The section selected when it opened: the note goes on it instead of the frame.
+    pub section: Option<Section>,
     /// The click, in video px.
     pub at: Point<Pixels>,
     /// What the click landed on: settled on the first still of `frame` shown after the click and
@@ -91,9 +93,13 @@ pub fn render(
     // Not `clamp`: an area smaller than the card has no room, and then the card sits at 0.
     let x = px(0.).max(x.min(area.width - w));
     let y = px(0.).max((pin.y - px(15.)).min(area.height - h));
-    let time = studio
-        .meta
-        .map(|m| clock(f64::from(composer.frame) / m.fps));
+    let time = studio.meta.map(|m| {
+        let at = |frame: u32| f64::from(frame) / m.fps;
+        match composer.section {
+            Some(s) => span(at(s.from), at(s.to)),
+            None => clock(at(composer.frame)).to_string(),
+        }
+    });
     let target = studio.composing_target();
     let on = subject(
         target.map(|t| t.path.as_str()),
@@ -131,10 +137,14 @@ pub fn render(
                 .border_b_1()
                 .border_color(theme::LINE)
                 .text_size(px(theme::SMALL))
+                // A dot for a frame, a bar for a section, as on the timeline.
                 .child(
                     div()
-                        .size(px(6.))
                         .flex_none()
+                        .map(|d| match composer.section {
+                            Some(_) => d.w(px(12.)).h(px(3.)),
+                            None => d.size(px(6.)),
+                        })
                         .rounded_full()
                         .bg(theme::ACCENT),
                 )

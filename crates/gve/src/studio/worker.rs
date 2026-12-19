@@ -176,7 +176,9 @@ struct Still {
 impl Worker {
     fn run(&mut self, inbox: &Receiver<Want>) {
         let notes = notes::path(&self.path);
-        let mut notes_stamp = stamp(&notes);
+        // The notes file as last seen, and as last read.
+        let mut notes_seen = stamp(&notes);
+        let mut notes_read = notes_seen;
         self.send_notes();
         // The notes file is read on its own: a note never reloads the scene.
         let snapshot = |project: &Path| {
@@ -245,9 +247,15 @@ impl Worker {
                     reload = Some(asset_changed);
                 }
             }
-            if polled && stamp(&notes) != notes_stamp {
-                notes_stamp = stamp(&notes);
-                self.send_notes();
+            // Read once a change has held still for a poll: a plain write creates the file
+            // empty before writing it, and reading it then says it's malformed.
+            if polled {
+                let now = stamp(&notes);
+                if now == notes_seen && now != notes_read {
+                    notes_read = now;
+                    self.send_notes();
+                }
+                notes_seen = now;
             }
             if let Some(want) = wanted {
                 self.want = want;
