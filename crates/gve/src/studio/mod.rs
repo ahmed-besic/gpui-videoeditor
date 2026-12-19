@@ -3,11 +3,16 @@
 //! window displays them as images, letterboxed. Saves anywhere in the project reload the scene
 //! and repaint the current frame; failures keep the last good frame under an error overlay.
 //!
-//! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, Cmd+Q (Ctrl+Q) quit.
+//! The scene's notes (`scene.notes.json`) show as pins on the video, cards in a panel and ticks
+//! on the timeline; answered ones can be accepted or reopened.
+//!
+//! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, N notes panel, Cmd+Q (Ctrl+Q)
+//! quit.
 
 mod audio;
 mod canvas;
 mod header;
+mod panel;
 mod theme;
 mod timeline;
 mod transport;
@@ -16,7 +21,7 @@ mod worker;
 use std::{
     cell::Cell,
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{Receiver, Sender, TryRecvError},
     thread::JoinHandle,
@@ -26,15 +31,20 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Pixels,
-    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, size,
+    ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, size,
 };
 
 use self::{
     audio::Audio,
     worker::{Event, Frame, RenderThread, Want},
 };
-use crate::{assets, js::Meta, render};
+use crate::{
+    assets,
+    js::Meta,
+    notes::{self, Note},
+    render,
+};
 
 actions!(
     studio,
@@ -45,6 +55,7 @@ actions!(
         JumpStart,
         JumpEnd,
         ToggleLoop,
+        ToggleNotes,
         Quit
     ]
 );
@@ -77,6 +88,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
     let fonts = assets::fonts(project_dir)?;
     let render = worker::spawn(scene)?;
     let audio = Audio::open(scene);
+    let scene = scene.to_path_buf();
     gpui_platform::application().run(move |cx: &mut App| {
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("studio: loading fonts: {e:#}");
@@ -88,6 +100,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
             KeyBinding::new("home", JumpStart, None),
             KeyBinding::new("end", JumpEnd, None),
             KeyBinding::new("l", ToggleLoop, None),
+            KeyBinding::new("n", ToggleNotes, None),
             KeyBinding::new(QUIT, Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -103,7 +116,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| Studio::new(project, name, at, render, audio, window, cx))
+            cx.new(|cx| Studio::new(scene, project, name, at, render, audio, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -136,6 +149,7 @@ enum Status {
 }
 
 struct Studio {
+    scene: PathBuf,
     /// The project folder's name and the scene file's.
     project: SharedString,
     name: SharedString,
@@ -165,11 +179,26 @@ struct Studio {
     /// Where the video area and the timeline were laid out, for preview size and scrubbing.
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The scene's notes by time; a note's number is its place here, from 1.
+    notes: Vec<Note>,
+    /// Why the notes file couldn't be read or written; the last good notes stay.
+    notes_error: Option<SharedString>,
+    show_panel: bool,
+    panel_scroll: ScrollHandle,
+    /// The note under the pointer, on the video, in the panel or on the timeline.
+    hot: Option<String>,
+    /// The note last clicked.
+    selected: Option<String>,
     _poll: Task<()>,
 }
 
 impl Studio {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the window's parts, made in `run`"
+    )]
     fn new(
+        scene: PathBuf,
         project: SharedString,
         name: SharedString,
         start: f64,
@@ -192,6 +221,7 @@ impl Studio {
             }
         });
         Self {
+            scene,
             project,
             name,
             start,
@@ -212,6 +242,12 @@ impl Studio {
             arrivals: VecDeque::new(),
             canvas_bounds: Rc::default(),
             timeline_bounds: Rc::default(),
+            notes: Vec::new(),
+            notes_error: None,
+            show_panel: true,
+            panel_scroll: ScrollHandle::new(),
+            hot: None,
+            selected: None,
             _poll: poll,
         }
     }
@@ -259,6 +295,8 @@ impl Studio {
                     self.error = None;
                 }
                 Event::Failed(message) => self.error = Some(message.into()),
+                Event::Notes(Ok(notes)) => self.set_notes(notes),
+                Event::Notes(Err(message)) => self.notes_error = Some(message.into()),
             }
         }
         if let (Transport::Playing { since, from }, Some(meta)) = (self.transport, self.meta) {
@@ -301,7 +339,7 @@ impl Studio {
     /// frame; while moving, no bigger than it's shown.
     fn request(&mut self, window: &Window) {
         let moving = self.scrubbing || matches!(self.transport, Transport::Playing { .. });
-        let scale = match (moving, self.meta) {
+        let want = match (moving, self.meta) {
             (true, Some(meta)) => {
                 let area = self
                     .canvas_bounds
@@ -310,13 +348,12 @@ impl Studio {
                     .map(|d| f32::from(d) * window.scale_factor());
                 let fit = (area.width / meta.width as f32).min(area.height / meta.height as f32);
                 // Quarter steps, so resizing the window doesn't change the size on every frame.
-                ((fit * 4.).ceil() / 4.).clamp(0.25, 1.)
+                Want::Moving {
+                    frame: self.frame,
+                    scale: ((fit * 4.).ceil() / 4.).clamp(0.25, 1.),
+                }
             }
-            _ => 1.,
-        };
-        let want = Want {
-            frame: self.frame,
-            scale,
+            _ => Want::Still(self.frame),
         };
         // A failed send means the thread stopped; the next tick reports why.
         if self.sent != Some(want) && self.requests.send(want).is_ok() {
@@ -419,6 +456,69 @@ impl Studio {
         self.seek((i64::from(self.frame) + delta).max(0) as u32);
         cx.notify();
     }
+
+    fn set_notes(&mut self, mut notes: Vec<Note>) {
+        notes.sort_by(|a, b| a.t.total_cmp(&b.t));
+        self.notes = notes;
+        self.notes_error = None;
+    }
+
+    /// Whether `note` shows on the playhead's frame: within half a frame of its time, or in its
+    /// section.
+    fn on_frame(&self, note: &Note) -> bool {
+        let Some(meta) = self.meta else { return false };
+        let (t, half) = (f64::from(self.frame) / meta.fps, 0.5 / meta.fps);
+        t >= note.t - half && t <= note.until().unwrap_or(note.t) + half
+    }
+
+    /// Pauses on a note's frame and marks it.
+    fn go_to_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (Some(meta), Some(note)) = (self.meta, self.notes.iter().find(|n| n.id == id)) else {
+            return;
+        };
+        let frame = first_frame(note.t, meta.fps);
+        self.pause();
+        self.seek(frame);
+        self.selected = Some(id.to_owned());
+        cx.notify();
+    }
+
+    /// Marks a note and brings its card into view.
+    fn show_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.notes.iter().position(|n| n.id == id) {
+            self.show_panel = true;
+            self.panel_scroll.scroll_to_item(i);
+            self.selected = Some(id.to_owned());
+            cx.notify();
+        }
+    }
+
+    fn hover_note(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
+        match hovered {
+            true => self.hot = Some(id.to_owned()),
+            false if self.hot.as_deref() == Some(id) => self.hot = None,
+            false => return,
+        }
+        cx.notify();
+    }
+
+    /// Accepts (removes) or reopens an answered note in the notes file.
+    fn answer(&mut self, id: &str, accept: bool, cx: &mut Context<Self>) {
+        let saved = match accept {
+            true => notes::accept(&self.scene, id),
+            false => notes::reopen(&self.scene, id),
+        };
+        match saved {
+            Ok(saved) => self.set_notes(saved.notes),
+            Err(e) => self.notes_error = Some(format!("{e:#}").into()),
+        }
+        cx.notify();
+    }
+
+    /// Whether a note is hovered or selected, on any of its three views.
+    fn lit(&self, id: &str) -> bool {
+        self.hot.as_deref() == Some(id) || self.selected.as_deref() == Some(id)
+    }
 }
 
 impl Render for Studio {
@@ -444,6 +544,10 @@ impl Render for Studio {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop(cx)))
+            .on_action(cx.listener(|this, _: &ToggleNotes, _, cx| {
+                this.show_panel = !this.show_panel;
+                cx.notify();
+            }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.scrubbing {
                     this.scrubbing = e.pressed_button == Some(MouseButton::Left);
@@ -459,18 +563,22 @@ impl Render for Studio {
                 }),
             )
             .child(header::render(self))
-            // A row, so a panel can sit right of the video and timeline later.
             .child(
-                div().flex().flex_1().min_h_0().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(canvas::render(self))
-                        .child(transport::render(self, cx))
-                        .child(timeline::render(self, cx)),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(canvas::render(self, cx))
+                            .child(transport::render(self, cx))
+                            .child(timeline::render(self, cx)),
+                    )
+                    .when(self.show_panel, |d| d.child(panel::render(self, cx))),
             )
     }
 }

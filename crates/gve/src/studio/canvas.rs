@@ -1,14 +1,22 @@
-//! The video: the frame letterboxed on black with a hairline edge, and the error overlay.
+//! The video: the frame letterboxed on black with a hairline edge, the notes pinned on this
+//! frame, and the error overlay.
 
 use gpui::{
-    BorderStyle, Bounds, Corners, Pixels, Size, canvas, div, outline, point, prelude::*, px,
-    relative, size,
+    AnyElement, BorderStyle, Bounds, Context, Corners, FontWeight, Pixels, Point, Size, canvas,
+    div, outline, point, prelude::*, px, relative, size, svg,
 };
 
 use super::{Studio, theme};
+use crate::notes::{Note, Status};
 
-pub fn render(studio: &Studio) -> impl IntoElement {
+/// A pin's diameter.
+const PIN: f32 = 24.;
+pub const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>"##;
+
+pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let area = studio.canvas_bounds.clone();
+    let laid = area.get();
+    let view = cx.entity_id();
     let video = studio.meta.map(|m| size(m.width as f32, m.height as f32));
     let image = studio.shown.as_ref().map(|f| f.image.clone());
     let last_good = studio.shown.is_some();
@@ -18,19 +26,35 @@ pub fn render(studio: &Studio) -> impl IntoElement {
         .relative()
         .p(px(theme::GUTTER))
         .child(
-            canvas(
-                move |bounds, _, _| area.set(bounds),
-                move |bounds, _, window, _| {
-                    let Some(video) = video else { return };
-                    let at = fit(video, bounds);
-                    window.paint_quad(outline(at.dilate(px(1.)), theme::LINE, BorderStyle::Solid));
-                    if let Some(image) = image {
-                        // Fails only for an empty image, which there's nothing to show of.
-                        let _ = window.paint_image(at, at, Corners::default(), image, 0, false);
-                    }
-                },
-            )
-            .size_full(),
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            // Pins are placed from the last layout: place them again when it moves.
+                            if area.replace(bounds) != bounds {
+                                window.on_next_frame(move |_, cx| cx.notify(view));
+                            }
+                        },
+                        move |bounds, _, window, _| {
+                            let Some(video) = video else { return };
+                            let at = fit(video, bounds);
+                            window.paint_quad(outline(
+                                at.dilate(px(1.)),
+                                theme::LINE,
+                                BorderStyle::Solid,
+                            ));
+                            if let Some(image) = image {
+                                // Fails only for an empty image, which there's nothing to show of.
+                                let _ =
+                                    window.paint_image(at, at, Corners::default(), image, 0, false);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+                .when_some(video, |d, video| d.children(marks(studio, video, laid, cx))),
         )
         .when(studio.shown.is_none() && studio.error.is_none(), |d| {
             d.child(
@@ -90,6 +114,151 @@ pub fn render(studio: &Studio) -> impl IntoElement {
                         ),
                 )
         }))
+}
+
+/// The pins of the notes on this frame, and the element of a lit one outlined, placed on the
+/// frame letterboxed in `area` (positions relative to `area`).
+fn marks(
+    studio: &Studio,
+    video: Size<f32>,
+    area: Bounds<Pixels>,
+    cx: &Context<Studio>,
+) -> Vec<AnyElement> {
+    let at = fit(video, area);
+    let scale = f32::from(at.size.width) / video.width;
+    let place = |x: f32, y: f32| at.origin - area.origin + point(px(x * scale), px(y * scale));
+    let targets = studio.shown.as_ref().map_or(&[][..], |f| &f.targets[..]);
+    let here = || {
+        studio
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| studio.on_frame(n))
+    };
+    let outlines = here()
+        .filter(|(_, n)| studio.lit(&n.id))
+        .filter_map(|(_, n)| {
+            let path = n.element.as_deref()?;
+            targets.iter().find(|t| t.path == path)
+        })
+        .map(|target| {
+            let b = target.bounds;
+            let origin = place(f32::from(b.origin.x), f32::from(b.origin.y));
+            div()
+                .absolute()
+                .left(origin.x)
+                .top(origin.y)
+                .w(b.size.width * scale)
+                .h(b.size.height * scale)
+                .rounded(px(2.))
+                .border_1()
+                .border_color(theme::ACCENT)
+                .bg(theme::alpha(theme::ACCENT, 0.08))
+                .into_any_element()
+        });
+    let pins = here().map(|(i, note)| {
+        let flip = f32::from(place(note.x as f32, 0.).x) > f32::from(area.size.width) * 0.6;
+        pin(
+            i,
+            note,
+            place(note.x as f32, note.y as f32),
+            flip,
+            studio,
+            cx,
+        )
+        .into_any_element()
+    });
+    outlines.chain(pins).collect()
+}
+
+/// Note `i`'s pin, centred on `at`: its number, or ✓ once answered. Hovered, it says the note,
+/// on its left when `flip`.
+fn pin(
+    i: usize,
+    note: &Note,
+    at: Point<Pixels>,
+    flip: bool,
+    studio: &Studio,
+    cx: &Context<Studio>,
+) -> impl IntoElement {
+    let done = note.status == Status::Done;
+    let lit = studio.lit(&note.id);
+    let hot = studio.hot.as_deref() == Some(note.id.as_str());
+    let (hover_id, click_id) = (note.id.clone(), note.id.clone());
+    let ring = match (lit, note.tag()) {
+        (true, _) => theme::ACCENT,
+        (false, Some(tag)) => theme::tag(tag),
+        (false, None) => theme::alpha(theme::BG, 0.7),
+    };
+    div()
+        .id(("pin", i))
+        .absolute()
+        .left(at.x - px(PIN / 2.))
+        .top(at.y - px(PIN / 2.))
+        .size(px(PIN))
+        .cursor_pointer()
+        .on_hover(
+            cx.listener(move |this, hovered: &bool, _, cx| {
+                this.hover_note(&hover_id, *hovered, cx)
+            }),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.show_note(&click_id, cx)))
+        .child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_2()
+                .border_color(ring)
+                .shadow_md()
+                .font_family(theme::MONO)
+                .text_size(px(theme::SMALL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| match done {
+                    true => d
+                        .bg(theme::alpha(theme::PANEL, 0.9))
+                        .child(svg().data(CHECK).size(px(13.)).text_color(theme::TEXT)),
+                    false => d
+                        .bg(theme::TEXT)
+                        .text_color(theme::BG)
+                        .child((i + 1).to_string()),
+                }),
+        )
+        .when(hot, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .map(|d| match flip {
+                        true => d.right(px(PIN + 6.)),
+                        false => d.left(px(PIN + 6.)),
+                    })
+                    .w(px(260.))
+                    .flex()
+                    .when(flip, |d| d.justify_end())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .max_w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme::LINE_STRONG)
+                            .bg(theme::alpha(theme::PANEL, 0.96))
+                            .shadow_md()
+                            .text_size(px(theme::SMALL))
+                            .child(div().line_clamp(3).child(note.note.clone()))
+                            .children(note.reply.clone().filter(|_| done).map(|reply| {
+                                div().text_color(theme::MUTED).line_clamp(2).child(reply)
+                            })),
+                    ),
+            )
+        })
 }
 
 /// Where a `video`-sized frame sits in `area`: as large as fits, centred, on whole pixels so its
