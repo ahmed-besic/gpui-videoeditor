@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Screenshot Studio without a display (Linux): opens it on a virtual X screen, paused at a time.
+#   scripts/studio-shot <scene.tsx> <seconds> <WxH> <out.png>
+# Needs xvfb-run, xdotool and ImageMagick's import (apt: xvfb xdotool imagemagick).
+# GVE=path/to/gve picks the binary (default target/release/gve); WAIT=seconds before the shot
+# (default 6), for the scene to load and the full-size frame to draw.
+set -euo pipefail
+(( $# == 4 )) || { sed -n 3p "$0" >&2; exit 1; }
+gve=$(realpath "${GVE:-target/release/gve}")
+out=$(realpath -m "$4")
+size=$3
+xvfb-run -a -s "-screen 0 ${size}x24" bash -euc '
+  "$1" studio "$2" --at "$3" & pid=$!
+  trap "kill $pid 2>/dev/null" EXIT
+  # No window manager: size the window to the whole screen by hand.
+  win=$(xdotool search --sync --pid "$pid" | head -1)
+  xdotool windowmove "$win" 0 0 windowsize "$win" "${4%x*}" "${4#*x}"
+  sleep "$6"
+  import -window root "$5"
+' _ "$gve" "$1" "$2" "$size" "$out" "${WAIT:-6}"
+echo "$out"

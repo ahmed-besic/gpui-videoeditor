@@ -6,6 +6,11 @@
 //! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, Cmd+Q (Ctrl+Q) quit.
 
 mod audio;
+mod canvas;
+mod header;
+mod theme;
+mod timeline;
+mod transport;
 mod worker;
 
 use std::{
@@ -20,14 +25,14 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, FocusHandle, Hsla, ImageSource, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, SharedString, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions, canvas, div, img, prelude::*, px, relative, rgb, rgba, size,
+    App, Bounds, Context, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Pixels,
+    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    prelude::*, px, size,
 };
 
 use self::{
     audio::Audio,
-    worker::{Event, Frame, RenderThread, Track, Want},
+    worker::{Event, Frame, RenderThread, Want},
 };
 use crate::{assets, js::Meta, render};
 
@@ -46,23 +51,30 @@ actions!(
 
 /// How often the window picks up rendered frames and advances the playhead.
 const TICK: Duration = Duration::from_millis(16);
-const TRACK_ROW: f32 = 18.;
-const RULER: f32 = 10.;
+/// How long the header says "Reloaded" after a save.
+const RELOADED: Duration = Duration::from_millis(1500);
 const QUIT: &str = if cfg!(target_os = "macos") {
     "cmd-q"
 } else {
     "ctrl-q"
 };
 
-/// Opens Studio on `scene` and runs until its window closes.
-pub fn run(scene: &Path) -> Result<()> {
+/// Opens Studio on `scene`, paused `at` seconds in, and runs until its window closes.
+pub fn run(scene: &Path, at: f64) -> Result<()> {
     let name: SharedString = scene
         .file_name()
         .context("the scene path has no file name")?
         .to_string_lossy()
         .into_owned()
         .into();
-    let fonts = assets::fonts(render::project_dir(&scene.to_string_lossy()))?;
+    let scene_path = scene.to_string_lossy();
+    let project_dir = render::project_dir(&scene_path);
+    let project: SharedString = std::fs::canonicalize(project_dir)
+        .ok()
+        .and_then(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+        .into();
+    let fonts = assets::fonts(project_dir)?;
     let render = worker::spawn(scene)?;
     let audio = Audio::open(scene);
     gpui_platform::application().run(move |cx: &mut App| {
@@ -90,8 +102,8 @@ pub fn run(scene: &Path) -> Result<()> {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| Studio::new(name, render, audio, window, cx))
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Studio::new(project, name, at, render, audio, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -110,8 +122,25 @@ enum Transport {
     },
 }
 
+/// What the header says on the right.
+enum Status {
+    Loading,
+    Failed,
+    Reloaded,
+    /// Frames shown in the last second, of the video's fps.
+    Playing {
+        shown: usize,
+        fps: f64,
+    },
+    Watching,
+}
+
 struct Studio {
+    /// The project folder's name and the scene file's.
+    project: SharedString,
     name: SharedString,
+    /// Where the playhead starts, in seconds.
+    start: f64,
     requests: Sender<Want>,
     events: Receiver<Event>,
     /// Taken when the render thread turns out to have stopped.
@@ -128,6 +157,8 @@ struct Studio {
     /// The last good frame.
     shown: Option<Frame>,
     error: Option<SharedString>,
+    /// When the scene last reloaded after a save.
+    reloaded: Option<Instant>,
     sent: Option<Want>,
     /// When frames arrived during the last second of playback.
     arrivals: VecDeque<Instant>,
@@ -139,7 +170,9 @@ struct Studio {
 
 impl Studio {
     fn new(
+        project: SharedString,
         name: SharedString,
+        start: f64,
         render: RenderThread,
         audio: Option<Audio>,
         window: &mut Window,
@@ -159,7 +192,9 @@ impl Studio {
             }
         });
         Self {
+            project,
             name,
+            start,
             requests: render.requests,
             events: render.events,
             thread: Some(render.thread),
@@ -172,6 +207,7 @@ impl Studio {
             scrubbing: false,
             shown: None,
             error: None,
+            reloaded: None,
             sent: None,
             arrivals: VecDeque::new(),
             canvas_bounds: Rc::default(),
@@ -198,10 +234,16 @@ impl Studio {
                     match self.meta.replace(meta) {
                         // A new fps renumbers the frames: keep the playhead's time, and re-seat
                         // the audio there.
+                        None => {
+                            self.frame = first_frame(self.start, meta.fps).min(last_frame(meta))
+                        }
                         Some(old) if old.fps != meta.fps => {
                             self.seek(first_frame(f64::from(self.frame) / old.fps, meta.fps));
                         }
-                        _ => self.frame = self.frame.min(last_frame(meta)),
+                        Some(_) => self.frame = self.frame.min(last_frame(meta)),
+                    }
+                    if self.shown.is_some() {
+                        self.reloaded = Some(Instant::now());
                     }
                     if let Some(audio) = &self.audio {
                         audio.remix();
@@ -237,6 +279,10 @@ impl Studio {
                 }
                 false => {}
             }
+        }
+        if self.reloaded.is_some_and(|at| at.elapsed() > RELOADED) {
+            self.reloaded = None;
+            changed = true;
         }
         while self
             .arrivals
@@ -291,6 +337,28 @@ impl Studio {
         true
     }
 
+    fn status(&self) -> Status {
+        match (self.transport, self.meta) {
+            _ if self.error.is_some() => Status::Failed,
+            (_, None) => Status::Loading,
+            _ if self.reloaded.is_some() => Status::Reloaded,
+            (Transport::Playing { .. }, Some(meta)) => Status::Playing {
+                shown: self.arrivals.len(),
+                fps: meta.fps,
+            },
+            (Transport::Paused, Some(_)) => Status::Watching,
+        }
+    }
+
+    fn playing(&self) -> bool {
+        matches!(self.transport, Transport::Playing { .. })
+    }
+
+    fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        self.looping = !self.looping;
+        cx.notify();
+    }
+
     fn play_from(&mut self, frame: u32) {
         let Some(meta) = self.meta else { return };
         self.frame = frame;
@@ -321,6 +389,14 @@ impl Studio {
         }
     }
 
+    /// Starts scrubbing from a press at `x` on the timeline.
+    fn start_scrub(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.pause();
+        self.scrubbing = true;
+        self.scrub(x);
+        cx.notify();
+    }
+
     fn scrub(&mut self, x: Pixels) {
         let Some(meta) = self.meta else { return };
         let bounds = self.timeline_bounds.get();
@@ -343,220 +419,6 @@ impl Studio {
         self.seek((i64::from(self.frame) + delta).max(0) as u32);
         cx.notify();
     }
-
-    fn render_header(&self) -> impl IntoElement {
-        let format = self.meta.map(|m| {
-            format!(
-                "{}×{} · {} fps · {:.2} s",
-                m.width, m.height, m.fps, m.duration
-            )
-        });
-        let fps = match (self.transport, self.meta) {
-            (Transport::Playing { .. }, Some(meta)) => Some(format!(
-                "{} / {} fps",
-                self.arrivals.len(),
-                meta.fps.round()
-            )),
-            _ => None,
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(36.))
-            .px_4()
-            .border_b_1()
-            .border_color(BORDER)
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.name.clone()),
-            )
-            .children(format.map(|f| div().text_color(DIM).child(f)))
-            .child(div().flex_1())
-            .children(fps.map(|f| div().font_family(assets::MONO).text_color(ACCENT).child(f)))
-    }
-
-    fn render_canvas(&self) -> impl IntoElement {
-        let bounds = self.canvas_bounds.clone();
-        div()
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .overflow_hidden()
-            .bg(rgb(0x000000))
-            .child(
-                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
-            .children(self.shown.as_ref().map(|frame| {
-                img(ImageSource::Render(frame.image.clone()))
-                    .absolute()
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-            }))
-            .when(self.shown.is_none() && self.error.is_none(), |d| {
-                d.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(DIM)
-                    .child("Loading…")
-            })
-            .children(self.error.clone().map(|message| {
-                div()
-                    .absolute()
-                    .left_4()
-                    .right_4()
-                    .bottom_4()
-                    .max_h(relative(0.8))
-                    .overflow_hidden()
-                    .p_4()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(ERROR)
-                    .bg(rgba(0x1a0a0aeb))
-                    .font_family(assets::MONO)
-                    .text_size(px(13.))
-                    .child(
-                        div()
-                            .text_color(ERROR)
-                            .pb_2()
-                            .child("Error · showing the last good frame"),
-                    )
-                    .child(message)
-            }))
-    }
-
-    fn render_transport(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let playing = matches!(self.transport, Transport::Playing { .. });
-        let (time, of) = match self.meta {
-            Some(meta) => (
-                format!(
-                    "{:.2} s / {:.2} s",
-                    f64::from(self.frame) / meta.fps,
-                    meta.duration
-                ),
-                format!("frame {} / {}", self.frame, last_frame(meta)),
-            ),
-            None => Default::default(),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(36.))
-            .px_4()
-            .child(
-                button("play", if playing { "Pause" } else { "Play" }, playing).on_click(
-                    cx.listener(|this, _, window, cx| this.play_pause(&PlayPause, window, cx)),
-                ),
-            )
-            .child(
-                button("loop", "Loop", self.looping).on_click(cx.listener(|this, _, _, cx| {
-                    this.looping = !this.looping;
-                    cx.notify();
-                })),
-            )
-            .child(div().font_family(assets::MONO).child(time))
-            .child(div().font_family(assets::MONO).text_color(DIM).child(of))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(DIM)
-                    .child("Space play · ←/→ frame · Home/End · L loop"),
-            )
-    }
-
-    fn render_timeline(&self, cx: &Context<Self>) -> impl IntoElement {
-        let tracks = self.shown.as_ref().map_or(&[][..], |f| &f.tracks[..]);
-        let rows = tracks.iter().map(|t| t.depth + 1).max().unwrap_or(0);
-        let at = self.meta.map_or(0., |m| {
-            (f64::from(self.frame) / m.fps / m.duration).min(1.) as f32
-        });
-        let bounds = self.timeline_bounds.clone();
-        div()
-            .id("timeline")
-            .relative()
-            .mx_4()
-            .mb_3()
-            .h(px(RULER + 4. + TRACK_ROW * rows as f32))
-            // Press anywhere but on a track to scrub.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    this.pause();
-                    this.scrubbing = true;
-                    this.scrub(e.position.x);
-                    cx.notify();
-                }),
-            )
-            .child(
-                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(RULER))
-                    .rounded_sm()
-                    .bg(PANEL)
-                    .child(div().h_full().w(relative(at)).rounded_sm().bg(PLAYED)),
-            )
-            .children(self.meta.into_iter().flat_map(|meta| {
-                tracks
-                    .iter()
-                    .enumerate()
-                    .map(move |(i, track)| render_track(i, track, meta, cx))
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(at))
-                    .w(px(2.))
-                    .ml(px(-1.))
-                    .bg(ACCENT),
-            )
-    }
-}
-
-/// A sequence as a labelled bar; pressing it seeks to its start.
-fn render_track(i: usize, track: &Track, meta: Meta, cx: &Context<Studio>) -> impl IntoElement {
-    let start = (track.from / meta.duration).clamp(0., 1.);
-    let end = ((track.from + track.duration) / meta.duration).clamp(start, 1.);
-    let frame = first_frame(track.from, meta.fps);
-    let color = TRACK_COLORS[i % TRACK_COLORS.len()];
-    div()
-        .id(i)
-        .absolute()
-        .top(px(RULER + 4. + TRACK_ROW * track.depth as f32))
-        .h(px(TRACK_ROW - 2.))
-        .left(relative(start as f32))
-        .w(relative((end - start) as f32))
-        .px_1()
-        .overflow_hidden()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(color))
-        .bg(rgba(color << 8 | 0x40))
-        .text_size(px(11.))
-        .line_height(px(TRACK_ROW - 4.))
-        .whitespace_nowrap()
-        .child(track.name.clone())
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.seek(frame);
-                cx.notify();
-            }),
-        )
 }
 
 impl Render for Studio {
@@ -565,10 +427,10 @@ impl Render for Studio {
             .size_full()
             .flex()
             .flex_col()
-            .bg(BG)
-            .text_color(TEXT)
-            .font_family(assets::SANS)
-            .text_size(px(13.))
+            .bg(theme::BG)
+            .text_color(theme::TEXT)
+            .font_family(theme::SANS)
+            .text_size(px(theme::TEXT_SIZE))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::play_pause))
             .on_action(cx.listener(|this, _: &StepBack, _, cx| this.step(-1, cx)))
@@ -581,10 +443,7 @@ impl Render for Studio {
                 this.seek(u32::MAX);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| {
-                this.looping = !this.looping;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop(cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.scrubbing {
                     this.scrubbing = e.pressed_button == Some(MouseButton::Left);
@@ -599,16 +458,19 @@ impl Render for Studio {
                     cx.notify();
                 }),
             )
-            .child(self.render_header())
-            .child(self.render_canvas())
+            .child(header::render(self))
+            // A row, so a panel can sit right of the video and timeline later.
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .border_t_1()
-                    .border_color(BORDER)
-                    .child(self.render_transport(cx))
-                    .child(self.render_timeline(cx)),
+                div().flex().flex_1().min_h_0().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(canvas::render(self))
+                        .child(transport::render(self, cx))
+                        .child(timeline::render(self, cx)),
+                ),
             )
     }
 }
@@ -622,71 +484,6 @@ fn last_frame(meta: Meta) -> u32 {
 fn first_frame(t: f64, fps: f64) -> u32 {
     (t * fps - 1e-6).ceil().max(0.) as u32
 }
-
-fn button(id: &'static str, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_0p5()
-        .rounded_md()
-        .border_1()
-        .border_color(if active { ACCENT } else { BORDER })
-        .text_color(if active { ACCENT } else { TEXT })
-        .hover(|s| s.bg(PANEL))
-        .cursor_pointer()
-        .child(label)
-}
-
-const BG: Hsla = Hsla {
-    h: 240. / 360.,
-    s: 0.08,
-    l: 0.05,
-    a: 1.,
-};
-const PANEL: Hsla = Hsla {
-    h: 240. / 360.,
-    s: 0.06,
-    l: 0.11,
-    a: 1.,
-};
-const BORDER: Hsla = Hsla {
-    h: 240. / 360.,
-    s: 0.06,
-    l: 0.16,
-    a: 1.,
-};
-const TEXT: Hsla = Hsla {
-    h: 240. / 360.,
-    s: 0.05,
-    l: 0.90,
-    a: 1.,
-};
-const DIM: Hsla = Hsla {
-    h: 240. / 360.,
-    s: 0.04,
-    l: 0.50,
-    a: 1.,
-};
-const ACCENT: Hsla = Hsla {
-    h: 199. / 360.,
-    s: 0.89,
-    l: 0.60,
-    a: 1.,
-};
-const PLAYED: Hsla = Hsla {
-    h: 199. / 360.,
-    s: 0.6,
-    l: 0.3,
-    a: 1.,
-};
-const ERROR: Hsla = Hsla {
-    h: 0.,
-    s: 0.91,
-    l: 0.71,
-    a: 1.,
-};
-/// Track bar outlines (0xRRGGBB); fills are the same at 25%.
-const TRACK_COLORS: [u32; 4] = [0x38bdf8, 0xa78bfa, 0x34d399, 0xfbbf24];
 
 #[cfg(test)]
 mod tests;

@@ -35,7 +35,7 @@ const USAGE: &str = "usage:
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
              [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
-  gve studio <scene.tsx>
+  gve studio <scene.tsx> [--at SECONDS]
   gve --version
 
   Every command takes --json for machine-readable output on stdout, and --help.
@@ -48,7 +48,8 @@ const USAGE: &str = "usage:
   frame --transparent does the same for the PNG.
   --motion-blur averages S subframes (default 8) over the shutter, which opens at each frame's
   time for DEG/360 of a frame (default 180). Either flag turns it on and overrides the scene's
-  meta.motionBlur; --motion-blur 1 turns it off.";
+  meta.motionBlur; --motion-blur 1 turns it off.
+  studio opens paused --at SECONDS in (default 0; past the end, on the last frame).";
 
 /// GPUI font-rendering env vars that alter glyph rasterization pixels.
 const FONT_RENDERING_ENV_VARS: &[&str] = &[
@@ -322,8 +323,9 @@ fn main() -> Result<()> {
             }
         }
         "studio" => {
-            let args = parse(&[], &[])?;
-            studio::run(Path::new(args.positional("a scene")?))?;
+            let args = parse(&["--at"], &[])?;
+            let at = args.option("--at").map(seconds).transpose()?;
+            studio::run(Path::new(args.positional("a scene")?), at.unwrap_or(0.))?;
         }
         _ => bail!("unknown command '{command}'\n\n{USAGE}"),
     }
