@@ -1,6 +1,6 @@
 use crate::{
-    AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
-    Style, Window,
+    AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, GridTrack, Length, Pixels,
+    Point, Size, Style, Window,
     element::PathHash,
     size,
     util::{round_half_toward_zero, round_stroke_to_device_pixel, round_to_device_pixel},
@@ -871,7 +871,7 @@ layout_style! {
 
 impl LayoutStyle {
     fn to_taffy(&self) -> taffy::style::Style {
-        use taffy::style_helpers::{fr, length, minmax, repeat};
+        use taffy::style_helpers::{auto, fr, length, minmax, repeat};
 
         let rem_size = self.rem_size;
         let scale_factor = self.scale_factor;
@@ -885,35 +885,46 @@ impl LayoutStyle {
             }
         }
 
-        fn to_grid_repeat<T: taffy::style::CheapCloneStr>(
-            unit: &Option<GridTemplate>,
+        fn to_grid_template<T: taffy::style::CheapCloneStr>(
+            template: &Option<GridTemplate>,
+            rem_size: Pixels,
+            scale_factor: f32,
         ) -> Vec<taffy::GridTemplateComponent<T>> {
-            unit.map(|template| {
-                match template.min_size {
-                    // grid-template-*: repeat(<number>, minmax(0, 1fr));
-                    crate::GridTemplateMinSize::Zero => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(length(0.0_f32), fr(1.0_f32))],
-                        )]
-                    }
-                    // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
-                    crate::GridTemplateMinSize::MinContent => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(min_content(), fr(1.0_f32))],
-                        )]
-                    }
-                    // grid-template-*: repeat(<number>, minmax(0, max-content))
-                    crate::GridTemplateMinSize::MaxContent => {
-                        vec![repeat(
-                            template.repeat,
-                            vec![minmax(length(0.0_f32), max_content())],
-                        )]
-                    }
+            match template {
+                None => Vec::new(),
+                Some(GridTemplate::Repeat {
+                    repeat: count,
+                    min_size,
+                }) => {
+                    let track = match min_size {
+                        // grid-template-*: repeat(<number>, minmax(0, 1fr));
+                        crate::GridTemplateMinSize::Zero => minmax(length(0.0_f32), fr(1.0_f32)),
+                        // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
+                        crate::GridTemplateMinSize::MinContent => {
+                            minmax(min_content(), fr(1.0_f32))
+                        }
+                        // grid-template-*: repeat(<number>, minmax(0, max-content))
+                        crate::GridTemplateMinSize::MaxContent => {
+                            minmax(length(0.0_f32), max_content())
+                        }
+                    };
+                    vec![repeat(*count, vec![track])]
                 }
-            })
-            .unwrap_or_default()
+                Some(GridTemplate::Tracks(tracks)) => tracks
+                    .iter()
+                    .map(|track| {
+                        taffy::GridTemplateComponent::Single(match track {
+                            GridTrack::Length(length) => {
+                                let length: taffy::style::LengthPercentage =
+                                    length.to_taffy(rem_size, scale_factor);
+                                length.into()
+                            }
+                            GridTrack::Fr(flex) => fr(*flex),
+                            GridTrack::Auto => auto(),
+                        })
+                    })
+                    .collect(),
+            }
         }
 
         taffy::style::Style {
@@ -939,8 +950,8 @@ impl LayoutStyle {
             flex_basis: self.flex_basis.to_taffy(rem_size, scale_factor),
             flex_grow: self.flex_grow,
             flex_shrink: self.flex_shrink,
-            grid_template_rows: to_grid_repeat(&self.grid_rows),
-            grid_template_columns: to_grid_repeat(&self.grid_cols),
+            grid_template_rows: to_grid_template(&self.grid_rows, rem_size, scale_factor),
+            grid_template_columns: to_grid_template(&self.grid_cols, rem_size, scale_factor),
             grid_row: self
                 .grid_location
                 .as_ref()

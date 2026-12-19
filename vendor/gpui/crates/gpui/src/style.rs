@@ -145,25 +145,28 @@ pub enum GridTemplateMinSize {
 }
 
 /// A simplified representation of the grid-template-* value
-#[derive(
-    Copy,
-    Clone,
-    Refineable,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Debug,
-    Default,
-    JsonSchema,
-    Serialize,
-    Deserialize,
-)]
-pub struct GridTemplate {
-    /// How this template directive should be repeated
-    pub repeat: u16,
-    /// The minimum size in the repeat(<>, minmax(_, 1fr)) equation
-    pub min_size: GridTemplateMinSize,
+#[derive(Clone, PartialEq, Debug, JsonSchema, Serialize, Deserialize)]
+pub enum GridTemplate {
+    /// `repeat(<repeat>, minmax(<min_size>, 1fr))`, like Tailwind's `grid-cols-<number>`
+    Repeat {
+        /// How this template directive should be repeated
+        repeat: u16,
+        /// The minimum size in the repeat(<>, minmax(_, 1fr)) equation
+        min_size: GridTemplateMinSize,
+    },
+    /// An explicit track list, like `grid-template-columns: 120px 1fr`
+    Tracks(Vec<GridTrack>),
+}
+
+/// One track of an explicit grid track list
+#[derive(Clone, Copy, PartialEq, Debug, JsonSchema, Serialize, Deserialize)]
+pub enum GridTrack {
+    /// A fixed size, or a percentage of the grid container
+    Length(DefiniteLength),
+    /// A share of the free space, like CSS `1fr`
+    Fr(f32),
+    /// Sized to the content, like CSS `auto`
+    Auto,
 }
 
 /// The CSS styling that can be applied to an element via the `Styled` trait
