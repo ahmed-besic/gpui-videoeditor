@@ -1,36 +1,83 @@
 #!/usr/bin/env bash
-# Performance budget. Renders bench/scene.tsx 3 times and compares the median
-# wall time with bench/baseline.txt; fails if it's more than TOL% (default 10)
-# slower. Also reports whether frame t=5 changed pixels.
-#   scripts/bench-check            check against the baseline
-#   scripts/bench-check --update   record a new baseline (say why in the commit)
+# Performance budget: compares two gve builds on this machine. Runs both on bench/scene.tsx in
+# rounds (one run of each), and reports each measure's medians and the change: the median of
+# the rounds' candidate/base ratios, so the machine getting busier or quieter over the rounds
+# cancels out. Fails (exit 1) if the candidate is more than TOL% (default 10) slower on any.
+#   scripts/bench-check <base gve> <candidate gve>     e.g. main's build and the PR's
+#   RUNS=15 scripts/bench-check …                      rounds (default 9, ~3 min on a boat)
+# Measures: render (`gve render`), check (`gve check`), and Studio's render thread without a
+# window (`gve studio-bench`): reload (a save, until the new frame), paused frame (one
+# full-size frame) and playback (frames per second while playing). A base build older than
+# studio-bench skips the Studio ones. Also says whether frame t=5 differs between the builds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bin=target/release/gve scene=bench/scene.tsx base=bench/baseline.txt tol=${TOL:-10}
+(( $# == 2 )) || { sed -n 2,11p "$0"; exit 2; }
+base=$(realpath "$1") cand=$(realpath "$2")
+scene=bench/scene.tsx tol=${TOL:-10} runs=${RUNS:-9}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
 while pgrep -x rustc >/dev/null; do echo "waiting for builds to finish…" >&2; sleep 10; done
 
-runs=()
-for _ in 1 2 3; do
-  start=$(date +%s.%N)
-  "$bin" render "$scene" -o /tmp/gve-bench.mp4 2>/dev/null
-  runs+=("$(awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.2f", e - s }')")
+seconds() {  # seconds <n> <command…>: how long one of n runs took, on average
+  local n=$1 start; shift; start=$(date +%s.%N)
+  for ((k = 0; k < n; k++)); do "$@" >/dev/null 2>&1 || { echo "failed: $*" >&2; return 1; }; done
+  awk -v s="$start" -v e="$(date +%s.%N)" -v n="$n" 'BEGIN { printf "%.4f", (e - s) / n }'
+}
+
+# One run of one build (base or cand): prints "<build> <measure> <value>" lines.
+run() {
+  local bin=$base render check; [[ $1 == cand ]] && bin=$cand
+  render=$(seconds 1 "$bin" render "$scene" -o "$tmp/out.mp4")
+  # One check takes ~50 ms, so process start-up noise would swamp a single one.
+  check=$(seconds 10 "$bin" check "$scene")
+  echo "$1 render $render"
+  echo "$1 check_ms $(awk -v s="$check" 'BEGIN { print s * 1000 }')"
+  if [[ $studio == yes ]]; then
+    "$bin" studio-bench "$scene" | sed -n "s/^ *\"\([a-z_]*\)\": \([0-9.]*\),\{0,1\}$/$1 \1 \2/p"
+  fi
+}
+
+# Warm-up (untimed): loads the binaries and fonts, and finds out if both have studio-bench.
+studio=yes
+"$cand" check "$scene" >/dev/null
+"$cand" studio-bench "$scene" >/dev/null
+"$base" check "$scene" >/dev/null
+"$base" studio-bench "$scene" >/dev/null 2>&1 || studio=no
+
+for ((i = 1; i <= runs; i++)); do
+  echo "round $i/$runs" >&2
+  # Alternate who goes first, so neither always runs on a warmer (or busier) machine.
+  if (( i % 2 )); then order="base cand"; else order="cand base"; fi
+  for build in $order; do run "$build"; done | sed "s/^/$i /" >> "$tmp/samples"
 done
-median=$(printf '%s\n' "${runs[@]}" | sort -n | sed -n 2p)
-"$bin" frame "$scene" --t 5 -o /tmp/gve-bench.png 2>/dev/null
-hash=$(sha256sum /tmp/gve-bench.png | cut -c1-16)
 
-if [[ "${1:-}" == "--update" ]]; then
-  echo "$median $hash" > "$base"
-  echo "baseline: ${median}s, frame $hash (runs: ${runs[*]})"
-  exit 0
-fi
+median() { sort -n | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }'; }
+values() { awk -v b="$1" -v m="$2" '$2 == b && $3 == m { print $4 }' "$tmp/samples"; }
+# Each round's slowdown factor: more time, or fewer frames per second.
+slowdowns() {
+  awk -v m="$1" -v fps="$2" '$3 == m { v[$1, $2] = $4; round[$1] }
+    END { for (r in round) print fps ? v[r, "base"] / v[r, "cand"] : v[r, "cand"] / v[r, "base"] }' "$tmp/samples"
+}
 
-read -r base_time base_hash < "$base"
-echo "median ${median}s vs baseline ${base_time}s (runs: ${runs[*]})"
-[[ "$hash" == "$base_hash" ]] || echo "note: frame t=5 pixels changed ($base_hash → $hash)"
-awk -v m="$median" -v b="$base_time" -v t="$tol" 'BEGIN {
-  pct = (m / b - 1) * 100
-  printf "change: %+.1f%% (budget +%d%%)\n", pct, t
-  exit (pct > t) ? 1 : 0
-}' || { echo "FAIL: over the performance budget" >&2; exit 1; }
+printf '%-13s %10s %10s %8s\n' measure base candidate change
+fail=0
+for row in "render s" "check_ms ms" "reload_ms ms" "frame_ms ms" "playback_fps fps"; do
+  read -r measure unit <<< "$row"
+  grep -q " $measure " "$tmp/samples" || continue
+  b=$(values base "$measure" | median) c=$(values cand "$measure" | median)
+  slower=$(slowdowns "$measure" "$([[ $unit == fps ]] && echo 1 || echo 0)" | median)
+  awk -v m="$measure" -v u="$unit" -v b="$b" -v c="$c" -v s="$slower" -v t="$tol" 'BEGIN {
+    pct = (s - 1) * 100
+    sub(/_(ms|fps)$/, "", m); if (m == "frame") m = "paused frame"
+    printf "%-13s %6.1f %-3s %6.1f %-3s %+7.1f%%%s\n", m, b, u, c, u, pct, (pct > t ? "  over budget" : "")
+    exit (pct > t)
+  }' || fail=1
+done
+[[ $studio == yes ]] || echo "(the base build has no studio-bench: Studio measures skipped)"
+
+"$base" frame "$scene" --t 5 -o "$tmp/base.png" >/dev/null 2>&1
+"$cand" frame "$scene" --t 5 -o "$tmp/cand.png" >/dev/null 2>&1
+cmp -s "$tmp/base.png" "$tmp/cand.png" || echo "note: frame t=5 pixels differ between the builds"
+
+(( fail == 0 )) || { echo "FAIL: more than $tol% slower (+ is slower; $runs runs each)" >&2; exit 1; }

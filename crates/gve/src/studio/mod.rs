@@ -6,6 +6,7 @@
 //! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, Cmd+Q (Ctrl+Q) quit.
 
 mod audio;
+pub mod bench;
 mod canvas;
 mod header;
 mod theme;

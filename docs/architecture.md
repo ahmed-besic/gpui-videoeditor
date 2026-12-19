@@ -68,4 +68,4 @@ pub struct Parsed {
 - Fonts: bundled or project `fonts/` only, never system fonts.
 - To see Studio without a display: `scripts/studio-shot <scene> <seconds> <WxH> <out.png>` (Linux, Xvfb).
 - GPUI is vendored in `vendor/gpui`. Patches land as separate commits there.
-- Performance budget: every merge runs `scripts/bench-check`. More than 10% slower than `bench/baseline.txt` blocks the merge, unless the change adds a feature that inherently costs time and the commit records a new baseline (`--update`) with the reason.
+- Performance budget: every merge runs `scripts/bench-check <base gve> <candidate gve>`, the target branch's build against the PR's, both built on the same box. It compares render, check and Studio's render thread (reload, paused frame, playback). More than 10% slower on any of them blocks the merge, unless the change adds a feature that inherently costs time and the PR says why.
