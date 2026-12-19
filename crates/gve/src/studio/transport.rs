@@ -170,7 +170,8 @@ fn keys() -> impl IntoElement {
                 .child(hint("← →", "Step a frame"))
                 .child(hint("Home End", "Start / end"))
                 .child(hint("L", "Loop"))
-                .child(hint("N", "Notes panel")),
+                .child(hint("N", "Notes panel"))
+                .child(hint("Hold B", "Before a reload")),
         )
 }
 
