@@ -80,7 +80,7 @@ gve render scene.tsx -o hello.mp4
 
 ## Preview live in Studio
 
-Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`.
+Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`. Notes in `scene.notes.json` show as pins on the video, in a notes panel (N) and on the timeline; when your agent answers one, accept it or reopen it.
 
 ![Studio playing the product-launch template; the chart's title and last bar change live when scene.tsx is saved](docs/media/studio.webp)
 

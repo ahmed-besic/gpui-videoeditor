@@ -47,3 +47,8 @@ const fn hex(rgb: u32) -> Rgba {
 pub const fn alpha(color: Rgba, a: f32) -> Rgba {
     Rgba { a, ..color }
 }
+
+/// A note tag's colour: one of the clip colours, always the same for the same tag.
+pub fn tag(tag: &str) -> Rgba {
+    CLIPS[tag.bytes().map(usize::from).sum::<usize>() % CLIPS.len()]
+}

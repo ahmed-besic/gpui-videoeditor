@@ -546,6 +546,17 @@ impl Renderer {
         Ok(std::mem::take(&mut probes.borrow_mut().boxes))
     }
 
+    /// `render_frame` that also records the boxes `inspect` does, in the same draw (Studio's
+    /// paused frame).
+    pub fn render_measured(&mut self, tree: Node) -> Result<(BgraImage, Vec<Measured>)> {
+        let probes = Probes::default();
+        self.root
+            .update(&mut self.cx, |root, _| root.probes = Some(probes.clone()));
+        let frame = self.render_frame(tree);
+        self.root.update(&mut self.cx, |root, _| root.probes = None);
+        Ok((frame?, std::mem::take(&mut probes.borrow_mut().boxes)))
+    }
+
     /// Takes back the `Node` tree last passed to `inspect` or `render_frame`, avoiding a clone.
     pub fn take_tree(&mut self) -> Option<Node> {
         self.root.update(&mut self.cx, |root, _| root.tree.take())

@@ -39,7 +39,19 @@ pub struct Note {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Default, PartialEq, Deserialize, Serialize)]
+impl Note {
+    /// A section note's end, in seconds (`until`). Read from the fields kept as they are, so a
+    /// save writes them back unchanged.
+    pub fn until(&self) -> Option<f64> {
+        self.extra.get("until")?.as_f64()
+    }
+
+    pub fn tag(&self) -> Option<&str> {
+        self.extra.get("tag")?.as_str()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     #[default]
@@ -72,8 +84,29 @@ pub fn load(scene: &Path) -> Result<Notes> {
     serde_json::from_str(&json).with_context(|| format!("{} is malformed", path.display()))
 }
 
+/// Accepts an answered note: it leaves the file. Returns the notes as saved.
+pub fn accept(scene: &Path, id: &str) -> Result<Notes> {
+    edit(scene, |notes| notes.retain(|n| n.id != id))
+}
+
+/// Reopens an answered note; its reply stays as history. Returns the notes as saved.
+pub fn reopen(scene: &Path, id: &str) -> Result<Notes> {
+    edit(scene, |notes| {
+        for note in notes.iter_mut().filter(|n| n.id == id) {
+            note.status = Status::Open;
+        }
+    })
+}
+
+/// Changes the file as it is now, so an edit the agent just made isn't overwritten.
+fn edit(scene: &Path, change: impl FnOnce(&mut Vec<Note>)) -> Result<Notes> {
+    let mut notes = load(scene)?;
+    change(&mut notes.notes);
+    save(scene, &notes)?;
+    Ok(notes)
+}
+
 /// Writes the notes file atomically, so Studio and an agent never see half of it.
-#[cfg_attr(not(test), expect(dead_code, reason = "Studio writes notes (#44)"))]
 pub fn save(scene: &Path, notes: &Notes) -> Result<()> {
     let path = path(scene);
     // Per process, so two Studio windows on one scene never write the same temp file.
@@ -101,7 +134,7 @@ mod tests {
 
     #[test]
     fn round_trip_keeps_unknown_fields() {
-        let dir = std::env::temp_dir().join(format!("gve-notes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gve-notes-round-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let scene = dir.join("scene.tsx");
         let json = r#"{ "version": 2, "notes": [
@@ -123,5 +156,48 @@ mod tests {
         assert_eq!(note["box"]["w"], 40);
         assert_eq!(note["status"], "done");
         assert_eq!(note["note"], "too late");
+    }
+
+    /// A scene in its own temp folder whose notes file holds one open and one answered note,
+    /// with fields this version doesn't know.
+    fn answered(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gve-notes-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scene = dir.join("scene.tsx");
+        let json = r#"{ "version": 2, "notes": [
+            { "id": "n1", "t": 1, "x": 0, "y": 0, "note": "louder" },
+            { "id": "n2", "t": 2, "x": 0, "y": 0, "note": "too late", "status": "done",
+              "reply": "starts at 0.4s", "box": { "w": 40 } }
+        ] }"#;
+        std::fs::write(path(&scene), json).unwrap();
+        scene
+    }
+
+    fn saved(scene: &Path) -> Value {
+        let json = std::fs::read_to_string(path(scene)).unwrap();
+        std::fs::remove_dir_all(scene.parent().unwrap()).unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn accept_removes_only_that_note() {
+        let scene = answered("accept");
+        accept(&scene, "n2").unwrap();
+        let saved = saved(&scene);
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["notes"][0]["id"], "n1");
+    }
+
+    #[test]
+    fn reopen_keeps_the_reply_and_unknown_fields() {
+        let scene = answered("reopen");
+        reopen(&scene, "n2").unwrap();
+        let saved = saved(&scene);
+        let note = &saved["notes"][1];
+        assert_eq!(note["status"], "open");
+        assert_eq!(note["reply"], "starts at 0.4s");
+        assert_eq!(note["box"]["w"], 40);
+        assert_eq!(saved["version"], 2);
     }
 }
