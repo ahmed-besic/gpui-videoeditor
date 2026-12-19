@@ -9,11 +9,12 @@ use std::{
 
 use image::RgbaImage;
 
-/// Every channel may be off by this much.
+/// Every channel may be off by this much,
 const CLOSE: u8 = 2;
-/// Up to 1 pixel in `FEW` may be off by up to `NEAR`.
+/// except on up to `FEW` pixels, which may be off by up to `NEAR`. A count, not a share: a
+/// faint change over a whole edge (a clipped shadow) is a few dozen pixels.
+const FEW: usize = 8;
 const NEAR: u8 = 8;
-const FEW: u32 = 1000;
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
@@ -61,7 +62,8 @@ fn check(name: &str) {
 
 /// Why `actual` doesn't match the golden, if it doesn't. Renderers antialias a little
 /// differently (a boat draws one pixel of `transforms` 3 off), so a few pixels may be a little
-/// further off than the rest. A moved edge is far off, a wrong colour is off on many pixels.
+/// further off than the rest. A moved edge is far off, a wrong colour or a clipped shadow is off
+/// on many pixels.
 fn mismatch(expected: &RgbaImage, actual: &RgbaImage) -> Option<String> {
     if expected.dimensions() != actual.dimensions() {
         return Some(format!(
@@ -80,10 +82,9 @@ fn mismatch(expected: &RgbaImage, actual: &RgbaImage) -> Option<String> {
         .filter(|&d| d > CLOSE)
         .collect();
     let worst = off.iter().copied().max().unwrap_or(0);
-    let allowed = (expected.width() * expected.height() / FEW) as usize;
-    (worst > NEAR || off.len() > allowed).then(|| {
+    (worst > NEAR || off.len() > FEW).then(|| {
         format!(
-            "{} pixels are off by more than {CLOSE} (at most {allowed} may be), \
+            "{} pixels are off by more than {CLOSE} (at most {FEW} may be), \
              the worst by {worst} (at most {NEAR})",
             off.len()
         )
@@ -109,17 +110,24 @@ fn tolerance_passes_other_renderers_but_not_a_moved_element_or_a_wrong_colour() 
     for (x, y) in (41..130).flat_map(|x| (198..230).map(move |y| (x, y))) {
         *moved.get_pixel_mut(x, y) = *golden.get_pixel(x - 1, y);
     }
+    // The rotated card's shadow, cut off along its bottom edge.
+    let mut clipped = golden.clone();
+    let background = *golden.get_pixel(0, 0);
+    for (x, y) in (98..199).flat_map(|x| (184..197).map(move |y| (x, y))) {
+        *clipped.get_pixel_mut(x, y) = background;
+    }
     for (what, image, passes) in [
         // What a boat draws differently.
         ("another renderer", bluer((100, 101), (30, 31), 3), true),
         (
             "a few antialiased pixels",
-            bluer((0, 90), (120, 121), NEAR),
+            bluer((0, 8), (120, 121), NEAR),
             true,
         ),
         ("a moved element", moved, false),
         // The amber square, a little bluer.
         ("a wrong colour", bluer((240, 280), (66, 106), 6), false),
+        ("a clipped shadow", clipped, false),
     ] {
         assert_eq!(mismatch(&golden, &image).is_none(), passes, "{what}");
     }

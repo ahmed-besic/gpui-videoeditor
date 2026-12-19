@@ -248,6 +248,37 @@ fn should_keep_the_frame_before_a_reload_until_the_playhead_moves() {
 }
 
 #[test]
+fn should_show_the_error_of_a_broken_save() {
+    // Given Studio on a scene
+    let scene = boxes_scene("broken");
+    let RenderThread {
+        requests,
+        events,
+        thread,
+    } = worker::spawn(&scene).unwrap();
+    next_frame(&events);
+
+    // When a save breaks it
+    let src = std::fs::read_to_string(&scene).unwrap();
+    std::fs::write(&scene, src.replace("export default ", "")).unwrap();
+
+    // Then its error shows, though a failed reload waits a poll for the rest of a save first
+    let error = loop {
+        match events.recv_timeout(Duration::from_secs(10)) {
+            Ok(Event::Failed(error)) => break error,
+            Ok(Event::Loaded(_) | Event::Notes(_)) => {}
+            Ok(Event::Frame(_)) => panic!("a frame from a broken scene"),
+            Err(e) => panic!("no error: {e}"),
+        }
+    };
+    assert!(error.contains("default export"), "{error}");
+
+    drop(requests);
+    assert!(thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
 fn should_reload_notes_when_the_file_changes_without_reloading_the_scene() {
     // Given Studio on a scene without notes
     let scene = boxes_scene("notes");
