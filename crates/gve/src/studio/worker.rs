@@ -2,6 +2,7 @@
 //! made them, so one thread owns both and turns frame requests into images: the exact frames
 //! `gve frame` and `gve render` produce. It also watches the project folder and reloads on saves,
 //! and the scene's notes file, which it reads again on its own without reloading the scene.
+//! After a reload, a still frame comes with the one shown before it and what changed since.
 
 use std::{
     any::Any,
@@ -29,7 +30,7 @@ use crate::{
 };
 
 /// How often files the scene actually loaded are checked for saves.
-const FAST_POLL: Duration = Duration::from_millis(25);
+pub(super) const FAST_POLL: Duration = Duration::from_millis(25);
 /// How often the rest of the project folder is scanned for added or removed files.
 const FULL_POLL: Duration = Duration::from_secs(1);
 
@@ -58,9 +59,19 @@ pub struct Frame {
     pub tracks: Vec<Track>,
     /// What a click can land on, in drawing order; only on a still frame.
     pub targets: Vec<Target>,
+    /// Only on the first still frame after a reload, when it's the frame shown before it.
+    pub before: Option<Before>,
+}
+
+/// The same frame as it was before the last reload, and what the reload changed on it.
+pub struct Before {
+    pub image: Arc<RenderImage>,
+    /// Where the elements that moved, resized, changed text or appeared are now, in video px.
+    pub changed: Vec<Bounds<Pixels>>,
 }
 
 /// An element or text block of a still frame, where it shows, in video px.
+#[derive(Clone)]
 pub struct Target {
     /// The path `inspect` and `check` print: `#title` or `div[0] > text[1]`.
     pub path: String,
@@ -68,6 +79,8 @@ pub struct Target {
     pub text: Option<String>,
     /// Its box after transforms (a text block's lines), cut by its ancestors' clips.
     pub bounds: Bounds<Pixels>,
+    /// A text block's text.
+    pub text: Option<String>,
 }
 
 impl Frame {
@@ -113,6 +126,8 @@ pub fn spawn(scene: &Path) -> Result<RenderThread> {
                 scene: None,
                 renderer: None,
                 want: Want::Still(0),
+                reloaded: false,
+                last_still: None,
                 events: outbox,
             }
             .run(&inbox);
@@ -147,7 +162,17 @@ struct Worker {
     renderer: Option<(Renderer, [u32; 2])>,
     /// The last requested frame, re-rendered after a reload.
     want: Want,
+    /// The scene reloaded since the last render.
+    reloaded: bool,
+    /// The last still frame drawn, for "before" after a reload; dropped while moving.
+    last_still: Option<Still>,
     events: Sender<Event>,
+}
+
+struct Still {
+    index: u32,
+    image: Arc<RenderImage>,
+    targets: Vec<Target>,
 }
 
 impl Worker {
@@ -298,12 +323,14 @@ impl Worker {
             Ok(scene) => {
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
+                self.reloaded = true;
             }
             Err(e) => self.send(Event::Failed(format!("{e:#}"))),
         }
     }
 
     fn render(&mut self) {
+        let reloaded = std::mem::take(&mut self.reloaded);
         let (Some(scene), Some((renderer, _))) = (&self.scene, &mut self.renderer) else {
             return;
         };
@@ -333,9 +360,31 @@ impl Worker {
                 image: Arc::new(RenderImage::from_frames([image])),
                 tracks,
                 targets,
+                before: None,
             })
         })();
-        self.send(match rendered {
+        let frame = rendered.map(|mut frame| {
+            match self.want {
+                Want::Still(_) => {
+                    let last = self.last_still.replace(Still {
+                        index,
+                        image: frame.image.clone(),
+                        targets: frame.targets.clone(),
+                    });
+                    frame.before = last
+                        .filter(|l| reloaded && l.index == index)
+                        .map(|l| Before {
+                            changed: changed_since(&l.targets, &frame.targets)
+                                .map(|t| t.bounds)
+                                .collect(),
+                            image: l.image,
+                        });
+                }
+                Want::Moving { .. } => self.last_still = None,
+            }
+            frame
+        });
+        self.send(match frame {
             Ok(frame) => Event::Frame(frame),
             Err(e) => Event::Failed(format!("{e:#}")),
         });
@@ -382,9 +431,23 @@ fn targets(boxes: &[Measured], meta: Meta) -> Vec<Target> {
                 path: b.path.clone(),
                 text: text(i),
                 bounds,
+                text: b.text,
             })
         })
         .collect()
+}
+
+/// The targets of `after` that moved, resized, changed text or are new since `before`: those
+/// with no box before at the same place and size with the same text. Matched by what shows, not
+/// by path, because inserting an element shifts the paths of everything after it. Removed ones
+/// aren't in `after`, so they're never flagged.
+pub fn changed_since<'a>(
+    before: &'a [Target],
+    after: &'a [Target],
+) -> impl Iterator<Item = &'a Target> {
+    after
+        .iter()
+        .filter(move |t| !before.iter().any(|b| b.bounds == t.bounds && b.text == t.text))
 }
 
 /// The tree's sequence markers, outermost first.

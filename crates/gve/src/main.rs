@@ -328,6 +328,11 @@ fn main() -> Result<()> {
             let at = args.option("--at").map(seconds).transpose()?;
             studio::run(Path::new(args.positional("a scene")?), at.unwrap_or(0.))?;
         }
+        // Hidden: Studio's render thread timed without a window, for scripts/bench-check.
+        "studio-bench" => {
+            let args = parse(&[], &[])?;
+            print_json(&studio::bench::run(Path::new(args.positional("a scene")?))?);
+        }
         _ => bail!("unknown command '{command}'\n\n{USAGE}"),
     }
     Ok(())

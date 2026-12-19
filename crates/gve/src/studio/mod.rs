@@ -7,10 +7,14 @@
 //! on the timeline; answered ones can be accepted or reopened. A click on the paused video adds
 //! one there.
 //!
-//! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, N notes panel, Cmd+Q (Ctrl+Q)
-//! quit.
+//! After a save, the paused frame flashes an outline on what changed, and holding B shows the
+//! frame as it was before.
+//!
+//! Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, N notes panel, hold B before,
+//! Cmd+Q (Ctrl+Q) quit.
 
 mod audio;
+pub mod bench;
 mod canvas;
 mod composer;
 mod header;
@@ -32,9 +36,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point,
-    ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, size,
+    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseMoveEvent, Pixels, Point, ScrollHandle, SharedString, Task, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 
 use self::{
@@ -67,6 +71,8 @@ actions!(
 const TICK: Duration = Duration::from_millis(16);
 /// How long the header says "Reloaded" after a save.
 const RELOADED: Duration = Duration::from_millis(1500);
+/// How long the outlines on what a reload changed take to fade.
+const FLASH: Duration = Duration::from_millis(1200);
 const QUIT: &str = if cfg!(target_os = "macos") {
     "cmd-q"
 } else {
@@ -150,6 +156,8 @@ enum Transport {
 enum Status {
     Loading,
     Failed,
+    /// B is held: the frame before the last reload shows.
+    Before,
     Reloaded,
     /// Frames shown in the last second, of the video's fps.
     Playing {
@@ -181,6 +189,10 @@ struct Studio {
     scrubbing: bool,
     /// The last good frame.
     shown: Option<Frame>,
+    /// B is held: show the frame as it was before the last reload, if `shown` has it.
+    holding_before: bool,
+    /// When the outlines on what the last reload changed appeared.
+    flashed: Option<Instant>,
     error: Option<SharedString>,
     /// When the scene last reloaded after a save.
     reloaded: Option<Instant>,
@@ -222,6 +234,13 @@ impl Studio {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // B let go while another app has focus never reaches us: drop "before" on deactivation.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.hold_before(false, cx);
+            }
+        })
+        .detach();
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -249,6 +268,8 @@ impl Studio {
             looping: false,
             scrubbing: false,
             shown: None,
+            holding_before: false,
+            flashed: None,
             error: None,
             reloaded: None,
             sent: None,
@@ -303,10 +324,16 @@ impl Studio {
                     if matches!(self.transport, Transport::Playing { .. }) {
                         self.arrivals.push_back(Instant::now());
                     }
+                    let flash = frame.before.as_ref().is_some_and(|b| !b.changed.is_empty());
+                    self.flashed = flash.then(Instant::now);
                     if let Some(old) = self.shown.replace(frame) {
                         let _ = window.drop_image(old.image);
+                        if let Some(before) = old.before {
+                            let _ = window.drop_image(before.image);
+                        }
                     }
                     self.error = None;
+                    self.settle_composer();
                 }
                 Event::Failed(message) => self.error = Some(message.into()),
                 Event::Notes(Ok(notes)) => self.set_notes(notes),
@@ -335,6 +362,13 @@ impl Studio {
         if self.reloaded.is_some_and(|at| at.elapsed() > RELOADED) {
             self.reloaded = None;
             changed = true;
+        }
+        // Redraw every tick while the outlines fade.
+        if let Some(at) = self.flashed {
+            changed = true;
+            if at.elapsed() > FLASH {
+                self.flashed = None;
+            }
         }
         while self
             .arrivals
@@ -392,12 +426,37 @@ impl Studio {
         match (self.transport, self.meta) {
             _ if self.error.is_some() => Status::Failed,
             (_, None) => Status::Loading,
+            _ if self.before().is_some() => Status::Before,
             _ if self.reloaded.is_some() => Status::Reloaded,
             (Transport::Playing { .. }, Some(meta)) => Status::Playing {
                 shown: self.arrivals.len(),
                 fps: meta.fps,
             },
             (Transport::Paused, Some(_)) => Status::Watching,
+        }
+    }
+
+    /// The frame before the last reload, while B is held and there is one.
+    fn before(&self) -> Option<&worker::Before> {
+        self.shown
+            .as_ref()
+            .and_then(|f| f.before.as_ref())
+            .filter(|_| self.holding_before)
+    }
+
+    /// What the last reload changed and how strongly to outline it: from 1 when it appears,
+    /// fading to 0; none while "before" shows.
+    fn flash(&self) -> Option<(f32, &[Bounds<Pixels>])> {
+        let at = self.flashed.filter(|_| !self.holding_before)?;
+        let changed = &self.shown.as_ref()?.before.as_ref()?.changed;
+        let p = at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+        (p < 1.).then(|| (1. - p * p, &changed[..]))
+    }
+
+    fn hold_before(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.holding_before != held {
+            self.holding_before = held;
+            cx.notify();
         }
     }
 
@@ -539,20 +598,28 @@ impl Studio {
                 self.composer = Some(Composer {
                     frame: self.frame,
                     at,
+                    target: None,
                     field,
                 });
+                self.settle_composer();
             }
         }
         cx.notify();
     }
 
+    /// Fixes what the open composer is on, once its frame's still is shown.
+    fn settle_composer(&mut self) {
+        let (Some(composer), Some(frame)) = (&mut self.composer, &self.shown) else {
+            return;
+        };
+        if composer.target.is_none() && frame.want == Want::Still(composer.frame) {
+            composer.target = Some(frame.target_at(composer.at).cloned());
+        }
+    }
+
     /// The element under the composer's click, once the still frame it was made on is shown.
     fn composing_target(&self) -> Option<&Target> {
-        let composer = self.composer.as_ref()?;
-        let frame = self.shown.as_ref()?;
-        (frame.want == Want::Still(composer.frame))
-            .then(|| frame.target_at(composer.at))
-            .flatten()
+        self.composer.as_ref()?.target.as_ref()?.as_ref()
     }
 
     fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -637,6 +704,17 @@ impl Render for Studio {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop(cx)))
+            // Held, not pressed: shows "before" until B is let go.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "b" && !e.keystroke.modifiers.modified() {
+                    this.hold_before(true, cx);
+                }
+            }))
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| {
+                if e.keystroke.key == "b" {
+                    this.hold_before(false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleNotes, _, cx| {
                 this.show_panel = !this.show_panel;
                 // A hidden card can't report the pointer leaving it.

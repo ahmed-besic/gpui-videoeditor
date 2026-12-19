@@ -1,10 +1,10 @@
 //! The video: the frame letterboxed on black with a hairline edge, the notes pinned on this
-//! frame, the composer of a new one, and the error overlay.
+//! frame, the composer of a new one, what the last reload changed, and the error overlay.
 
 use gpui::{
     AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, Size, canvas, div, outline, point, prelude::*, px, relative,
-    size, svg,
+    MouseDownEvent, Pixels, Point, Size, canvas, div, outline, point, prelude::*, px, quad,
+    relative, size, svg,
 };
 
 use super::{Studio, composer, theme};
@@ -19,7 +19,14 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let laid = area.get();
     let view = cx.entity_id();
     let video = studio.meta.map(|m| size(m.width as f32, m.height as f32));
-    let image = studio.shown.as_ref().map(|f| f.image.clone());
+    let before = studio.before().is_some();
+    let image = match studio.before() {
+        Some(before) => Some(before.image.clone()),
+        None => studio.shown.as_ref().map(|f| f.image.clone()),
+    };
+    let flashed = studio
+        .flash()
+        .map(|(strength, changed)| (strength, changed.to_vec()));
     let last_good = studio.shown.is_some();
     div()
         .flex_1()
@@ -51,6 +58,9 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                                 let _ =
                                     window.paint_image(at, at, Corners::default(), image, 0, false);
                             }
+                            if let Some((strength, changed)) = flashed {
+                                paint_changed(&changed, strength, video, at, window);
+                            }
                         },
                     )
                     .size_full(),
@@ -74,6 +84,9 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                             }),
                         )
                         .children(marks(studio, video, laid, cx))
+                })
+                .when_some(video.filter(|_| before), |d, video| {
+                    d.child(before_label(fit(video, laid).origin - laid.origin))
                 }),
         )
         .when(studio.shown.is_none() && studio.error.is_none(), |d| {
@@ -305,6 +318,61 @@ fn pin(
                     ),
             )
         })
+}
+
+/// Outlines on the elements a reload changed (`changed`, in video px) on the frame drawn at `at`,
+/// at `strength` from 1 (just reloaded) to 0.
+fn paint_changed(
+    changed: &[Bounds<Pixels>],
+    strength: f32,
+    video: Size<f32>,
+    at: Bounds<Pixels>,
+    window: &mut gpui::Window,
+) {
+    let scale = f32::from(at.size.width) / video.width;
+    for b in changed {
+        let bounds = Bounds::new(
+            at.origin + point(b.origin.x * scale, b.origin.y * scale),
+            size(b.size.width * scale, b.size.height * scale),
+        )
+        .dilate(px(4.));
+        window.paint_quad(quad(
+            bounds,
+            px(4.),
+            theme::alpha(theme::ACCENT, 0.06 * strength),
+            px(1.5),
+            theme::alpha(theme::ACCENT, strength),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+/// The quiet label on the video's corner while B shows the frame before the reload; `corner` is
+/// the frame's top left in the canvas.
+fn before_label(corner: Point<Pixels>) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(corner.x + px(12.))
+        .top(corner.y + px(12.))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::LINE_STRONG)
+        .bg(theme::alpha(theme::PANEL, 0.9))
+        .text_size(px(theme::SMALL))
+        .text_color(theme::MUTED)
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme::MUTED),
+        )
+        .child("Before")
 }
 
 /// Where a `video`-sized frame sits in `area`: as large as fits, centred, on whole pixels so its

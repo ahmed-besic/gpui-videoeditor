@@ -22,6 +22,7 @@ use super::{
     panel::{key, subject},
     theme,
     transport::clock,
+    worker::Target,
 };
 
 actions!(
@@ -66,6 +67,9 @@ pub struct Composer {
     pub frame: u32,
     /// The click, in video px.
     pub at: Point<Pixels>,
+    /// What the click landed on: settled on the first still of `frame` shown after the click and
+    /// kept, so a reload while typing can't move the note to another element.
+    pub target: Option<Option<Target>>,
     pub field: Entity<NoteField>,
 }
 
@@ -264,7 +268,8 @@ impl NoteField {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // One line: line breaks become spaces; other spacing is kept as pasted.
+            let line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
             self.replace_text_in_range(None, &line, window, cx);
         }
     }

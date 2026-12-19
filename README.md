@@ -224,7 +224,7 @@ Every command takes `--json` for machine-readable output.
 ```sh
 cargo test --release                        # Rust tests, including golden frames
 node --test js/*.test.ts js/kit/*.test.ts   # JS library tests
-scripts/bench-check                         # performance budget against bench/baseline.txt
+scripts/bench-check <base gve> <new gve>    # performance budget: two builds on one machine
 ```
 
 Known gaps and planned work are in [docs/review-followups.md](docs/review-followups.md).

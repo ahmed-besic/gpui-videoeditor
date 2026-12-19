@@ -172,6 +172,7 @@ fn keys() -> impl IntoElement {
                 .child(hint("L", "Loop"))
                 .child(hint("N", "Notes panel"))
                 .child(hint("Click", "Note on the paused video")),
+                .child(hint("Hold B", "Before a reload")),
         )
 }
 
