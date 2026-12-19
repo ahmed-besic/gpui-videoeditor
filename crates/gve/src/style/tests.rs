@@ -447,6 +447,30 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
 }
 
 #[test]
+fn object_position_takes_tailwind_keywords_and_css_positions() {
+    use Offset::{Fraction as F, Px};
+    let cases = [
+        ("object-top", json!({}), [F(0.5), F(0.)]),
+        ("object-bottom-left", json!({}), [F(0.), F(1.)]),
+        // v3 order, still in v4.
+        ("object-right-top", json!({}), [F(1.), F(0.)]),
+        ("object-[30%_20%]", json!({}), [F(0.3), F(0.2)]),
+        ("object-[bottom_10px]", json!({}), [Px(10.), F(1.)]),
+        // The style object wins, so the position can change every frame.
+        (
+            "object-top",
+            json!({ "objectPosition": "25% 75%" }),
+            [F(0.25), F(0.75)],
+        ),
+    ];
+    for (class, object, expected) in cases {
+        let p = parse(class, &style(object.clone()));
+        assert_eq!(p.diagnostics, [], "{class} {object}");
+        assert_eq!(p.object_position, Some(expected), "{class} {object}");
+    }
+}
+
+#[test]
 fn colors_match_tailwind_v4_and_css_syntax() {
     let cases = [
         // oklch palette → the sRGB hex Tailwind v4 publishes.
@@ -638,6 +662,7 @@ fn unsupported_input_explains_itself() {
         ("scale-z-50", json!({}), "scale-z-50", "translate-z"),
         ("perspective-far", json!({}), "perspective-far", "midrange"),
         ("translate-z-1/2", json!({}), "translate-z-1/2", "px or rem"),
+        ("object-middle", json!({}), "object-middle", "[30%_20%]"),
         (
             "grid-cols-[120px_banana]",
             json!({}),

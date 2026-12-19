@@ -27,6 +27,8 @@ pub struct Parsed {
     pub transform: Transform,
     /// For `img`/`video`.
     pub object_fit: Option<ObjectFit>,
+    /// For `img`/`video`: where the content sits in its box (x, y); `None` centres it.
+    pub object_position: Option<[Offset; 2]>,
     /// Kept apart because `em` resolves against the declaring element's font size (the bridge
     /// knows it). Cascades like CSS.
     pub letter_spacing: Option<LetterSpacing>,
@@ -154,6 +156,8 @@ impl Default for Transform {
 }
 
 /// A translation: pixels, or a fraction of the element's own width/height (`-translate-x-1/2`).
+/// As an object position, a fraction is a CSS percentage: that point of the content sits at that
+/// point of the box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Offset {
     Px(f32),

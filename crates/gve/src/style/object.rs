@@ -3,14 +3,14 @@
 //! them as unitless: `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`,
 //! and `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
 //! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
-//! "hidden" or "visible".
+//! "hidden" or "visible". `objectPosition` is a CSS position string too ("30% 20%", "0px 40px").
 
 use std::cmp::Reverse;
 
 use gpui::{BoxShadow, Hsla, TextShadow, point, px};
 use serde_json::{Map, Value};
 
-use super::class::origin_pair;
+use super::class::{object_position, origin_pair};
 use super::color::css_color;
 use super::{
     Axis, ColorProp, Corners, Diagnostic, Len, LenProp, LenProp::Radius, NumProp, Parsed, Side,
@@ -23,6 +23,7 @@ enum Key {
     Num(NumProp),
     Color(ColorProp),
     Origin(Axis),
+    ObjectPosition,
     BoxShadow,
     TextShadow,
     Blur,
@@ -72,6 +73,7 @@ const KEYS: &[(&str, Key)] = {
         ("marginTop", Key::Len(Margin(Top))),
         ("marginX", Key::Len(Margin(Side::X))),
         ("marginY", Key::Len(Margin(Side::Y))),
+        ("objectPosition", Key::ObjectPosition),
         ("opacity", Key::Num(NumProp::Opacity)),
         ("originX", Key::Origin(Axis::X)),
         ("originY", Key::Origin(Axis::Y)),
@@ -316,6 +318,13 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
                 .as_str()
                 .and_then(origin_pair)
                 .ok_or("expected a CSS position like \"50% 0%\" or \"top left\"")?;
+            Ok(())
+        }
+        Key::ObjectPosition => {
+            out.object_position =
+                Some(value.as_str().and_then(object_position).ok_or(
+                    "expected a CSS position like \"30% 20%\", \"0px 40px\" or \"top left\"",
+                )?);
             Ok(())
         }
         Key::BackfaceVisibility => {
