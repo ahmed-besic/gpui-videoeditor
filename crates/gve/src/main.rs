@@ -4,6 +4,7 @@ mod check;
 mod inspect;
 mod js;
 mod media;
+mod notes;
 mod render;
 mod scaffold;
 mod sheet;

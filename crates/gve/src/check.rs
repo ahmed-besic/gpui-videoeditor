@@ -23,7 +23,7 @@ use crate::{
     bridge::{Measured, Paint},
     inspect::{self, Flag},
     js::{Meta, Scene},
-    media,
+    media, notes,
     render::{self, Renderer},
     tree::{Element, Kind, Node},
 };
@@ -33,6 +33,8 @@ use crate::{
 pub enum Severity {
     Error,
     Warning,
+    /// Not a problem: an open note from Studio.
+    Info,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +66,10 @@ pub enum Problem {
     Overlap,
     /// Text too close in color to what's behind it.
     Contrast,
+    /// An open note pinned in Studio.
+    Note,
+    /// The notes file can't be read.
+    NotesFile,
 }
 
 impl Serialize for Problem {
@@ -81,6 +87,7 @@ impl Problem {
             | Problem::Frame
             | Problem::Sequence
             | Problem::Nondeterminism => Severity::Error,
+            Problem::Note => Severity::Info,
             _ => Severity::Warning,
         }
     }
@@ -102,6 +109,8 @@ impl Problem {
             Problem::Layout(flag) => flag.name(),
             Problem::Overlap => "overlap",
             Problem::Contrast => "contrast",
+            Problem::Note => "note",
+            Problem::NotesFile => "notes-file",
         }
     }
 
@@ -152,10 +161,15 @@ impl Problem {
                 "draw repeating marks as one inline <svg>, avoid markup that changes every frame, \
                  and keep node counts down"
             }
+            Problem::Note => {
+                "do what it asks, then set its status to \"done\" and a one-line reply (what \
+                 changed) in the notes file; never delete notes"
+            }
             Problem::Size
             | Problem::Frame
             | Problem::Style
             | Problem::Asset
+            | Problem::NotesFile
             | Problem::Layout(_) => return None,
         })
     }
@@ -185,12 +199,17 @@ pub struct Item {
     pub text: Option<String>,
     pub message: String,
     pub fix: Option<&'static str>,
+    /// A note's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Report {
     pub errors: usize,
     pub warnings: usize,
+    /// Open notes.
+    pub notes: usize,
     /// The sampled times, seconds.
     pub samples: Vec<f64>,
     pub items: Vec<Item>,
@@ -202,6 +221,7 @@ const GRID: f64 = 0.5;
 
 pub fn check(scene_path: &str) -> Report {
     let mut items = Items::default();
+    open_notes(scene_path, &mut items);
     let scene = match Scene::load(scene_path) {
         Ok(scene) => scene,
         Err(e) => {
@@ -269,6 +289,26 @@ pub fn check(scene_path: &str) -> Report {
     let samples: Vec<f64> = done.iter().map(|&f| f64::from(f) / meta.fps).collect();
     pass.finish(scene_path);
     pass.items.report(samples)
+}
+
+/// The open notes, or one warning when the notes file can't be read.
+fn open_notes(scene_path: &str, items: &mut Items) {
+    let all = match notes::load(Path::new(scene_path)) {
+        Ok(file) => file.notes,
+        Err(e) => return items.push(Problem::NotesFile, None, None, format!("{e:#}")),
+    };
+    // Pushed directly: two notes on one element with the same words are still two notes.
+    let open = all.into_iter().filter(|n| n.status == notes::Status::Open);
+    items.items.extend(open.map(|n| Item {
+        severity: Severity::Info,
+        kind: Problem::Note,
+        t: Some(n.t),
+        at: n.element,
+        text: n.text,
+        message: n.note,
+        fix: Problem::Note.fix(),
+        id: Some(n.id),
+    }));
 }
 
 /// The first frame at or after `t` seconds.
@@ -930,19 +970,17 @@ impl Items {
             text,
             message,
             fix: kind.fix(),
+            id: None,
         });
     }
 
     fn report(mut self, samples: Vec<f64>) -> Report {
         self.items.sort_by_key(|item| item.severity);
-        let errors = self
-            .items
-            .iter()
-            .filter(|i| i.severity == Severity::Error)
-            .count();
+        let count = |severity| self.items.iter().filter(|i| i.severity == severity).count();
         Report {
-            errors,
-            warnings: self.items.len() - errors,
+            errors: count(Severity::Error),
+            warnings: count(Severity::Warning),
+            notes: count(Severity::Info),
             samples,
             items: self.items,
         }
@@ -957,6 +995,22 @@ impl Report {
             let severity = match item.severity {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
+                Severity::Info => {
+                    // One line: `note[n1] t=3.20s #title "Revenue grew": the note`.
+                    let id = item.id.as_deref().unwrap_or_default();
+                    let mut line = format!("note[{id}]");
+                    if let Some(t) = item.t {
+                        line.push_str(&format!(" t={t:.2}s"));
+                    }
+                    if let Some(at) = &item.at {
+                        line.push_str(&format!(" {at}"));
+                    }
+                    if let Some(text) = &item.text {
+                        line.push_str(&format!(" \"{text}\""));
+                    }
+                    out.push_str(&format!("{line}: {}\n", item.message));
+                    continue;
+                }
             };
             let mut head = format!("{severity}[{}]", item.kind.name());
             if let Some(t) = item.t {
@@ -982,8 +1036,12 @@ impl Report {
             _ => String::new(),
         };
         let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+        let notes = match self.notes {
+            0 => String::new(),
+            n => format!(", {}", plural(n, "open note")),
+        };
         out.push_str(&format!(
-            "{scene_path}: {}, {}{span}\n",
+            "{scene_path}: {}, {}{notes}{span}\n",
             plural(self.errors, "error"),
             plural(self.warnings, "warning")
         ));
