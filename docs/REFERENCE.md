@@ -20,7 +20,7 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
   - `--preset` is any x264 preset (`ultrafast`…`veryslow`, `placebo`): slower gives a smaller mp4 at the same quality.
   - `--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw`. All but mp4 and raw keep alpha (what the scene doesn't paint is transparent); each writes its own extension, and `png-seq`'s `-o` is a pattern (`out-%05d.png`). `raw` is BGRA bytes. `gve frame --transparent` gives a transparent PNG.
   - It ends with one line of per-frame timings: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend (`llvmpipe` means software). `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms together at 1080p.
-- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0). Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, N notes panel. Notes in `<scene>.notes.json` show as pins on their frame, in the notes panel and as timeline ticks; answered ones can be accepted (removed) or reopened.
+- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0). Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, N notes panel. Paused, a click on the video opens a note composer there (a click while playing pauses); Enter adds the note to `<scene>.notes.json` with the element under the click, Esc cancels. Notes show as pins on their frame, in the notes panel and as timeline ticks; answered ones can be accepted (removed) or reopened.
 
 ```
 $ gve check scene.tsx

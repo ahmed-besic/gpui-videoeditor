@@ -84,6 +84,22 @@ pub fn load(scene: &Path) -> Result<Notes> {
     serde_json::from_str(&json).with_context(|| format!("{} is malformed", path.display()))
 }
 
+/// Appends the note `make` builds from a fresh id: `n` and one more than the highest `n` number in
+/// the file, so no id still in it comes back. Returns the notes as saved and the id.
+pub fn add(scene: &Path, make: impl FnOnce(String) -> Note) -> Result<(Notes, String)> {
+    let mut id = String::new();
+    let notes = edit(scene, |notes| {
+        let last = notes
+            .iter()
+            .filter_map(|n| n.id.strip_prefix('n')?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        id = format!("n{}", last + 1);
+        notes.push(make(id.clone()));
+    })?;
+    Ok((notes, id))
+}
+
 /// Accepts an answered note: it leaves the file. Returns the notes as saved.
 pub fn accept(scene: &Path, id: &str) -> Result<Notes> {
     edit(scene, |notes| notes.retain(|n| n.id != id))
@@ -177,6 +193,66 @@ mod tests {
         let json = std::fs::read_to_string(path(scene)).unwrap();
         std::fs::remove_dir_all(scene.parent().unwrap()).unwrap();
         serde_json::from_str(&json).unwrap()
+    }
+
+    fn note(id: String) -> Note {
+        Note {
+            id,
+            t: 2.5,
+            x: 120.,
+            y: 40.,
+            element: Some("#title".into()),
+            text: Some("Hello".into()),
+            note: "bigger".into(),
+            status: Status::Open,
+            reply: None,
+            extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn add_appends_a_note_and_keeps_the_others_and_unknown_fields() {
+        let scene = answered("add");
+        let (_, id) = add(&scene, note).unwrap();
+        let saved = saved(&scene);
+        assert_eq!(id, "n3");
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["notes"][1]["box"]["w"], 40);
+        assert_eq!(
+            saved["notes"][2],
+            serde_json::json!({ "id": "n3", "t": 2.5, "x": 120.0, "y": 40.0, "element": "#title",
+                                "text": "Hello", "note": "bigger", "status": "open" })
+        );
+    }
+
+    #[test]
+    fn add_never_reuses_an_id_in_the_file() {
+        for (ids, fresh) in [
+            // No notes file yet: add makes it.
+            (&[][..], "n1"),
+            (&["n1", "n2", "n3"][..], "n4"),
+            // A gap left by an accepted note, and ids the agent or a newer version wrote.
+            (&["n1", "n3", "intro", "n9x"][..], "n4"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "gve-notes-ids-{}-{}",
+                ids.len(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let scene = dir.join("scene.tsx");
+            let notes = ids
+                .iter()
+                .map(|id| serde_json::json!({ "id": id, "t": 0, "x": 0, "y": 0, "note": "" }));
+            let json = serde_json::json!({ "notes": notes.collect::<Vec<_>>() });
+            if !ids.is_empty() {
+                std::fs::write(path(&scene), json.to_string()).unwrap();
+            }
+
+            let (_, id) = add(&scene, note).unwrap();
+            saved(&scene);
+            assert_eq!(id, fresh, "{ids:?}");
+        }
     }
 
     #[test]

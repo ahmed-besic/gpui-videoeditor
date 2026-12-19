@@ -4,7 +4,8 @@
 //! and repaint the current frame; failures keep the last good frame under an error overlay.
 //!
 //! The scene's notes (`scene.notes.json`) show as pins on the video, cards in a panel and ticks
-//! on the timeline; answered ones can be accepted or reopened.
+//! on the timeline; answered ones can be accepted or reopened. A click on the paused video adds
+//! one there.
 //!
 //! After a save, the paused frame flashes an outline on what changed, and holding B shows the
 //! frame as it was before.
@@ -15,6 +16,7 @@
 mod audio;
 pub mod bench;
 mod canvas;
+mod composer;
 mod header;
 mod panel;
 mod theme;
@@ -35,13 +37,14 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseMoveEvent, Pixels, ScrollHandle, SharedString, Task, TitlebarOptions, Window,
+    MouseMoveEvent, Pixels, Point, ScrollHandle, SharedString, Task, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 
 use self::{
     audio::Audio,
-    worker::{Event, Frame, RenderThread, Want},
+    composer::{Composer, NoteField},
+    worker::{Event, Frame, RenderThread, Target, Want},
 };
 use crate::{
     assets,
@@ -99,16 +102,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("studio: loading fonts: {e:#}");
         }
-        cx.bind_keys([
-            KeyBinding::new("space", PlayPause, None),
-            KeyBinding::new("left", StepBack, None),
-            KeyBinding::new("right", StepForward, None),
-            KeyBinding::new("home", JumpStart, None),
-            KeyBinding::new("end", JumpEnd, None),
-            KeyBinding::new("l", ToggleLoop, None),
-            KeyBinding::new("n", ToggleNotes, None),
-            KeyBinding::new(QUIT, Quit, None),
-        ]);
+        cx.bind_keys(bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         // One window: closing it quits, on macOS too.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -128,6 +122,23 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Studio's keys work everywhere but in the note field, which takes them as text.
+fn bindings() -> Vec<KeyBinding> {
+    let studio = Some("Studio && !NoteField");
+    let mut keys = vec![
+        KeyBinding::new("space", PlayPause, studio),
+        KeyBinding::new("left", StepBack, studio),
+        KeyBinding::new("right", StepForward, studio),
+        KeyBinding::new("home", JumpStart, studio),
+        KeyBinding::new("end", JumpEnd, studio),
+        KeyBinding::new("l", ToggleLoop, studio),
+        KeyBinding::new("n", ToggleNotes, studio),
+        KeyBinding::new(QUIT, Quit, None),
+    ];
+    keys.extend(composer::bindings());
+    keys
 }
 
 #[derive(Clone, Copy)]
@@ -201,6 +212,8 @@ struct Studio {
     hot: Option<String>,
     /// The note last clicked.
     selected: Option<String>,
+    /// A new note being written.
+    composer: Option<Composer>,
     _poll: Task<()>,
 }
 
@@ -269,6 +282,7 @@ impl Studio {
             panel_scroll: ScrollHandle::new(),
             hot: None,
             selected: None,
+            composer: None,
             _poll: poll,
         }
     }
@@ -319,6 +333,7 @@ impl Studio {
                         }
                     }
                     self.error = None;
+                    self.settle_composer();
                 }
                 Event::Failed(message) => self.error = Some(message.into()),
                 Event::Notes(Ok(notes)) => self.set_notes(notes),
@@ -573,6 +588,92 @@ impl Studio {
         cx.notify();
     }
 
+    /// A press on the video at `at` (video px): pauses playback, or when paused opens the composer
+    /// there.
+    fn press_video(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.transport {
+            Transport::Playing { .. } => self.pause(),
+            Transport::Paused => {
+                let field = cx.new(|cx| NoteField::new(window, cx));
+                self.composer = Some(Composer {
+                    frame: self.frame,
+                    at,
+                    target: None,
+                    field,
+                });
+                self.settle_composer();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Fixes what the open composer is on, once its frame's still is shown.
+    fn settle_composer(&mut self) {
+        let (Some(composer), Some(frame)) = (&mut self.composer, &self.shown) else {
+            return;
+        };
+        if composer.target.is_none() && frame.want == Want::Still(composer.frame) {
+            composer.target = Some(frame.target_at(composer.at).cloned());
+        }
+    }
+
+    /// The element under the composer's click, once the still frame it was made on is shown.
+    fn composing_target(&self) -> Option<&Target> {
+        self.composer.as_ref()?.target.as_ref()?.as_ref()
+    }
+
+    fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Appends the composer's note to the notes file and selects it; on failure the composer stays
+    /// open, so the text isn't lost.
+    fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(composer), Some(meta)) = (&self.composer, self.meta) else {
+            return;
+        };
+        let text = composer.field.read(cx).content.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let target = self.composing_target();
+        let (element, on) = (
+            target.map(|t| t.path.clone()),
+            target.and_then(|t| t.text.clone()),
+        );
+        // Milliseconds and whole pixels: what an agent reads, and exact enough to land on the frame.
+        let t = (f64::from(composer.frame) / meta.fps * 1000.).round() / 1000.;
+        let (x, y) = (
+            f64::from(composer.at.x).round(),
+            f64::from(composer.at.y).round(),
+        );
+        let saved = notes::add(&self.scene, |id| Note {
+            id,
+            t,
+            x,
+            y,
+            element,
+            text: on,
+            note: text,
+            status: notes::Status::Open,
+            reply: None,
+            extra: Default::default(),
+        });
+        match saved {
+            Ok((saved, id)) => {
+                self.set_notes(saved.notes);
+                self.close_composer(window, cx);
+                self.show_note(&id, cx);
+            }
+            Err(e) => {
+                self.notes_error = Some(format!("{e:#}").into());
+                cx.notify();
+            }
+        }
+    }
+
     /// Whether a note is hovered or selected, on any of its three views.
     fn lit(&self, id: &str) -> bool {
         self.hot.as_deref() == Some(id) || self.selected.as_deref() == Some(id)
@@ -589,6 +690,7 @@ impl Render for Studio {
             .text_color(theme::TEXT)
             .font_family(theme::SANS)
             .text_size(px(theme::TEXT_SIZE))
+            .key_context("Studio")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::play_pause))
             .on_action(cx.listener(|this, _: &StepBack, _, cx| this.step(-1, cx)))
@@ -619,6 +721,14 @@ impl Render for Studio {
                 this.hot = None;
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &composer::Save, window, cx| this.save_note(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &composer::Cancel, window, cx| {
+                    this.close_composer(window, cx)
+                }),
+            )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if this.scrubbing {
                     this.scrubbing = e.pressed_button == Some(MouseButton::Left);

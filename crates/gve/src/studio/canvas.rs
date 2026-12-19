@@ -1,12 +1,13 @@
 //! The video: the frame letterboxed on black with a hairline edge, the notes pinned on this
-//! frame, what the last reload changed, and the error overlay.
+//! frame, the composer of a new one, what the last reload changed, and the error overlay.
 
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, FontWeight, Pixels, Point, Size, canvas,
-    div, outline, point, prelude::*, px, quad, relative, size, svg,
+    AnyElement, BorderStyle, Bounds, Context, Corners, CursorStyle, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, Point, Size, canvas, div, outline, point, prelude::*, px, quad,
+    relative, size, svg,
 };
 
-use super::{Studio, theme};
+use super::{Studio, composer, theme};
 use crate::notes::{Note, Status};
 
 /// A pin's diameter.
@@ -64,7 +65,26 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     )
                     .size_full(),
                 )
-                .when_some(video, |d, video| d.children(marks(studio, video, laid, cx)))
+                .when_some(video, |d, video| {
+                    // Paused, a click notes what's under it.
+                    d.when(!studio.playing(), |d| d.cursor(CursorStyle::Crosshair))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                let at = fit(video, this.canvas_bounds.get());
+                                let scale = video.width / f32::from(at.size.width);
+                                let p = (e.position - at.origin).map(|d| d * scale);
+                                let inside = (0. ..=video.width).contains(&f32::from(p.x))
+                                    && (0. ..=video.height).contains(&f32::from(p.y));
+                                if inside {
+                                    // Studio's root would take focus back from the note field.
+                                    window.prevent_default();
+                                    this.press_video(p, window, cx);
+                                }
+                            }),
+                        )
+                        .children(marks(studio, video, laid, cx))
+                })
                 .when_some(video.filter(|_| before), |d, video| {
                     d.child(before_label(fit(video, laid).origin - laid.origin))
                 }),
@@ -154,6 +174,7 @@ fn marks(
             let path = n.element.as_deref()?;
             targets.iter().find(|t| t.path == path)
         })
+        .chain(studio.composing_target())
         .map(|target| {
             let b = target.bounds;
             let origin = place(f32::from(b.origin.x), f32::from(b.origin.y));
@@ -181,7 +202,30 @@ fn marks(
         )
         .into_any_element()
     });
-    outlines.chain(pins).collect()
+    // The new note's spot and its composer, over the pins.
+    let composing = studio.composer.as_ref().into_iter().flat_map(|c| {
+        let at = place(f32::from(c.at.x), f32::from(c.at.y));
+        [
+            spot(at).into_any_element(),
+            composer::render(studio, c, at, area.size, cx).into_any_element(),
+        ]
+    });
+    outlines.chain(pins).chain(composing).collect()
+}
+
+/// Where the note being written goes: an accent dot ringed in black.
+fn spot(at: Point<Pixels>) -> impl IntoElement {
+    const SIZE: f32 = 12.;
+    div()
+        .absolute()
+        .left(at.x - px(SIZE / 2.))
+        .top(at.y - px(SIZE / 2.))
+        .size(px(SIZE))
+        .rounded_full()
+        .border_2()
+        .border_color(theme::BG)
+        .bg(theme::ACCENT)
+        .shadow_md()
 }
 
 /// Note `i`'s pin, centred on `at`: its number, or ✓ once answered. Hovered, it says the note,
@@ -210,6 +254,8 @@ fn pin(
         .top(at.y - px(PIN / 2.))
         .size(px(PIN))
         .cursor_pointer()
+        // A press on a pin selects it; it doesn't reach the video and open the composer.
+        .block_mouse_except_scroll()
         .on_hover(
             cx.listener(move |this, hovered: &bool, _, cx| {
                 this.hover_note(&hover_id, *hovered, cx)
