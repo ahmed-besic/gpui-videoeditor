@@ -8,12 +8,16 @@ use gpui::{Bounds, point, px, size};
 
 use super::{
     canvas::fit,
-    first_frame,
+    first_frame, note_frame,
     timeline::label_step,
     transport::clock,
     worker::{self, Event, Frame, RenderThread, Want},
 };
-use crate::{js::Scene, notes, render::Renderer};
+use crate::{
+    js::{Meta, Scene},
+    notes,
+    render::Renderer,
+};
 
 const SCENE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -239,5 +243,14 @@ fn should_space_ruler_labels_so_they_fit() {
             step,
             "{duration} s on {width} px"
         );
+    }
+}
+
+#[test]
+fn should_seek_to_the_frame_where_a_notes_pin_shows() {
+    // A note's card seeks to its nearest frame, the one its pin is drawn on, even past the end.
+    for (t, fps, duration, frame) in [(1.01, 29.97, 4.0, 30), (1.99, 30.0, 2.0, 59), (-0.2, 30.0, 2.0, 0)] {
+        let meta = Meta { width: 64, height: 64, fps, duration, motion_blur: None };
+        assert_eq!(note_frame(t, meta), frame, "t={t} at {fps} fps");
     }
 }

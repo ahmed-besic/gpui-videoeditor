@@ -467,8 +467,8 @@ impl Studio {
     /// section.
     fn on_frame(&self, note: &Note) -> bool {
         let Some(meta) = self.meta else { return false };
-        let (t, half) = (f64::from(self.frame) / meta.fps, 0.5 / meta.fps);
-        t >= note.t - half && t <= note.until().unwrap_or(note.t) + half
+        let from = note_frame(note.t, meta);
+        (from..=note_frame(note.until().unwrap_or(note.t), meta).max(from)).contains(&self.frame)
     }
 
     /// Pauses on a note's frame and marks it.
@@ -476,7 +476,7 @@ impl Studio {
         let (Some(meta), Some(note)) = (self.meta, self.notes.iter().find(|n| n.id == id)) else {
             return;
         };
-        let frame = first_frame(note.t, meta.fps);
+        let frame = note_frame(note.t, meta);
         self.pause();
         self.seek(frame);
         self.selected = Some(id.to_owned());
@@ -546,6 +546,8 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop(cx)))
             .on_action(cx.listener(|this, _: &ToggleNotes, _, cx| {
                 this.show_panel = !this.show_panel;
+                // A hidden card can't report the pointer leaving it.
+                this.hot = None;
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -585,6 +587,12 @@ impl Render for Studio {
 
 fn last_frame(meta: Meta) -> u32 {
     meta.total_frames() - 1
+}
+
+/// The frame a note at `t` seconds sits on: the nearest one, so seeking to a note and showing
+/// its pin always agree.
+fn note_frame(t: f64, meta: Meta) -> u32 {
+    ((t * meta.fps).round().max(0.) as u32).min(last_frame(meta))
 }
 
 /// The first frame at or after `t` seconds, with the epsilon `Meta::total_frames` uses: 2.2 s at
