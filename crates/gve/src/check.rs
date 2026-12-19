@@ -1008,7 +1008,7 @@ impl Report {
                     if let Some(text) = &item.text {
                         line.push_str(&format!(" \"{text}\""));
                     }
-                    out.push_str(&format!("{line}: {}\n", item.message));
+                    out.push_str(&format!("{line}: {}\n", item.message.replace('\n', " ")));
                     continue;
                 }
             };

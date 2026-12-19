@@ -45,7 +45,7 @@ Every command takes `--json` and `--help`. Times are seconds (`2.5` or `2.5s`).
 
 ## Notes from Studio
 
-Notes pinned on the video in `gve studio` are saved in `scene.notes.json` next to the scene. When asked to do the notes:
+Notes on the video are kept in `scene.notes.json` next to the scene. When asked to do the notes:
 1. `gve check scene.tsx` lists each open note: `note[id] t=… element "text": the note`.
 2. Handle each one (`t` and the element path say where; `gve inspect --t` helps).
 3. In `scene.notes.json`, set that note's `"status": "done"` and a one-line `"reply"` saying what changed (`"title now starts at 0.4s"`). Never delete notes or change other fields.

@@ -9,7 +9,7 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 - `gve check <scene>` lays out frames every 0.5 s, plus each sequence's first and last frame and the video's last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and a fix. Exit 1 on errors.
   - **Errors**: the scene doesn't load (syntax, imports, `meta`); `size`: an odd `meta` width or height, which mp4 can't encode; a frame throws (with the source line); a frame can't be drawn (a missing video or audio file, a shared media key); a `<Sequence>` that starts after `meta.duration`; nondeterminism (a time rendered again in a fresh scene gives a different tree).
   - **Warnings**: `style`, `asset`, `overflow`, `clipped`, `truncated`, `offscreen`, `partly-offscreen`, `overlap` (not while a transition shows two scenes), `contrast`, `playback-rate`, `rotated-clip`, `audio-cut`, `slow` (JS and layout over 25 ms a frame), `notes-file` (the notes file isn't valid; see Notes file).
-  - **Notes**: each open note from Studio, kind `note` with its `id`, `t`, `at` (the element path or `null`) and `message`. Notes never fail `check`; the summary counts them.
+  - **Notes**: each open note in the notes file, kind `note` with its `id`, `t`, `at` (the element path or `null`) and `message`. Notes never fail `check`; the summary counts them.
   - `overflow` counts text that sticks out of its box, anything laid out in flow that sticks out of the nearest ancestor with a set size (`w-*`, `h-*`, `size-*`) along that axis, and a full-frame box with more content than room. Absolutely positioned boxes are placed on purpose and don't count.
   - `offscreen` covers text and unrotated, unscaled boxes cut by the canvas edge (a background that bleeds past every edge is fine). `contrast` is WCAG, against an opaque ancestor background with translucent ones composited over it; skipped over gradients, images and video.
   - Only the outermost box with a problem is reported. Offscreen, clipped, overlap and contrast problems must hold still (the same in two samples about 0.5 s apart), so text sliding in or out, rolling digits, reveals and fades aren't reported. Overflow and truncation are relative to their box, so they're reported at once, even under a camera move.
@@ -165,7 +165,7 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 
 ## Notes file
 
-`scene.tsx`'s notes are in `scene.notes.json` next to it (Studio writes it; no file means no notes):
+`scene.tsx`'s notes are in `scene.notes.json` next to it (no file means no notes):
 
 ```json
 { "notes": [
@@ -177,7 +177,7 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 ```
 
 - `t` in seconds, `x`/`y` in video px. `element` is the path `inspect` and `check` print (`#id` or `div[0] > text[1]`) and `text` that element's text when it has some; both are left out for a pin on empty space.
-- `status` is `open` (the default when missing) or `done`; `check` lists only open notes. The agent sets `done` and a one-line `reply`; the user accepts a done note (Studio removes it) or reopens it (the reply stays).
+- `status` is `open` (the default when missing) or `done`; `check` lists only open notes. The agent sets `done` and a one-line `reply`; the user accepts a done note (it's removed) or reopens it (the reply stays).
 - Keep fields you don't know when editing the file; newer versions add more.
 
 ## Coming from Remotion

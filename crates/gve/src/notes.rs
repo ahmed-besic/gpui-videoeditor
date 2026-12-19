@@ -47,9 +47,18 @@ pub enum Status {
     Done,
 }
 
-/// `scene.tsx` → `scene.notes.json`.
+/// `scene.tsx` → `scene.notes.json`. A scene named without its extension (`a.b` for
+/// `a.b.tsx`) keeps its whole name: `a.b.notes.json`.
 pub fn path(scene: &Path) -> PathBuf {
-    scene.with_extension("notes.json")
+    let script = ["tsx", "ts", "jsx", "js", "mjs", "cjs"];
+    match scene.extension().and_then(|e| e.to_str()) {
+        Some(ext) if script.contains(&ext) => scene.with_extension("notes.json"),
+        _ => {
+            let mut name = scene.as_os_str().to_owned();
+            name.push(".notes.json");
+            name.into()
+        }
+    }
 }
 
 /// The scene's notes; none when there's no notes file.
@@ -67,7 +76,8 @@ pub fn load(scene: &Path) -> Result<Notes> {
 #[cfg_attr(not(test), expect(dead_code, reason = "Studio writes notes (#44)"))]
 pub fn save(scene: &Path, notes: &Notes) -> Result<()> {
     let path = path(scene);
-    let tmp = path.with_extension("json.tmp");
+    // Per process, so two Studio windows on one scene never write the same temp file.
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let json = serde_json::to_string_pretty(notes)? + "\n";
     std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
@@ -76,6 +86,18 @@ pub fn save(scene: &Path, notes: &Notes) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_file_sits_next_to_the_scene_however_it_is_named() {
+        for (scene, notes) in [
+            ("scene.tsx", "scene.notes.json"),
+            ("dir/intro.js", "dir/intro.notes.json"),
+            ("a.b", "a.b.notes.json"),
+            ("scene", "scene.notes.json"),
+        ] {
+            assert_eq!(path(Path::new(scene)), Path::new(notes), "{scene}");
+        }
+    }
 
     #[test]
     fn round_trip_keeps_unknown_fields() {
