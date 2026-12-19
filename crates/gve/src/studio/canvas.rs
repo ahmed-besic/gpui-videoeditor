@@ -124,7 +124,8 @@ fn error(
         .left(at.left() - area.left() + inset)
         .right(area.right() - at.right() + inset)
         .bottom(area.bottom() - at.bottom() + inset)
-        .max_h((at.size.height - inset * 2.).max(px(0.)))
+        // At most 70% of the video, so the last good frame it talks about stays in view.
+        .max_h((at.size.height * 0.7 - inset).max(px(0.)))
         .flex()
         .overflow_hidden()
         .rounded(px(theme::RADIUS))

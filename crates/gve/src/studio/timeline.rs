@@ -73,7 +73,7 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                 notes
                     .map(|(i, (note, row))| {
                         let bar = bar_top(row, depth);
-                        tick(i, note, top, bar, meta, studio, cx)
+                        tick(i, note, top, bar, depth > 1, meta, studio, cx)
                     })
                     .collect::<Vec<_>>()
             })),
@@ -206,12 +206,15 @@ fn selection(section: Section, meta: Meta) -> impl IntoElement {
 }
 
 /// Note `i`'s tick in the lane at `top`: a mark at its time, or a bar across its section `bar` px
-/// down the lane. Lit with its pin and card; pressing it pauses on the note.
+/// down the lane. Lit with its pin and card; pressing it pauses on the note. When sections stack
+/// (`stacked`), a bar takes presses only in its own row, so the bar you see is the bar you hit.
+#[allow(clippy::too_many_arguments)]
 fn tick(
     i: usize,
     note: &Note,
     top: f32,
     bar: f32,
+    stacked: bool,
     meta: Meta,
     studio: &Studio,
     cx: &Context<Studio>,
@@ -223,11 +226,16 @@ fn tick(
     let lit = studio.lit(&note.id);
     let color = theme::note(note.status == Status::Done, lit);
     let (hover_id, click_id) = (note.id.clone(), note.id.clone());
+    // A stacked section's row: its bar and half the gap to the next on each side.
+    let (hit_top, hit_h) = match (end, stacked) {
+        (Some(_), true) => (top + bar - (BAR_STEP - BAR) / 2., BAR_STEP),
+        _ => (top, NOTES),
+    };
     div()
         .id(("tick", i))
         .absolute()
-        .top(px(top))
-        .h(px(NOTES))
+        .top(px(hit_top))
+        .h(px(hit_h))
         .left(relative(start))
         .flex()
         .items_center()
@@ -237,7 +245,7 @@ fn tick(
             Some(end) => d.w(relative(end - start)).min_w(px(2.)).child(
                 div()
                     .absolute()
-                    .top(px(bar))
+                    .top(px(bar - (hit_top - top)))
                     .w_full()
                     .h(px(BAR))
                     .rounded_full()

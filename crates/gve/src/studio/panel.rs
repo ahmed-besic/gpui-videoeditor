@@ -119,8 +119,8 @@ pub fn key(key: &'static str) -> impl IntoElement {
         .child(key)
 }
 
-/// Note `i`: its number, time and element, the note, and for an answered one the reply with
-/// Accept and Reopen. Pressing it pauses on the note's frame.
+/// Note `i`: its number (✓ once answered), time and element, the note, and for an answered one
+/// the reply with Accept and Reopen. Pressing it pauses on the note's frame.
 fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let done = note.status == Status::Done;
     let lit = studio.lit(&note.id);
