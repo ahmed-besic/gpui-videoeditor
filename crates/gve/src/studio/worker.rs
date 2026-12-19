@@ -125,6 +125,7 @@ pub fn spawn(scene: &Path) -> Result<RenderThread> {
                 renderer: None,
                 want: Want::Still(0),
                 reloaded: false,
+                failed: None,
                 last_still: None,
                 events: outbox,
             }
@@ -162,6 +163,9 @@ struct Worker {
     want: Want,
     /// The scene reloaded since the last render.
     reloaded: bool,
+    /// The last reload's error, shown at the next poll unless a file changed again by then: a
+    /// save read half-written reloads when the rest lands, without flashing an error.
+    failed: Option<String>,
     /// The last still frame drawn, for "before" after a reload; dropped while moving.
     last_still: Option<Still>,
     events: Sender<Event>,
@@ -257,6 +261,13 @@ impl Worker {
                 }
                 notes_seen = now;
             }
+            // Nothing changed since the reload failed, so reloading again would fail the same way.
+            if polled
+                && reload.is_none()
+                && let Some(error) = self.failed.take()
+            {
+                self.send(Event::Failed(error));
+            }
             if let Some(want) = wanted {
                 self.want = want;
                 // Nothing to draw with (after a panic): load again.
@@ -315,6 +326,8 @@ impl Worker {
     }
 
     fn reload(&mut self, assets: bool) {
+        // An error held from an earlier attempt is stale now; a panic here reports its own.
+        self.failed = None;
         // Free the old runtime before making the new one.
         self.scene = None;
         let loaded = Scene::load(&self.path).and_then(|scene| {
@@ -330,8 +343,9 @@ impl Worker {
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
                 self.reloaded = true;
+                self.failed = None;
             }
-            Err(e) => self.send(Event::Failed(format!("{e:#}"))),
+            Err(e) => self.failed = Some(format!("{e:#}")),
         }
     }
 
