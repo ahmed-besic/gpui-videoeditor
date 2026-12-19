@@ -180,7 +180,7 @@ fn should_flag_elements_that_moved_resized_changed_text_or_appeared() {
         target("#resized", 0., 80., None),
         target("#retext", 0., 50., Some("New")),
         target("#same", 0., 50., Some("Same")),
-        target("#new", 0., 50., None),
+        target("#new", 90., 50., None),
     ];
 
     let flagged: Vec<_> = worker::changed_since(&before, &after)
@@ -188,6 +188,23 @@ fn should_flag_elements_that_moved_resized_changed_text_or_appeared() {
         .collect();
 
     assert_eq!(flagged, ["#moved", "#resized", "#retext", "#new"]);
+}
+
+#[test]
+fn should_not_flag_elements_whose_path_shifted_when_a_sibling_was_inserted() {
+    let target = |path: &str, x: f32| Target {
+        path: path.to_owned(),
+        bounds: Bounds::new(point(px(x), px(10.)), size(px(40.), px(20.))),
+        text: None,
+    };
+    let before = [target("div[0]", 0.), target("div[1]", 50.)];
+    let after = [target("div[0]", 200.), target("div[1]", 0.), target("div[2]", 50.)];
+
+    let flagged: Vec<_> = worker::changed_since(&before, &after)
+        .map(|t| t.path.as_str())
+        .collect();
+
+    assert_eq!(flagged, ["div[0]"]);
 }
 
 #[test]

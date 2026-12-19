@@ -220,6 +220,13 @@ impl Studio {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // B let go while another app has focus never reaches us: drop "before" on deactivation.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.hold_before(false, cx);
+            }
+        })
+        .detach();
         let poll = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;

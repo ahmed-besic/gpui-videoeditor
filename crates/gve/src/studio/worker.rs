@@ -6,7 +6,7 @@
 
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -421,18 +421,17 @@ fn targets(boxes: Vec<Measured>, meta: Meta) -> Vec<Target> {
         .collect()
 }
 
-/// The targets of `after` that moved, resized, changed text or are new since `before`, matched
-/// by path. Removed ones aren't in `after`, so they're never flagged.
+/// The targets of `after` that moved, resized, changed text or are new since `before`: those
+/// with no box before at the same place and size with the same text. Matched by what shows, not
+/// by path, because inserting an element shifts the paths of everything after it. Removed ones
+/// aren't in `after`, so they're never flagged.
 pub fn changed_since<'a>(
-    before: &[Target],
+    before: &'a [Target],
     after: &'a [Target],
 ) -> impl Iterator<Item = &'a Target> {
-    let before: HashMap<&str, &Target> = before.iter().map(|t| (t.path.as_str(), t)).collect();
-    after.iter().filter(move |t| {
-        before
-            .get(t.path.as_str())
-            .is_none_or(|b| b.bounds != t.bounds || b.text != t.text)
-    })
+    after
+        .iter()
+        .filter(move |t| !before.iter().any(|b| b.bounds == t.bounds && b.text == t.text))
 }
 
 /// The tree's sequence markers, outermost first.
