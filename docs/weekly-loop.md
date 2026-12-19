@@ -23,7 +23,7 @@ Slow, steady improvement: every Monday we release, plan the week and blind-test 
 ## Daily 10:00 (CET), Tuesday–Sunday
 1. Take the top 2–3 open issues of the current milestone (`p1` first, then oldest). If it's empty, take `p2` issues from the backlog. Skip assigned issues: they belong to a track someone is already running (e.g. Studio notes, #55).
 2. One builder per issue (latest Opus, high effort; at most 2 at once), building on boats (`scripts/boat-box`, the agent rules in `docs/architecture.md`). Branch `fix/<issue>`, one PR with `Fixes #<n>`.
-3. Review each PR (GPT Sol, high). Act only on findings with a concrete failure.
+3. Review each PR (latest Claude Opus, high). Act only on findings with a concrete failure.
 4. The lead runs the tests on the VM, squash-merges, and deletes the branch.
 5. Stop there. Post a short summary: what merged, what's next.
 
