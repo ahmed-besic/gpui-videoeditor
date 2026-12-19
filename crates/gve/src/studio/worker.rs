@@ -326,6 +326,8 @@ impl Worker {
     }
 
     fn reload(&mut self, assets: bool) {
+        // An error held from an earlier attempt is stale now; a panic here reports its own.
+        self.failed = None;
         // Free the old runtime before making the new one.
         self.scene = None;
         let loaded = Scene::load(&self.path).and_then(|scene| {
