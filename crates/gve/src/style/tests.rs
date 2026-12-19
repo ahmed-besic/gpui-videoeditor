@@ -71,7 +71,7 @@ fn classes_map_to_the_whole_refinement() {
         }),
         ("grid grid-cols-3 col-span-2 flex-1", |s, _, _| {
             s.display = Some(Display::Grid);
-            let template = GridTemplate {
+            let template = GridTemplate::Repeat {
                 repeat: 3,
                 min_size: GridTemplateMinSize::Zero,
             };
@@ -638,6 +638,18 @@ fn unsupported_input_explains_itself() {
         ("scale-z-50", json!({}), "scale-z-50", "translate-z"),
         ("perspective-far", json!({}), "perspective-far", "midrange"),
         ("translate-z-1/2", json!({}), "translate-z-1/2", "px or rem"),
+        (
+            "grid-cols-[120px_banana]",
+            json!({}),
+            "grid-cols-[120px_banana]",
+            "[320px_1fr]",
+        ),
+        (
+            "grid-rows-[]",
+            json!({}),
+            "grid-rows-[]",
+            "px, %, fr or auto",
+        ),
         (
             "",
             json!({ "backfaceVisibility": "none" }),

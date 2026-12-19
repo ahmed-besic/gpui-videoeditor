@@ -5,9 +5,9 @@ use std::cmp::Reverse;
 use gpui::{
     AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
     FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
-    Hsla, MAX_GRADIENT_STOPS, Overflow, Position, StrikethroughStyle, TextAlign, TextOverflow,
-    TextShadow, UnderlineStyle, Visibility, WhiteSpace, linear_color_stop, linear_gradient_stops,
-    px, radial_gradient,
+    GridTrack, Hsla, MAX_GRADIENT_STOPS, Overflow, Position, StrikethroughStyle, TextAlign,
+    TextOverflow, TextShadow, UnderlineStyle, Visibility, WhiteSpace, linear_color_stop,
+    linear_gradient_stops, px, radial_gradient,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
@@ -691,6 +691,19 @@ const BLURS: &[(&str, f32)] = &[
     ("3xl", 64.),
 ];
 
+/// One `grid-template-*` track: `320px`, `2rem`, `25%`, `1fr` or `auto`.
+fn grid_track(s: &str) -> Option<GridTrack> {
+    if let Some(flex) = s.strip_suffix("fr") {
+        return num(flex).filter(|f| *f >= 0.).map(GridTrack::Fr);
+    }
+    match css_len(s)? {
+        Len::Px(v) if v >= 0. => Some(GridTrack::Length(px(v).into())),
+        Len::Frac(v) if v >= 0. => Some(GridTrack::Length(gpui::relative(v))),
+        Len::Auto => Some(GridTrack::Auto),
+        _ => None,
+    }
+}
+
 fn blur_radius(v: &str) -> Result<f32, String> {
     lookup(BLURS, v)
         .or_else(|| match arbitrary(v).and_then(|a| css_len(&a)) {
@@ -1090,10 +1103,18 @@ impl State {
                 Ok(())
             }
             Rule::GridCols | Rule::GridRows => {
-                let repeat = count(v)?;
-                let template = GridTemplate {
-                    repeat,
-                    min_size: GridTemplateMinSize::Zero,
+                let template = match arbitrary(v) {
+                    Some(list) => GridTemplate::Tracks(
+                        list.split_whitespace()
+                            .map(grid_track)
+                            .collect::<Option<Vec<_>>>()
+                            .filter(|tracks| !tracks.is_empty())
+                            .ok_or("expected tracks of px, %, fr or auto, like [320px_1fr]")?,
+                    ),
+                    None => GridTemplate::Repeat {
+                        repeat: count(v)?,
+                        min_size: GridTemplateMinSize::Zero,
+                    },
                 };
                 match rule {
                     Rule::GridCols => self.out.refinement.grid_cols = Some(template),

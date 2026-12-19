@@ -1,0 +1,1 @@
+gpui: `GridTemplate` is an enum: `Repeat { repeat, min_size }` is the old struct, and `Tracks(Vec<GridTrack>)` lists explicit px, %, `fr` and `auto` tracks, like `grid-template-columns: 320px 1fr`. `GridTemplate` is no longer `Copy` and `GridTemplateRefinement` is gone. Replace `GridTemplate { .. }` with `GridTemplate::Repeat { .. }`.
