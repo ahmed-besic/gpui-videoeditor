@@ -228,8 +228,8 @@ fn spot(at: Point<Pixels>) -> impl IntoElement {
         .shadow_md()
 }
 
-/// Note `i`'s pin, centred on `at`: its number, or ✓ once answered. Hovered, it says the note,
-/// on its left when `flip`.
+/// Note `i`'s pin, centred on `at`: its number, or ✓ once answered, and a section note's bar
+/// under it, as on the timeline. Hovered, it says the note, on its left when `flip`.
 fn pin(
     i: usize,
     note: &Note,
@@ -285,6 +285,23 @@ fn pin(
                         .child((i + 1).to_string()),
                 }),
         )
+        .when(note.until().is_some(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(PIN + 3.))
+                    .left(px(PIN / 2. - 7.))
+                    .w(px(14.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(match (lit, done) {
+                        (true, _) => theme::ACCENT,
+                        (false, false) => theme::TEXT,
+                        (false, true) => theme::MUTED,
+                    })
+                    .shadow_md(),
+            )
+        })
         .when(hot, |d| {
             d.child(
                 div()

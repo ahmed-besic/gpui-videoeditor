@@ -194,6 +194,9 @@ pub struct Item {
     pub kind: Problem,
     /// Seconds: the first frame it was seen at.
     pub t: Option<f64>,
+    /// A section note's end, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<f64>,
     /// `file:line:col` when known, otherwise an element path.
     pub at: Option<String>,
     pub text: Option<String>,
@@ -303,6 +306,7 @@ fn open_notes(scene_path: &str, items: &mut Items) {
         severity: Severity::Info,
         kind: Problem::Note,
         t: Some(n.t),
+        until: n.until(),
         at: n.element,
         text: n.text,
         message: n.note,
@@ -971,6 +975,7 @@ impl Items {
             message,
             fix: kind.fix(),
             id: None,
+            until: None,
         });
     }
 
@@ -996,11 +1001,14 @@ impl Report {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
                 Severity::Info => {
-                    // One line: `note[n1] t=3.20s #title "Revenue grew": the note`.
+                    // One line: `note[n1] t=3.20s #title "Revenue grew": the note`, or
+                    // `t=3.00–5.00s` for a section.
                     let id = item.id.as_deref().unwrap_or_default();
                     let mut line = format!("note[{id}]");
-                    if let Some(t) = item.t {
-                        line.push_str(&format!(" t={t:.2}s"));
+                    match (item.t, item.until) {
+                        (Some(t), Some(until)) => line.push_str(&format!(" t={t:.2}–{until:.2}s")),
+                        (Some(t), None) => line.push_str(&format!(" t={t:.2}s")),
+                        _ => {}
                     }
                     if let Some(at) = &item.at {
                         line.push_str(&format!(" {at}"));

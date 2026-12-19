@@ -7,9 +7,9 @@ use std::{
 use gpui::{Bounds, KeyContext, Keymap, Keystroke, point, px, size};
 
 use super::{
-    bindings,
+    Next, Section, advance, bindings,
     canvas::fit,
-    first_frame, note_frame,
+    first_frame, frame_at, note_frame,
     timeline::label_step,
     transport::clock,
     worker::{self, Event, Frame, RenderThread, Target, Want},
@@ -354,6 +354,7 @@ fn should_leave_studio_keys_to_the_note_field_while_typing() {
         ("space", "studio::PlayPause", None),
         ("l", "studio::ToggleLoop", None),
         ("n", "studio::ToggleNotes", None),
+        ("escape", "studio::ClearSection", Some("note_field::Cancel")),
         ("left", "studio::StepBack", Some("note_field::Left")),
         ("home", "studio::JumpStart", Some("note_field::Home")),
     ] {
@@ -364,5 +365,59 @@ fn should_leave_studio_keys_to_the_note_field_while_typing() {
         );
         let typed = action(key, &[studio.clone(), field.clone()]);
         assert_eq!(typed, typing, "{key} while typing");
+    }
+}
+
+#[test]
+fn should_select_the_frames_between_where_a_drag_starts_and_ends() {
+    // A 10 s, 30 fps video on a 1000 px timeline 16 px from the window's edge: 100 px a second.
+    let meta = Meta {
+        width: 64,
+        height: 64,
+        fps: 30.,
+        duration: 10.,
+        motion_blur: None,
+    };
+    let timeline = Bounds::new(point(px(16.), px(600.)), size(px(1000.), px(80.)));
+    let drag = |from: f32, to: f32| {
+        let frame = |x: f32| frame_at(px(16. + x), timeline, meta);
+        Section::between(frame(from), frame(to))
+    };
+    for (from, to, frames) in [
+        (100., 200., Some((30, 60))),
+        // The frame under the pointer, not the nearest boundary.
+        (101.5, 198.9, Some((30, 59))),
+        // Leftwards.
+        (200., 100., Some((30, 60))),
+        // Past both ends: the first frame to the last.
+        (-50., 1200., Some((0, 299))),
+        // Within one frame: a click, not a section.
+        (100., 102., None),
+    ] {
+        let section = frames.map(|(from, to)| Section { from, to });
+        assert_eq!(drag(from, to), section, "{from} → {to} px");
+    }
+}
+
+#[test]
+fn should_loop_inside_the_section_and_stop_at_the_end_without_looping() {
+    let section = Section { from: 90, to: 150 };
+    let whole = Section { from: 0, to: 299 };
+    for (frame, looped, next) in [
+        (120, Some(section), Next::Play(120)),
+        (150, Some(section), Next::Play(150)),
+        (151, Some(section), Next::Wrap(90)),
+        // Started before the section: plays into it.
+        (30, Some(section), Next::Play(30)),
+        (300, Some(whole), Next::Wrap(0)),
+        // Not looping: on past any section, to a stop on the last frame.
+        (151, None, Next::Play(151)),
+        (300, None, Next::Stop(299)),
+    ] {
+        assert_eq!(
+            advance(frame, looped, 299),
+            next,
+            "{frame} looping {looped:?}"
+        );
     }
 }

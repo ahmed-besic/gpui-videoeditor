@@ -1,10 +1,10 @@
 //! The timeline: a ruler in seconds, sequences as clips, a tick per note, and the playhead.
-//! Press anywhere but on a clip or tick to scrub; press a clip to jump to its start, a tick to
-//! its note.
+//! Press the ruler to scrub. Press the tracks to seek (a clip to its start, a tick to its note),
+//! or drag across them to select a section, which shows as a band with its times.
 
 use gpui::{Context, MouseButton, MouseDownEvent, canvas, div, prelude::*, px, relative};
 
-use super::{Studio, first_frame, theme, worker::Track};
+use super::{Section, Studio, first_frame, theme, transport::short_span, worker::Track};
 use crate::{
     js::Meta,
     notes::{Note, Status},
@@ -33,7 +33,13 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
             .h(px(RULER + ROW * rows as f32 + NOTES))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| this.start_scrub(e.position.x, cx)),
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let top = this.timeline_bounds.get().origin.y;
+                    match e.position.y < top + px(RULER) {
+                        true => this.press_ruler(e.position.x, cx),
+                        false => this.press_tracks(e.position.x, None, cx),
+                    }
+                }),
             )
             .child(
                 canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
@@ -47,6 +53,12 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     .enumerate()
                     .map(move |(i, track)| clip(i, track, meta, cx))
             }))
+            .children(
+                studio
+                    .meta
+                    .zip(studio.section)
+                    .map(|(meta, section)| selection(section, meta)),
+            )
             .when(studio.meta.is_some(), |d| d.child(playhead(at)))
             // Over the playhead, so a note on the current frame still shows.
             .children(studio.meta.into_iter().flat_map(|meta| {
@@ -145,11 +157,69 @@ fn clip(i: usize, track: &Track, meta: Meta, cx: &Context<Studio>) -> impl IntoE
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.seek(frame);
-                cx.notify();
+                this.press_tracks(e.position.x, Some(frame), cx);
             }),
+        )
+}
+
+/// The selected section: a band across the tracks with accent edges, tinted on the ruler, where
+/// a pill says its times.
+fn selection(section: Section, meta: Meta) -> impl IntoElement {
+    let seconds = |frame: u32| f64::from(frame) / meta.fps;
+    let at = |frame: u32| (seconds(frame) / meta.duration).clamp(0., 1.) as f32;
+    let (start, end) = (at(section.from), at(section.to));
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(relative(start))
+        .w(relative(end - start))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .h(px(RULER))
+                .left_0()
+                .right_0()
+                .bg(theme::alpha(theme::ACCENT, 0.12)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(RULER))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .border_x_1()
+                .border_color(theme::ACCENT)
+                .bg(theme::alpha(theme::ACCENT, 0.08)),
+        )
+        // Centred on the band, over the ruler's labels; a short band doesn't clip it.
+        .child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(15.))
+                        .flex()
+                        .items_center()
+                        .px_1p5()
+                        .rounded(px(3.))
+                        .bg(theme::ACCENT)
+                        .whitespace_nowrap()
+                        .font_family(theme::MONO)
+                        .text_size(px(theme::TINY))
+                        .text_color(theme::TEXT)
+                        .child(short_span(seconds(section.from), seconds(section.to))),
+                ),
         )
 }
 
@@ -208,9 +278,9 @@ fn tick(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.go_to_note(&click_id, cx);
+                this.press_note(&click_id, e.position.x, cx);
             }),
         )
 }

@@ -543,7 +543,8 @@ fn check_lists_open_notes_and_warns_once_on_a_broken_notes_file() {
     fs::write(
         &notes,
         r##"{ "notes": [
-            { "id": "n1", "t": 0.5, "x": 10, "y": 20, "element": "#title", "note": "too late" },
+            { "id": "n1", "t": 0.5, "until": 0.8, "x": 10, "y": 20, "element": "#title",
+              "note": "too late" },
             { "id": "n2", "t": 0.2, "x": 30, "y": 40, "note": "fixed", "status": "done",
               "reply": "moved it" }
         ] }"##,
@@ -560,7 +561,8 @@ fn check_lists_open_notes_and_warns_once_on_a_broken_notes_file() {
         [Some("note"), Some("n1"), Some("#title"), Some("too late")],
         "{report:#}"
     );
-    assert_eq!(note["t"], 0.5, "{report:#}");
+    let range = ["t", "until"].map(|key| note[key].as_f64());
+    assert_eq!(range, [Some(0.5), Some(0.8)], "{report:#}");
 
     fs::write(&notes, "{ \"notes\": [ { \"id\": ").unwrap();
     let (report, ok) = check(&scene);
