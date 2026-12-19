@@ -923,7 +923,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid columns of this element.
     fn grid_cols(mut self, cols: u16) -> Self {
-        self.style().grid_cols = Some(GridTemplate {
+        self.style().grid_cols = Some(GridTemplate::Repeat {
             repeat: cols,
             min_size: GridTemplateMinSize::Zero,
         });
@@ -933,7 +933,7 @@ pub trait Styled: Sized {
     /// Sets the grid columns with min-content minimum sizing.
     /// Unlike grid_cols, it won't shrink to width 0 in AvailableSpace::MinContent constraints.
     fn grid_cols_min_content(mut self, cols: u16) -> Self {
-        self.style().grid_cols = Some(GridTemplate {
+        self.style().grid_cols = Some(GridTemplate::Repeat {
             repeat: cols,
             min_size: GridTemplateMinSize::MinContent,
         });
@@ -942,7 +942,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid columns with max-content maximum sizing for content-based column widths.
     fn grid_cols_max_content(mut self, cols: u16) -> Self {
-        self.style().grid_cols = Some(GridTemplate {
+        self.style().grid_cols = Some(GridTemplate::Repeat {
             repeat: cols,
             min_size: GridTemplateMinSize::MaxContent,
         });
@@ -951,7 +951,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid rows of this element.
     fn grid_rows(mut self, rows: u16) -> Self {
-        self.style().grid_rows = Some(GridTemplate {
+        self.style().grid_rows = Some(GridTemplate::Repeat {
             repeat: rows,
             min_size: GridTemplateMinSize::Zero,
         });
@@ -961,7 +961,7 @@ pub trait Styled: Sized {
     /// Sets the grid rows with min-content minimum sizing.
     /// Unlike grid_rows, it won't shrink to height 0 in AvailableSpace::MinContent constraints.
     fn grid_rows_min_content(mut self, rows: u16) -> Self {
-        self.style().grid_rows = Some(GridTemplate {
+        self.style().grid_rows = Some(GridTemplate::Repeat {
             repeat: rows,
             min_size: GridTemplateMinSize::MinContent,
         });
@@ -970,7 +970,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid rows with max-content maximum sizing for content-based row heights.
     fn grid_rows_max_content(mut self, rows: u16) -> Self {
-        self.style().grid_rows = Some(GridTemplate {
+        self.style().grid_rows = Some(GridTemplate::Repeat {
             repeat: rows,
             min_size: GridTemplateMinSize::MaxContent,
         });

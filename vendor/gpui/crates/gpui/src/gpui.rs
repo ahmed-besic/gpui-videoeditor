@@ -293,10 +293,10 @@ pub use spring::{
 };
 pub use style::{
     AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BoxShadow, Display, Fill,
-    FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTemplateRefinement,
-    HighlightStyle, JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position,
-    Style, StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement,
-    TransformStyle, Visibility, WhiteSpace, combine_highlights,
+    FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTrack, HighlightStyle,
+    JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style,
+    StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement, TransformStyle,
+    Visibility, WhiteSpace, combine_highlights,
 };
 #[cfg(all(any(feature = "inspector", debug_assertions), not(rust_analyzer)))]
 pub use styled::styled_reflection;

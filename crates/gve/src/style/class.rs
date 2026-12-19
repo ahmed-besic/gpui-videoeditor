@@ -1091,7 +1091,7 @@ impl State {
             }
             Rule::GridCols | Rule::GridRows => {
                 let repeat = count(v)?;
-                let template = GridTemplate {
+                let template = GridTemplate::Repeat {
                     repeat,
                     min_size: GridTemplateMinSize::Zero,
                 };

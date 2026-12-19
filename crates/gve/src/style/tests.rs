@@ -71,7 +71,7 @@ fn classes_map_to_the_whole_refinement() {
         }),
         ("grid grid-cols-3 col-span-2 flex-1", |s, _, _| {
             s.display = Some(Display::Grid);
-            let template = GridTemplate {
+            let template = GridTemplate::Repeat {
                 repeat: 3,
                 min_size: GridTemplateMinSize::Zero,
             };
