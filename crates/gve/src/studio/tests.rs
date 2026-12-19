@@ -10,7 +10,7 @@ use super::{
     Next, Section, advance, bindings,
     canvas::fit,
     first_frame, frame_at, note_frame,
-    timeline::label_step,
+    timeline::{label_step, section_rows},
     transport::clock,
     worker::{self, Event, Frame, RenderThread, Target, Want},
 };
@@ -361,6 +361,23 @@ fn should_space_ruler_labels_so_they_fit() {
             "{duration} s on {width} px"
         );
     }
+}
+
+#[test]
+fn should_stack_overlapping_section_bars_in_rows() {
+    // a 1–4 s, b a frame, c 3–6 s overlaps a, d 4–5 s starts where a ends, e 6–7 s after c.
+    let notes: Vec<notes::Note> = serde_json::from_str(
+        r#"[
+            {"id": "a", "t": 1, "until": 4, "x": 0, "y": 0, "note": ""},
+            {"id": "b", "t": 2, "x": 0, "y": 0, "note": ""},
+            {"id": "c", "t": 3, "until": 6, "x": 0, "y": 0, "note": ""},
+            {"id": "d", "t": 4, "until": 5, "x": 0, "y": 0, "note": ""},
+            {"id": "e", "t": 6, "until": 7, "x": 0, "y": 0, "note": ""}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(section_rows(&notes), (vec![0, 0, 1, 0, 0], 2));
+    assert_eq!(section_rows(&[]), (vec![], 0));
 }
 
 #[test]

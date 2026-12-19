@@ -19,9 +19,9 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
     Section, Studio,
-    panel::{key, subject},
+    panel::{key, section_mark, subject},
     theme,
-    transport::{clock, span},
+    transport::{seconds, span},
     worker::Target,
 };
 
@@ -97,7 +97,7 @@ pub fn render(
         let at = |frame: u32| f64::from(frame) / m.fps;
         match composer.section {
             Some(s) => span(at(s.from), at(s.to)),
-            None => clock(at(composer.frame)).to_string(),
+            None => seconds(at(composer.frame)),
         }
     });
     let target = studio.composing_target();
@@ -115,11 +115,11 @@ pub fn render(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded_lg()
+        .rounded(px(theme::RADIUS))
         .border_1()
         .border_color(theme::LINE_STRONG)
         .bg(theme::PANEL)
-        .shadow_lg()
+        .shadow_md()
         .occlude()
         .cursor_default()
         .on_mouse_down_out(cx.listener(|this, _, window, cx| {
@@ -139,14 +139,11 @@ pub fn render(
                 .text_size(px(theme::SMALL))
                 // A dot for a frame, a bar for a section, as on the timeline.
                 .child(
-                    div()
-                        .flex_none()
-                        .map(|d| match composer.section {
-                            Some(_) => d.w(px(12.)).h(px(3.)),
-                            None => d.size(px(6.)),
-                        })
-                        .rounded_full()
-                        .bg(theme::ACCENT),
+                    match composer.section {
+                        Some(_) => section_mark(),
+                        None => div().flex_none().size(px(6.)).rounded_full(),
+                    }
+                    .bg(theme::ACCENT),
                 )
                 .children(time.map(|time| {
                     div()
@@ -172,7 +169,7 @@ pub fn render(
                 .gap_2()
                 .h(px(40.))
                 .pl_3()
-                .pr(px(6.))
+                .pr_2()
                 .child(div().flex_1().min_w_0().child(composer.field.clone()))
                 .child(
                     div()
@@ -181,9 +178,9 @@ pub fn render(
                         .flex_none()
                         .items_center()
                         .gap_1()
-                        .h(px(26.))
+                        .h(px(theme::CONTROL))
                         .px_2()
-                        .rounded(px(5.))
+                        .rounded(px(theme::RADIUS_SM))
                         .text_size(px(theme::SMALL))
                         .font_weight(FontWeight::MEDIUM)
                         .map(|d| match empty {

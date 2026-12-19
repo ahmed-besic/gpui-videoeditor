@@ -1,19 +1,19 @@
 //! The notes panel: every note by time, each a card that seeks to it. Answered ones show the
 //! agent's reply with Accept and Reopen. `N` hides it and the video takes the room.
 
-use gpui::{Context, FontWeight, Rgba, SharedString, div, prelude::*, px, svg};
+use gpui::{Context, FontWeight, SharedString, div, prelude::*, px, svg};
 
 use super::{
-    Studio,
-    canvas::CHECK,
-    theme,
-    transport::{clock, span},
+    Studio, theme,
+    transport::{seconds, span},
 };
 use crate::notes::{self, Note, Status};
 
+const CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>"##;
+
 const WIDTH: f32 = 300.;
-/// A card's number badge.
-const BADGE: f32 = 20.;
+/// A note's number disc, on its card and as its pin.
+pub const BADGE: f32 = 22.;
 
 pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let answered = studio
@@ -40,10 +40,8 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                 .border_b_1()
                 .border_color(theme::LINE)
                 .child(div().font_weight(FontWeight::MEDIUM).child("Notes"))
-                .when(open > 0, |d| d.child(count(open, "open", theme::MUTED)))
-                .when(answered > 0, |d| {
-                    d.child(count(answered, "answered", theme::ACCENT))
-                })
+                .when(open > 0, |d| d.child(count(open, "open")))
+                .when(answered > 0, |d| d.child(count(answered, "answered")))
                 .child(div().flex_1())
                 .child(key("N")),
         )
@@ -89,7 +87,7 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
 }
 
 /// `3 open`, the number in mono.
-fn count(n: usize, what: &'static str, color: Rgba) -> impl IntoElement {
+fn count(n: usize, what: &'static str) -> impl IntoElement {
     div()
         .flex()
         .gap_1()
@@ -98,7 +96,7 @@ fn count(n: usize, what: &'static str, color: Rgba) -> impl IntoElement {
         .child(
             div()
                 .font_family(theme::MONO)
-                .text_color(color)
+                .text_color(theme::MUTED)
                 .child(n.to_string()),
         )
         .child(what)
@@ -112,7 +110,7 @@ pub fn key(key: &'static str) -> impl IntoElement {
         .min_w(px(18.))
         .h(px(18.))
         .px_1()
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_SM))
         .border_1()
         .border_color(theme::LINE_STRONG)
         .font_family(theme::MONO)
@@ -121,15 +119,15 @@ pub fn key(key: &'static str) -> impl IntoElement {
         .child(key)
 }
 
-/// Note `i`: its number, time and element, the note, and for an answered one the reply with
-/// Accept and Reopen. Pressing it pauses on the note's frame.
+/// Note `i`: its number (✓ once answered), time and element, the note, and for an answered one
+/// the reply with Accept and Reopen. Pressing it pauses on the note's frame.
 fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
     let done = note.status == Status::Done;
     let lit = studio.lit(&note.id);
     let (hover_id, click_id) = (note.id.clone(), note.id.clone());
     let time = match note.until() {
         Some(until) => span(note.t, until),
-        None => clock(note.t).to_string(),
+        None => seconds(note.t),
     };
     div()
         .id(("note", i))
@@ -142,8 +140,8 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
         .border_b_1()
         .border_color(theme::LINE)
         .cursor_pointer()
+        // Hovering lights the note, so hovered and selected look the same.
         .when(lit, |d| d.bg(theme::PANEL))
-        .hover(|s| s.bg(theme::PANEL))
         .on_hover(
             cx.listener(move |this, hovered: &bool, _, cx| {
                 this.hover_note(&hover_id, *hovered, cx)
@@ -162,7 +160,7 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
                     .bg(theme::ACCENT),
             )
         })
-        .child(badge(i, note, lit))
+        .child(badge(i, note, lit).size(px(BADGE)))
         .child(
             div()
                 .flex()
@@ -181,14 +179,7 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
                         .text_color(theme::MUTED)
                         // A section's bar, as on the timeline and under its pin.
                         .when(note.until().is_some(), |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .w(px(10.))
-                                    .h(px(3.))
-                                    .rounded_full()
-                                    .bg(if lit { theme::ACCENT } else { theme::FAINT }),
-                            )
+                            d.child(section_mark().bg(theme::note(done, lit)))
                         })
                         .child(div().flex_none().child(time))
                         .children(subject(note.element.as_deref(), note.text.as_deref()).map(
@@ -216,7 +207,7 @@ fn card(i: usize, note: &Note, studio: &Studio, cx: &Context<Studio>) -> impl In
                                     .flex_none()
                                     .mt(px(3.))
                                     .size(px(12.))
-                                    .text_color(theme::ACCENT),
+                                    .text_color(theme::MUTED),
                             )
                             .child(div().min_w_0().child(reply))
                     }))
@@ -256,36 +247,42 @@ pub fn subject(element: Option<&str>, text: Option<&str>) -> Option<String> {
     Some(tail.into_iter().rev().collect::<Vec<_>>().join(" > "))
 }
 
-/// The card's number, styled like its pin: light while open, dark once answered.
-fn badge(i: usize, note: &Note, lit: bool) -> impl IntoElement {
+/// Note `i`'s number disc, the same as its card's badge and as its pin: light while open, dark
+/// with a ✓ once answered, ringed in the accent while lit (else in its tag's colour). Sized by
+/// the caller.
+pub fn badge(i: usize, note: &Note, lit: bool) -> gpui::Div {
     let done = note.status == Status::Done;
     div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(BADGE))
         .rounded_full()
-        .border_1()
+        .border_2()
+        .border_color(match (lit, note.tag()) {
+            (true, _) => theme::ACCENT,
+            (false, Some(tag)) => theme::tag(tag),
+            (false, None) if done => theme::LINE_STRONG,
+            (false, None) => theme::alpha(theme::BG, 0.7),
+        })
         .font_family(theme::MONO)
         .text_size(px(theme::TINY))
         .font_weight(FontWeight::SEMIBOLD)
         .map(|d| match done {
             true => d
-                .border_color(theme::LINE_STRONG)
-                .bg(theme::RAISED)
-                .text_color(theme::MUTED),
+                .bg(theme::alpha(theme::PANEL, 0.9))
+                .child(svg().data(CHECK).size(px(10.)).text_color(theme::TEXT)),
             false => d
-                .border_color(theme::TEXT)
                 .bg(theme::TEXT)
-                .text_color(theme::BG),
+                .text_color(theme::BG)
+                .child((i + 1).to_string()),
         })
-        .map(|d| match (lit, note.tag()) {
-            (true, _) => d.border_color(theme::ACCENT),
-            (false, Some(tag)) => d.border_color(theme::tag(tag)),
-            (false, None) => d,
-        })
-        .child((i + 1).to_string())
+}
+
+/// A section note's short bar, the same under its pin, on its card and in the composer; the
+/// caller colours it.
+pub fn section_mark() -> gpui::Div {
+    div().flex_none().w(px(12.)).h(px(3.)).rounded_full()
 }
 
 fn action(
@@ -297,9 +294,9 @@ fn action(
         .id(id)
         .flex()
         .items_center()
-        .h(px(24.))
+        .h(px(theme::CONTROL))
         .px_2p5()
-        .rounded(px(5.))
+        .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
         .text_size(px(theme::SMALL))
         .font_weight(FontWeight::MEDIUM)
