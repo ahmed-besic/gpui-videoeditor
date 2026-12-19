@@ -1,7 +1,12 @@
 use std::{path::Path, sync::mpsc::Receiver, time::Duration};
 
+use gpui::{Bounds, point, px, size};
+
 use super::{
+    canvas::fit,
     first_frame,
+    timeline::label_step,
+    transport::clock,
     worker::{self, Event, Frame, RenderThread, Want},
 };
 use crate::{js::Scene, render::Renderer};
@@ -109,5 +114,45 @@ fn should_seek_to_the_frame_a_time_starts() {
         (1., 29.97, 30),
     ] {
         assert_eq!(first_frame(t, fps), frame, "t={t} at {fps} fps");
+    }
+}
+
+#[test]
+fn should_letterbox_the_frame_on_whole_pixels() {
+    // A 16:9 video in a taller area: full width, centred vertically.
+    let area = Bounds::new(point(px(16.), px(60.)), size(px(1001.), px(700.)));
+    let at = fit(size(1920., 1080.), area);
+    assert_eq!(
+        at,
+        Bounds::new(point(px(16.), px(129.)), size(px(1001.), px(563.)))
+    );
+}
+
+#[test]
+fn should_show_times_as_minutes_seconds_and_hundredths() {
+    for (t, shown) in [
+        (0., "00:00.00"),
+        (95. / 30., "00:03.17"),
+        (59.999, "01:00.00"),
+        (754.5, "12:34.50"),
+    ] {
+        assert_eq!(clock(t), shown, "t={t}");
+    }
+}
+
+#[test]
+fn should_space_ruler_labels_so_they_fit() {
+    // (duration, timeline width) → seconds between labels
+    for (duration, width, step) in [
+        (19., 1248., 1.),
+        (19., 600., 2.),
+        (600., 1248., 30.),
+        (1., 0., 600.),
+    ] {
+        assert_eq!(
+            label_step(duration, width),
+            step,
+            "{duration} s on {width} px"
+        );
     }
 }
