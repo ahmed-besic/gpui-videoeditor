@@ -13,7 +13,9 @@ xvfb-run -a -s "-screen 0 ${size}x24" bash -euc '
   "$1" studio "$2" --at "$3" & pid=$!
   trap "kill $pid 2>/dev/null" EXIT
   # No window manager: size the window to the whole screen by hand.
-  win=$(xdotool search --sync --pid "$pid" | head -1)
+  # Give up if Studio exits (a bad scene or --at) or no window shows within 30 s.
+  win=$(timeout 30 xdotool search --sync --pid "$pid" | head -1)
+  [[ -n $win ]] || { echo "studio-shot: no Studio window (did gve studio fail?)" >&2; exit 1; }
   xdotool windowmove "$win" 0 0 windowsize "$win" "${4%x*}" "${4#*x}"
   sleep "$6"
   import -window root "$5"
