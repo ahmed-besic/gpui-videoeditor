@@ -21,7 +21,7 @@ Slow, steady improvement: every Monday we release, plan the week and blind-test 
 **Job rotation** (6 a week, rotate so each comes back every 2 weeks): product pitch, data/chart explainer, voiceover + music (media-gen), kinetic typography, 3D/perspective, port an existing web or HyperFrames video, vertical social clip, Studio live editing, captions from a transcript, a long (3 min+) video.
 
 ## Daily 10:00 (CET), Tuesday–Sunday
-1. Take the top 2–3 open issues of the current milestone (`p1` first, then oldest). If it's empty, take `p2` issues from the backlog.
+1. Take the top 2–3 open issues of the current milestone (`p1` first, then oldest). If it's empty, take `p2` issues from the backlog. Skip assigned issues: they belong to a track someone is already running (e.g. Studio notes, #55).
 2. One builder per issue (latest Opus, high effort; at most 2 at once), building on boats (`scripts/boat-box`, the agent rules in `docs/architecture.md`). Branch `fix/<issue>`, one PR with `Fixes #<n>`.
 3. Review each PR (GPT Sol, high). Act only on findings with a concrete failure.
 4. The lead runs the tests on the VM, squash-merges, and deletes the branch.
