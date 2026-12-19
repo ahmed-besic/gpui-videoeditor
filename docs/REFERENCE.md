@@ -40,9 +40,9 @@ div[0] 0,0 640×360
 |---|---|
 | `div` and block tags (`p`, `h1`…`h6`, `section`, `main`, `header`, `footer`, `article`, `aside`, `nav`, `ul`, `ol`, `li`, `button`, `figure`, `blockquote`, `pre`, `table`, `tr`, `td`, `hr`, …) | Rendered as `div`. |
 | `span`, `a`, `b`/`strong`, `i`/`em`, `code` | Inline runs inside a text block (`b` is bold, `i` italic, `code` mono): color, weight, italic, decoration, background, family. |
-| `img src` | PNG, JPG, WebP, GIF, SVG. `object-cover`, `object-contain`, `object-fill`, `object-none`, `object-scale-down`. |
-| `svg` (inline) | Any SVG markup (`path`, `linearGradient`, `pattern`, `text`, filters, …), rasterized as one image. Size it with `class`; `currentColor` is the text color; attributes in React camelCase (`strokeWidth`) or as written (`viewBox`). |
-| `video src` | `trimStart`, `playbackRate`, `volume`, `muted`. |
+| `img src` | PNG, JPG, WebP, GIF, SVG. With one size set (`w-*` or `h-*`) the other follows the aspect ratio; with both, the image stretches to fill the box (`object-fill`, CSS's default): `object-contain` or `object-cover` keep its aspect. Also `object-none`, `object-scale-down`. |
+| `svg` (inline) | Any SVG markup (`path`, `linearGradient`, `pattern`, `text`, filters, …), rasterized as one image. Size it with `class`; the drawing always fits inside the box at its aspect ratio (`object-*` is ignored); `currentColor` is the text color; attributes in React camelCase (`strokeWidth`) or as written (`viewBox`). |
+| `video src` | `trimStart`, `playbackRate`, `volume`, `muted`. Sized like `img`, but with both sizes set it letterboxes (`object-contain`) unless given another `object-*`. |
 | `audio src` | `trimStart`, `playbackRate`, `volume`. Not drawn. |
 
 Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) throw. The default export also receives `{ t, frame, fps, width, height }` as props; `useVideo()` returns `meta`'s size, fps and duration.

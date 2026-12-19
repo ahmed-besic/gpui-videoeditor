@@ -980,7 +980,9 @@ fn replaced(style: &mut StyleRefinement, media: Media, fit: ObjectFit, parent: F
         style.align_self.get_or_insert(AlignSelf::FlexStart);
     }
     let valid = natural.width > 0. && natural.height > 0.;
-    if valid && !auto_height {
+    // Only for an auto width: with both sizes set, taffy would turn `max-width` into a
+    // max-height through the ratio and shrink the set height.
+    if valid && auto_width && !auto_height {
         style
             .aspect_ratio
             .get_or_insert(natural.width / natural.height);
