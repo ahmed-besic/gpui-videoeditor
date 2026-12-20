@@ -6,9 +6,9 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, Bounds, DevicePixels, EffectLayer, GpuSpecs, PaintedPath,
-    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
-    quad_depth_scale,
+    AtlasTextureId, BackdropBlur, Bounds, ColorFilter, DevicePixels, EffectLayer, GpuSpecs,
+    PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+    quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -2306,6 +2306,8 @@ impl WgpuRendererCore {
             level_scale,
             opacity: layer.effect.opacity,
             atlas_origin: [0., 0.],
+            pad2: [0.; 2],
+            color_matrix: layer.effect.color_filter.matrix(),
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(
@@ -2559,6 +2561,8 @@ impl WgpuRendererCore {
                     level_scale: (1 << item.plan.level) as f32,
                     opacity: blur.opacity,
                     atlas_origin: atlas_origin.map(|side| side as f32),
+                    pad2: [0.; 2],
+                    color_matrix: ColorFilter::default().matrix(),
                 }
             })
             .collect();
@@ -2644,6 +2648,8 @@ impl WgpuRendererCore {
             level_scale: blurred.scale,
             opacity: blur.opacity,
             atlas_origin: [0., 0.],
+            pad2: [0.; 2],
+            color_matrix: ColorFilter::default().matrix(),
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(

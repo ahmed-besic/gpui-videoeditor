@@ -15,9 +15,9 @@ impl crate::Global for DebugBelow {}
 
 impl Style {
     /// Paints the background of an element styled with this style, and calls `continuation`
-    /// to paint its content before the border. With a `blur`, all of it is blurred together,
-    /// over its backdrop blur: that reads what's behind the element, so it stays out of the
-    /// element's own layer, which starts empty.
+    /// to paint its content before the border. With a `blur` or a `color_filter`, all of it is
+    /// filtered together, over its backdrop blur: that reads what's behind the element, so it
+    /// stays out of the element's own layer, which starts empty.
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
@@ -27,7 +27,7 @@ impl Style {
     ) {
         let corner_radii = self.corner_radii(bounds, window.rem_size());
         window.paint_backdrop_blur(bounds, corner_radii, self.backdrop_blur);
-        window.paint_blurred(bounds, self.blur, |window| {
+        window.paint_filtered(bounds, self.blur, self.color_filter, |window| {
             self.paint_unblurred(bounds, corner_radii, window, cx, continuation)
         })
     }

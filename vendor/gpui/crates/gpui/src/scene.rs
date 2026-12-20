@@ -8,8 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, Path, PathCurve, PathTile,
-    Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix, path::PathTiles,
+    AtlasTextureId, AtlasTile, Background, Bounds, ColorFilter, Corners, Edges, Hsla, Path,
+    PathCurve, PathTile, Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix,
+    path::PathTiles,
 };
 use smallvec::SmallVec;
 use std::{
@@ -1242,6 +1243,8 @@ pub struct LayerEffect {
     /// The standard deviation of a Gaussian blur, in device pixels, like CSS
     /// `filter: blur()`. Zero for none.
     pub blur_radius: ScaledPixels,
+    /// Recolors the layer, after its blur.
+    pub color_filter: ColorFilter,
     /// The opacity of the layer as a whole.
     pub opacity: f32,
     /// Clips the layer after its effect, in device pixels.
@@ -1651,6 +1654,7 @@ mod tests {
         };
         scene.pop_effect_layer(LayerEffect {
             blur_radius: ScaledPixels(2.),
+            color_filter: ColorFilter::default(),
             opacity: 0.5,
             content_mask: ContentMask { bounds: everywhere },
         });

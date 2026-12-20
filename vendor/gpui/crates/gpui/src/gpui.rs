@@ -292,7 +292,7 @@ pub use spring::{
     SpringTarget, sampled_easing,
 };
 pub use style::{
-    AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BoxShadow, Display, Fill,
+    AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BoxShadow, ColorFilter, Display, Fill,
     FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTrack, HighlightStyle,
     JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style,
     StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement, TransformStyle,

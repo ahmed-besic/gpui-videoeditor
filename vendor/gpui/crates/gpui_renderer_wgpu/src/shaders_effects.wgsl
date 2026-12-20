@@ -87,7 +87,8 @@ fn fs_blur_gaussian(input: BlurPassVarying) -> @location(0) vec4<f32> {
 // --- blur composite --- //
 
 // Draws a blurred image, held premultiplied at `level_scale` device pixels per texel from
-// `region_origin` (stored at `atlas_origin` in `t_sprite`), within a rounded box.
+// `region_origin` (stored at `atlas_origin` in `t_sprite`), within a rounded box, recolored by
+// `color_matrix` (`ColorFilter::matrix`; the identity changes nothing).
 struct BlurComposite {
     bounds: Bounds,
     content_mask: Bounds,
@@ -98,6 +99,7 @@ struct BlurComposite {
     level_scale: f32,
     opacity: f32,
     atlas_origin: vec2<f32>,
+    color_matrix: mat3x4<f32>,
 }
 
 @group(1) @binding(0) var<storage, read> b_blur_composites: array<BlurComposite>;
@@ -156,5 +158,9 @@ fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
     let texel = (input.position.xy - composite.region_origin) / composite.level_scale;
     let clamped = clamp(texel, vec2<f32>(0.5), composite.region_size - 0.5);
     let texture_size = vec2<f32>(textureDimensions(t_sprite, 0));
-    return textureSampleLevel(t_sprite, s_sprite, (composite.atlas_origin + clamped) / texture_size, 0.0) * coverage;
+    let color = textureSampleLevel(t_sprite, s_sprite, (composite.atlas_origin + clamped) / texture_size, 0.0);
+    // The matrix's offsets are weighted by alpha, which maps premultiplied colors as it maps
+    // straight ones; the result is clamped like a straight color in 0..1.
+    let rgb = clamp(color * composite.color_matrix, vec3<f32>(0.0), vec3<f32>(color.a));
+    return vec4<f32>(rgb, color.a) * coverage;
 }

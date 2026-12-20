@@ -90,6 +90,9 @@ pub(crate) struct BlurComposite {
     pub(crate) level_scale: f32,
     pub(crate) opacity: f32,
     pub(crate) atlas_origin: [f32; 2],
+    pub(crate) pad2: [f32; 2],
+    /// `ColorFilter::matrix`, each row a column of the shader's `mat3x4`.
+    pub(crate) color_matrix: [[f32; 4]; 3],
 }
 
 pub(crate) struct EffectPipelines {

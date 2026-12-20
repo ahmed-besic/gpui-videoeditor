@@ -6,6 +6,6 @@ This directory is a modified copy of [zed-industries/gpui](https://github.com/ze
 - **Text:** letter spacing (also when truncating), text shadows with cached blurred glyph masks, glyph culling in local space, spaces that hang at the end of wrapped rows (alignment leaves them out), balanced wrapping (`WhiteSpace::Balance`).
 - **Gradients:** linear gradients with up to four stops and radial gradients (`linear_gradient_stops`, `radial_gradient`), interpolated premultiplied like CSS; the wgpu renderer evaluates them per pixel and draws two-stop linear gradients as before.
 - **Grid layout:** explicit track lists of px, %, `fr` and `auto` (`GridTemplate::Tracks`), besides `repeat(n, 1fr)`.
-- **Effects:** backdrop blur (batched when regions don't overlap), offscreen effect layers and element blur.
+- **Effects:** backdrop blur (batched when regions don't overlap), offscreen effect layers, element blur and color filters (brightness, contrast, grayscale, saturate) as one color matrix.
 - **Headless rendering (wgpu):** transparent clear, a reusable readback buffer, deferred readback with alternating buffers so the GPU draws the next frame while the previous one is read back, the Metal backend on macOS and the DX12 backend on Windows, and the adapter it draws with (`adapter_info`).
 - **Shaders:** the wgpu, WebGL, Metal and D3D11 shaders were updated for the primitive layout changes above. Only the wgpu renderer is used and tested by GVE.

@@ -304,6 +304,9 @@ pub struct Style {
     /// standard deviation. Zero for none.
     pub blur: Pixels,
 
+    /// Recolors this element and its children, like the CSS `filter` color functions.
+    pub color_filter: ColorFilter,
+
     /// How far this element and its children are moved when painted, like the CSS `translate`
     /// property. Fractions are of the element's own size. Layout and hit testing ignore it.
     #[refineable]
@@ -419,6 +422,73 @@ pub enum Visibility {
     Visible,
     /// The element should not be drawn, but should still take up space in the layout.
     Hidden,
+}
+
+/// The CSS `filter` color functions, applied in the order Tailwind applies them: `brightness()`,
+/// `contrast()`, `grayscale()`, then `saturate()`. Amounts are fractions (1 = 100%). The default
+/// changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ColorFilter {
+    #[expect(missing_docs)]
+    pub brightness: f32,
+    #[expect(missing_docs)]
+    pub contrast: f32,
+    /// From 0 to 1.
+    pub grayscale: f32,
+    #[expect(missing_docs)]
+    pub saturate: f32,
+}
+
+impl Default for ColorFilter {
+    fn default() -> Self {
+        Self {
+            brightness: 1.,
+            contrast: 1.,
+            grayscale: 0.,
+            saturate: 1.,
+        }
+    }
+}
+
+impl ColorFilter {
+    /// The filters composed into one affine map of sRGB colors, as rows of red, green and blue
+    /// weights and an offset. On premultiplied colors, the offset is weighted by alpha. Unlike
+    /// CSS, which clamps between functions, only the result is clamped.
+    pub fn matrix(&self) -> [[f32; 4]; 3] {
+        let scale = |k: f32, offset: f32| {
+            [0, 1, 2].map(|i| {
+                let mut row = [0., 0., 0., offset];
+                row[i] = k;
+                row
+            })
+        };
+        // As in the CSS filter spec, with the Rec. 709 luma weights it rounds for `saturate()`.
+        let saturation = |s: f32| {
+            let [r, g, b] = [0.2126, 0.7152, 0.0722].map(|luma| luma * (1. - s));
+            [0, 1, 2].map(|i| {
+                let mut row = [r, g, b, 0.];
+                row[i] += s;
+                row
+            })
+        };
+        let steps = [
+            scale(self.brightness, 0.),
+            scale(self.contrast, 0.5 - 0.5 * self.contrast),
+            saturation(1. - self.grayscale),
+            saturation(self.saturate),
+        ];
+        steps.into_iter().fold(scale(1., 0.), |before, after| {
+            after.map(|row| {
+                let mut out = [0., 0., 0., row[3]];
+                for (weight, before_row) in row.iter().zip(&before) {
+                    for (sum, before) in out.iter_mut().zip(before_row) {
+                        *sum += weight * before;
+                    }
+                }
+                out
+            })
+        })
+    }
 }
 
 /// A shadow of text, like a layer of the CSS `text-shadow` property: the glyphs' coverage,
@@ -924,6 +994,7 @@ impl Default for Style {
             opacity: None,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,
+            color_filter: ColorFilter::default(),
             translate: Point::default(),
             rotate: Radians::default(),
             scale: size(1., 1.),
@@ -1433,6 +1504,29 @@ mod tests {
     use crate::{Styled, blue, green, px, red, yellow};
 
     use super::*;
+
+    #[test]
+    fn color_filters_compose_into_one_matrix_in_tailwind_order() {
+        let identity = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+        assert_eq!(ColorFilter::default().matrix(), identity);
+        // Brightness before contrast: 2 * (0.5 * c) - 0.5 = c - 0.5.
+        let filter = ColorFilter {
+            brightness: 0.5,
+            contrast: 2.,
+            ..Default::default()
+        };
+        assert_eq!(filter.matrix()[1], [0., 1., 0., -0.5]);
+        // Full grayscale gives every channel the luma.
+        let gray = ColorFilter {
+            grayscale: 1.,
+            ..Default::default()
+        };
+        assert!(
+            gray.matrix()
+                .iter()
+                .all(|row| *row == [0.2126, 0.7152, 0.0722, 0.])
+        );
+    }
 
     #[test]
     fn test_basic_highlight_style_combination() {
