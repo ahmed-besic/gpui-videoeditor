@@ -32,12 +32,29 @@ pub fn swap_rgba_pa_to_bgra(color: &mut [u8]) {
 
 pub(crate) fn unpremultiply(color: &mut [u8]) {
     if color[3] > 0 && color[3] < 255 {
-        let a = color[3] as f32 / 255.;
-        color[0] = (color[0] as f32 / a) as u8;
-        color[1] = (color[1] as f32 / a) as u8;
-        color[2] = (color[2] as f32 / a) as u8;
+        let row = &UNPREMULTIPLY[color[3] as usize];
+        color[0] = row[color[0] as usize];
+        color[1] = row[color[1] as usize];
+        color[2] = row[color[2] as usize];
     }
 }
+
+/// `UNPREMULTIPLY[a][c]` is `c / (a / 255)` in `f32`, truncated: the float math this table
+/// replaces, computed at compile time so each pixel costs three lookups instead of three divides.
+static UNPREMULTIPLY: [[u8; 256]; 256] = {
+    let mut table = [[0; 256]; 256];
+    let mut a = 1;
+    while a < 256 {
+        let alpha = a as f32 / 255.;
+        let mut c = 0;
+        while c < 256 {
+            table[a][c] = (c as f32 / alpha) as u8;
+            c += 1;
+        }
+        a += 1;
+    }
+    table
+};
 
 /// An RGBA color
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -1071,6 +1088,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn unpremultiply_matches_float_division_for_every_value_and_alpha() {
+        // The float math the lookup table replaced, kept as the reference.
+        fn divide(color: &mut [u8]) {
+            if color[3] > 0 && color[3] < 255 {
+                let a = color[3] as f32 / 255.;
+                color[0] = (color[0] as f32 / a) as u8;
+                color[1] = (color[1] as f32 / a) as u8;
+                color[2] = (color[2] as f32 / a) as u8;
+            }
+        }
+        for a in 0..=255 {
+            for c in 0..=255 {
+                let pixel = [c, 255 - c, c / 2, a];
+                let (mut expected, mut actual) = (pixel, pixel);
+                divide(&mut expected);
+                unpremultiply(&mut actual);
+                assert_eq!(actual, expected, "pixel {pixel:?}");
+            }
+        }
+    }
 
     #[test]
     fn test_deserialize_three_value_hex_to_rgba() {
