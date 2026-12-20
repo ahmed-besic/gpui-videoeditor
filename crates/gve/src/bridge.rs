@@ -1364,9 +1364,10 @@ impl TextBlock {
     }
 
     fn finish(mut self, probe: Option<Probe>) -> Option<AnyElement> {
-        // Trailing spaces hang, and a final line break starts no empty row (as in CSS).
-        let end = self.text.trim_end_matches(' ');
-        let end = end.strip_suffix('\n').unwrap_or(end).len();
+        // A final line break starts no empty row, and trailing spaces hang (as in CSS). A row of
+        // only preserved spaces after a break still counts.
+        let end = self.text.strip_suffix('\n').unwrap_or(&self.text[..]);
+        let end = end.trim_end_matches(' ').len();
         self.text.truncate(end);
         if self.text.is_empty() {
             return None;

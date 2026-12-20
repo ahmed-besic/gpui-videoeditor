@@ -448,16 +448,18 @@ fn inspect_reports_boxes_after_transforms() {
 fn pre_line_and_pre_wrap_text_breaks_at_authored_newlines() {
     // 50px rows; the final newline starts no empty row.
     let dir = TempDir::new("whitespace");
-    for (class, rows) in [
-        ("", 1.),
-        ("whitespace-pre-line", 2.),
-        ("whitespace-pre-wrap", 2.),
+    for (class, text, rows) in [
+        ("", r"Build\n  faster\n", 1.),
+        ("whitespace-pre-line", r"Build\n  faster\n", 2.),
+        ("whitespace-pre-wrap", r"Build\n  faster\n", 2.),
+        // A last row of only spaces is still a row.
+        ("whitespace-pre-wrap", r"Build\n  ", 2.),
     ] {
         let scene = dir.scene(&format!(
             r#"export const meta = {{ width: 400, height: 300, fps: 30, duration: 1 }}
                export default () => (
                  <div class="size-full">
-                   <h1 id="title" class="text-[40px] leading-[50px] {class}">{{"Build\n  faster\n"}}</h1>
+                   <h1 id="title" class="text-[40px] leading-[50px] {class}">{{"{text}"}}</h1>
                  </div>
                )"#
         ));
