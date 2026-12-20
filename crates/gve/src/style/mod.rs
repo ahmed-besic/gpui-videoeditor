@@ -337,6 +337,10 @@ enum NumProp {
     Grow,
     Shrink,
     FontWeight,
+    Brightness,
+    Contrast,
+    Grayscale,
+    Saturate,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -568,6 +572,12 @@ impl Parsed {
             NumProp::Grow => s.flex_grow = Some(n),
             NumProp::Shrink => s.flex_shrink = Some(n),
             NumProp::FontWeight => s.text.font_weight = Some(FontWeight(n)),
+            NumProp::Brightness => s.color_filter.get_or_insert_default().brightness = n.max(0.),
+            NumProp::Contrast => s.color_filter.get_or_insert_default().contrast = n.max(0.),
+            NumProp::Grayscale => {
+                s.color_filter.get_or_insert_default().grayscale = n.clamp(0., 1.)
+            }
+            NumProp::Saturate => s.color_filter.get_or_insert_default().saturate = n.max(0.),
         }
     }
 

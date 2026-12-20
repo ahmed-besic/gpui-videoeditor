@@ -304,6 +304,9 @@ pub struct Style {
     /// standard deviation. Zero for none.
     pub blur: Pixels,
 
+    /// Recolors this element and its children, like the CSS `filter` color functions.
+    pub color_filter: ColorFilter,
+
     /// How far this element and its children are moved when painted, like the CSS `translate`
     /// property. Fractions are of the element's own size. Layout and hit testing ignore it.
     #[refineable]
@@ -419,6 +422,45 @@ pub enum Visibility {
     Visible,
     /// The element should not be drawn, but should still take up space in the layout.
     Hidden,
+}
+
+/// The CSS `filter` color functions, applied in the order Tailwind applies them: `brightness()`,
+/// `contrast()`, `grayscale()`, then `saturate()`, each clamped to 0..1 as in CSS. Amounts are
+/// fractions (1 = 100%). The default changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ColorFilter {
+    #[expect(missing_docs)]
+    pub brightness: f32,
+    #[expect(missing_docs)]
+    pub contrast: f32,
+    /// From 0 to 1.
+    pub grayscale: f32,
+    #[expect(missing_docs)]
+    pub saturate: f32,
+}
+
+impl Default for ColorFilter {
+    fn default() -> Self {
+        Self {
+            brightness: 1.,
+            contrast: 1.,
+            grayscale: 0.,
+            saturate: 1.,
+        }
+    }
+}
+
+impl ColorFilter {
+    /// The amounts in the order they're applied.
+    pub fn amounts(&self) -> [f32; 4] {
+        let Self {
+            brightness,
+            contrast,
+            grayscale,
+            saturate,
+        } = *self;
+        [brightness, contrast, grayscale, saturate]
+    }
 }
 
 /// A shadow of text, like a layer of the CSS `text-shadow` property: the glyphs' coverage,
@@ -924,6 +966,7 @@ impl Default for Style {
             opacity: None,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,
+            color_filter: ColorFilter::default(),
             translate: Point::default(),
             rotate: Radians::default(),
             scale: size(1., 1.),

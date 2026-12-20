@@ -140,7 +140,10 @@ impl Rule {
 /// Utility prefixes; a bare prefix (`border`, `rounded`, `shadow`, `grow`) gets value "".
 const RULES: &[(&str, Rule)] = {
     use LenProp::*;
-    use NumProp::{Grow, Opacity, Rotate, RotateX, RotateY, RotateZ, Scale, Shrink};
+    use NumProp::{
+        Brightness, Contrast, Grayscale, Grow, Opacity, Rotate, RotateX, RotateY, RotateZ,
+        Saturate, Scale, Shrink,
+    };
     use Side::{All, Bottom, Left, Right, Top};
     &[
         ("p", Rule::Len(Padding(All))),
@@ -245,6 +248,10 @@ const RULES: &[(&str, Rule)] = {
         ("aspect", Rule::Aspect),
         ("backdrop-blur", Rule::BackdropBlur),
         ("blur", Rule::Blur),
+        ("brightness", Rule::Num(Brightness)),
+        ("contrast", Rule::Num(Contrast)),
+        ("grayscale", Rule::Num(Grayscale)),
+        ("saturate", Rule::Num(Saturate)),
         ("text-shadow", Rule::TextShadow),
     ]
 };
@@ -415,7 +422,8 @@ fn overflow(p: &mut Parsed, axis: Axis, value: Overflow) {
 
 const ANIMATE: &str = "CSS transitions and animations don't run in video; animate with t \
                        (interpolate, spring)";
-const FILTERS: &str = "only blur-* and backdrop-blur-* filters are supported";
+const FILTERS: &str = "only blur-*, brightness-*, contrast-*, grayscale, saturate-* and \
+                       backdrop-blur-* filters are supported";
 const INTERACTIVE: &str = "interaction classes have no meaning in video";
 const SCROLL: &str = "scrolling has no meaning in video; use overflow-hidden";
 const OPACITY_V3: &str = "v3 opacity utilities are gone; use a modifier like bg-black/50";
@@ -458,10 +466,6 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("backdrop-sepia", FILTERS),
     ("backdrop-filter", FILTERS),
     ("drop-shadow", FILTERS),
-    ("brightness-", FILTERS),
-    ("contrast-", FILTERS),
-    ("grayscale", FILTERS),
-    ("saturate-", FILTERS),
     ("hue-rotate-", FILTERS),
     ("invert", FILTERS),
     ("sepia", FILTERS),
@@ -890,7 +894,9 @@ impl State {
             }
             Rule::Num(prop) => {
                 let n = match (prop, arbitrary(v)) {
-                    (NumProp::Grow | NumProp::Shrink, _) if v.is_empty() => Some(1.),
+                    (NumProp::Grow | NumProp::Shrink | NumProp::Grayscale, _) if v.is_empty() => {
+                        Some(1.)
+                    }
                     (
                         NumProp::Rotate | NumProp::RotateX | NumProp::RotateY | NumProp::RotateZ,
                         Some(a),

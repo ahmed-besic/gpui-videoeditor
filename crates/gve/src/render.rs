@@ -2097,6 +2097,63 @@ mod tests {
     }
 
     #[test]
+    fn should_recolor_filtered_elements_like_a_browser() {
+        // Given 16 px boxes on black, each with color filters, which browsers clamp to 0..1
+        // after every step,
+        let cases = [
+            // 0.2126 × 255
+            (r#"<div class="bg-[#ff0000] grayscale" />"#, [54; 3]),
+            // animated from t: 0.4 × 255 at t = 1
+            (
+                r#"<div class="bg-white" style={{ brightness: 0.4 * t }} />"#,
+                [102; 3],
+            ),
+            // 0.25 × 255
+            (r#"<div class="bg-black contrast-50" />"#, [64; 3]),
+            // the straight color is clamped, so it stays 50% white
+            (r#"<div class="bg-white/50 brightness-200" />"#, [128; 3]),
+            // red is clamped to 1 before its luma is taken
+            (
+                r#"<div class="bg-[#ff0000] brightness-150 grayscale" />"#,
+                [54; 3],
+            ),
+            // white is clamped to 1 before contrast: 0.75 × 255
+            (
+                r#"<div class="bg-white brightness-200 contrast-50" />"#,
+                [191; 3],
+            ),
+            // (1, 0.75, 0) before saturate, then halfway to its luma, as BGR
+            (
+                r#"<div class="bg-[#ff8000] brightness-150 saturate-50" />"#,
+                [96, 192, 223],
+            ),
+        ];
+        let columns = cases.len();
+        let width = 16 * columns;
+        let boxes: String = cases.iter().map(|(div, _)| *div).collect();
+        let scene = scene(
+            "color-filters",
+            &format!(
+                r#"export const meta = {{ width: {width}, height: 16, fps: 30, duration: 2 }};
+                export default function Video({{ t }}) {{
+                  return <div class="size-full grid grid-cols-{columns} bg-black">{boxes}</div>
+                }}"#
+            ),
+        );
+
+        // when the frame at t = 1 is rendered,
+        let frame = renderer(&scene)
+            .render_frame(scene.frame(1.).unwrap())
+            .unwrap();
+
+        // then each box has the browser's color.
+        for (i, (div, expected)) in cases.into_iter().enumerate() {
+            let pixel = &frame.as_bytes()[(8 * width + 16 * i + 8) * 4..][..3];
+            assert_eq!(pixel, expected, "{div}");
+        }
+    }
+
+    #[test]
     fn should_smear_a_moving_box_over_half_a_frame_and_keep_static_pixels() {
         let scene = scene("smear", &format!("{META}{MOVING_BOX}"));
         let mut renderer = renderer(&scene);

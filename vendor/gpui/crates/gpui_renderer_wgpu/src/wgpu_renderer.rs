@@ -6,9 +6,9 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, Bounds, DevicePixels, EffectLayer, GpuSpecs, PaintedPath,
-    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
-    quad_depth_scale,
+    AtlasTextureId, BackdropBlur, Bounds, ColorFilter, DevicePixels, EffectLayer, GpuSpecs,
+    PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+    quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -2306,6 +2306,8 @@ impl WgpuRendererCore {
             level_scale,
             opacity: layer.effect.opacity,
             atlas_origin: [0., 0.],
+            pad2: [0.; 2],
+            color_filter: layer.effect.color_filter.amounts(),
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(
@@ -2559,6 +2561,8 @@ impl WgpuRendererCore {
                     level_scale: (1 << item.plan.level) as f32,
                     opacity: blur.opacity,
                     atlas_origin: atlas_origin.map(|side| side as f32),
+                    pad2: [0.; 2],
+                    color_filter: ColorFilter::default().amounts(),
                 }
             })
             .collect();
@@ -2644,6 +2648,8 @@ impl WgpuRendererCore {
             level_scale: blurred.scale,
             opacity: blur.opacity,
             atlas_origin: [0., 0.],
+            pad2: [0.; 2],
+            color_filter: ColorFilter::default().amounts(),
         };
         Ok(BlurDraw {
             composite: self.write_instance_binding(
@@ -4444,6 +4450,7 @@ mod tests {
             let clip = solid_quad(0., 0., 96., 64., gpui::black()).bounds;
             scene.pop_effect_layer(gpui::LayerEffect {
                 blur_radius: blur_radius.into(),
+                color_filter: ColorFilter::default(),
                 opacity: 0.5,
                 content_mask: ContentMask { bounds: clip },
             });
@@ -4483,6 +4490,7 @@ mod tests {
         let target = solid_quad(0., 0., 64., 32., gpui::black()).bounds;
         scene.pop_effect_layer(gpui::LayerEffect {
             blur_radius: 6f32.into(),
+            color_filter: ColorFilter::default(),
             opacity: 1.,
             content_mask: ContentMask { bounds: target },
         });
