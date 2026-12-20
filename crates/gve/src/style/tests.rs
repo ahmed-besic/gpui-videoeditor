@@ -448,23 +448,21 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
 
 #[test]
 fn whitespace_pre_classes_wrap_and_keep_line_breaks() {
+    use WhiteSpace::{Balance, Normal};
+    use WhiteSpaceCollapse::{Collapse, Preserve, PreserveBreaks};
     let cases = [
-        ("whitespace-pre-line", WhiteSpaceCollapse::PreserveBreaks),
-        ("whitespace-pre-wrap", WhiteSpaceCollapse::Preserve),
+        ("whitespace-pre-line", Normal, PreserveBreaks),
+        ("whitespace-pre-wrap", Normal, Preserve),
         // An inner block can go back to collapsing.
-        (
-            "whitespace-pre-line whitespace-normal",
-            WhiteSpaceCollapse::Collapse,
-        ),
+        ("whitespace-pre-line whitespace-normal", Normal, Collapse),
+        // Balancing survives, whichever class comes first.
+        ("text-balance whitespace-pre-line", Balance, PreserveBreaks),
+        ("whitespace-pre-line text-balance", Balance, PreserveBreaks),
     ];
-    for (class, collapse) in cases {
+    for (class, wrap, collapse) in cases {
         let p = classes(class);
         assert_eq!(p.diagnostics, [], "{class}");
-        assert_eq!(
-            p.refinement.text.white_space,
-            Some(WhiteSpace::Normal),
-            "{class}"
-        );
+        assert_eq!(p.refinement.text.white_space, Some(wrap), "{class}");
         assert_eq!(p.white_space_collapse, Some(collapse), "{class}");
     }
 }

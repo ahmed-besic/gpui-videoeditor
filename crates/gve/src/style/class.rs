@@ -344,9 +344,12 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("backface-visible", |p| p.transform.backface_hidden = false),
 ];
 
-/// CSS `white-space`: wrapping (GPUI) and collapsing (the bridge) together.
+/// CSS `white-space`: wrapping (GPUI) and collapsing (the bridge) together. Like CSS, it
+/// leaves `text-balance` in place when it wraps.
 fn white_space(p: &mut Parsed, wrap: WhiteSpace, collapse: WhiteSpaceCollapse) {
-    p.refinement.text.white_space = Some(wrap);
+    if !(wrap == WhiteSpace::Normal && p.refinement.text.white_space == Some(WhiteSpace::Balance)) {
+        p.refinement.text.white_space = Some(wrap);
+    }
     p.white_space_collapse = Some(collapse);
 }
 
