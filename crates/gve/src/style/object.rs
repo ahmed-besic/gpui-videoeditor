@@ -1,7 +1,8 @@
 //! The `style` prop: camelCase CSS-like keys that override classes.
 //! Numbers are px (degrees for `rotate`, `rotateX`, `rotateY` and `rotateZ`), except where CSS/React treat
 //! them as unitless: `lineHeight` (multiple of the font size), `opacity`, `scale*`, `fontWeight`,
-//! and `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length.
+//! and `originX/Y` (fraction of the box). `blur` and `backdropBlur` are the CSS `blur()` length;
+//! `brightness`, `contrast`, `grayscale` and `saturate` are the CSS filter amounts (1 = 100%).
 //! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
 //! "hidden" or "visible". `objectPosition` is a CSS position string too ("30% 20%", "0px 40px").
 
@@ -57,11 +58,14 @@ const KEYS: &[(&str, Key)] = {
         ("borderWidth", Key::Len(BorderWidth(All))),
         ("bottom", Key::Len(Inset(Bottom))),
         ("boxShadow", Key::BoxShadow),
+        ("brightness", Key::Num(NumProp::Brightness)),
         ("color", Key::Color(ColorProp::Text)),
         ("columnGap", Key::Len(Gap(Axis::X))),
+        ("contrast", Key::Num(NumProp::Contrast)),
         ("fontSize", Key::Len(FontSize)),
         ("fontWeight", Key::Num(NumProp::FontWeight)),
         ("gap", Key::Len(Gap(Axis::Both))),
+        ("grayscale", Key::Num(NumProp::Grayscale)),
         ("height", Key::Len(Size(Axis::Y))),
         ("left", Key::Len(Inset(Left))),
         ("letterSpacing", Key::Len(LetterSpacing)),
@@ -92,6 +96,7 @@ const KEYS: &[(&str, Key)] = {
         ("rotateY", Key::Num(NumProp::RotateY)),
         ("rotateZ", Key::Num(NumProp::RotateZ)),
         ("rowGap", Key::Len(Gap(Axis::Y))),
+        ("saturate", Key::Num(NumProp::Saturate)),
         ("scale", Key::Num(NumProp::Scale(Axis::Both))),
         ("scaleX", Key::Num(NumProp::Scale(Axis::X))),
         ("scaleY", Key::Num(NumProp::Scale(Axis::Y))),
@@ -154,7 +159,8 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "filter",
-        "only blur is supported: use the blur key, e.g. blur: 8",
+        "use the blur, brightness, contrast, grayscale and saturate keys, e.g. blur: 8, \
+         brightness: 0.75",
     ),
     (
         "backdropFilter",

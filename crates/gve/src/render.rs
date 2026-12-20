@@ -2097,6 +2097,40 @@ mod tests {
     }
 
     #[test]
+    fn should_recolor_filtered_elements_by_their_color_matrix() {
+        // Given 16 px boxes on black, each with a color filter: grayscale red, brightness
+        // animated from t, contrast on black, and brightness on a translucent box (CSS clamps
+        // its straight color, so it stays 50% white),
+        let scene = scene(
+            "color-filters",
+            r#"export const meta = { width: 64, height: 16, fps: 30, duration: 2 };
+            export default function Video({ t }) {
+              return <div class="size-full flex bg-black">
+                <div class="size-4 bg-[#ff0000] grayscale" />
+                <div class="size-4 bg-white" style={{ brightness: 0.4 * t }} />
+                <div class="size-4 bg-black contrast-50" />
+                <div class="size-4 bg-white/50 brightness-200" />
+              </div>
+            }"#,
+        );
+
+        // when the frame at t = 1 is rendered,
+        let frame = renderer(&scene)
+            .render_frame(scene.frame(1.).unwrap())
+            .unwrap();
+
+        // then each box is its color mapped by the filter's matrix, in sRGB.
+        let expected = [54, 102, 64, 128]; // 0.2126 × 255, 0.4 × 255, 0.25 × 255, 0.5 × 255
+        for (i, gray) in expected.into_iter().enumerate() {
+            let pixel = &frame.as_bytes()[(8 * 64 + 16 * i + 8) * 4..][..3];
+            assert!(
+                pixel.iter().all(|c| c.abs_diff(gray) <= 1),
+                "box {i}: {pixel:?}, expected {gray}"
+            );
+        }
+    }
+
+    #[test]
     fn should_smear_a_moving_box_over_half_a_frame_and_keep_static_pixels() {
         let scene = scene("smear", &format!("{META}{MOVING_BOX}"));
         let mut renderer = renderer(&scene);

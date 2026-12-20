@@ -53,7 +53,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 - Transform: `x`, `y` (translate; `"50%"` is of the element's own size), `translateZ`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`).
 - Media: `objectPosition` (`"30% 20%"`, `"0px 40px"`, `"top left"`), to pan inside an `img` or `video`.
 - Box: `width`, `height`, `left`, `top`, `right`, `bottom`, `padding`, `paddingTop`/`Right`/`Bottom`/`Left`/`X`/`Y`, the same for `margin`, `gap`, `columnGap`, `rowGap`, `borderWidth`, `borderRadius` (1–4 lengths, like CSS), `borderTopLeftRadius` and the other three corners.
-- Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length).
+- Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length), `brightness`, `contrast`, `grayscale`, `saturate` (CSS filter amounts: `0.75` or `"75%"`).
 - Text: `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`.
 
 ## Styling: the Tailwind v4 subset
@@ -65,15 +65,15 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 - **Borders and radius**: `border`, `border-2`, `border-x/y/t/r/b/l-*`, `border-dashed`; a border needs a color class (`border-sky-400`, one color for all sides); `rounded-*` (`xs`…`4xl`, `full`, `[12px]`) per side or corner (`rounded-t-*`, `rounded-tl-*`) and logical (`rounded-s-*`, `rounded-ee-*`).
 - **Color and gradients**: `bg-*`, `text-*`, `border-*` with the Tailwind palette, hex, `rgb()`, `hsl()`, `oklch()`. Linear: `bg-linear-to-r` (any side or corner) or an angle (`bg-linear-45`, `-bg-linear-45`, `bg-linear-[135deg]`) with `from-*`, `via-*`, `to-*` and positions (`from-10%`, `via-30%`); or listed stops, 2 to 4 (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, `bg-[linear-gradient(to_right,…)]`). Radial: `bg-radial` or `bg-radial-[at_25%_25%]` with the same stops (a glow: `bg-radial from-sky-400/60 to-transparent`), or `bg-[radial-gradient(…)]`. `/srgb` or `/oklab` picks the interpolation (`bg-linear-to-r/srgb`); v3's `bg-gradient-to-*` works too.
 - **Text and fonts**: `text-xs`…`text-9xl` (with `/N` line height: `text-4xl/10`), `text-left|center|right`, `font-thin`…`font-black`, `font-[650]`, `font-sans|serif|mono`, `font-[Inter]` (a family in `fonts/`; quote names that look like weights: `font-['Black']`), `leading-*`, `tracking-*`, `italic`, `underline`, `line-through`, `uppercase`, `lowercase`, `capitalize`, `tabular-nums`, `proportional-nums`, `font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`, `whitespace-nowrap`, `whitespace-pre-line` (keep the line breaks in text like `{"Build faster\nShip sooner"}`), `whitespace-pre-wrap` (keep line breaks and spaces), `text-balance` (rows of even length, for text of 2 to 6 rows), `truncate`, `text-ellipsis`, `line-clamp-N`.
-- **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`).
+- **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`); color filters `brightness-*`, `contrast-*`, `saturate-*` (percent: `brightness-75`, `saturate-150`, `contrast-[1.25]`) and `grayscale` (`grayscale-50`), applied as one color matrix, e.g. to match or dim footage: `<video class="size-full object-cover brightness-75 saturate-50" />`.
 - **Transforms**: `translate-*`, `rotate-*`, `scale-*`, `scale-x/y-*` (negative too), `origin-*` (`top-left`, `[25%_75%]`), and 3D below.
 
 Limits:
 - Gradients have at most 4 stops; radial ones are CSS's default ellipse (no `circle` or sizes); no conic gradients or background images (use an absolute `<img>` with `object-cover`).
 - **Glows:** a radial gradient reaches its last stop at the box's corners, so `bg-radial from-sky-400 to-transparent` still shows the box's edges (as in CSS). End it early for a soft glow: `bg-radial from-sky-400 to-transparent to-70%`.
 - Clips are rectangles: `overflow-hidden` ignores rounded corners, and on a rotated or 3D-turned element clips to its bounding box (`rotated-clip`).
-- No filters besides blur, no blend modes, masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
-- A blurred element is clipped after it's blurred, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box.
+- No filters besides blur, brightness, contrast, grayscale and saturate (no `hue-rotate`, `invert`, `sepia`, `drop-shadow`, or backdrop filters besides `backdrop-blur`), no blend modes, masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
+- A blurred or color-filtered element is clipped after it's filtered, and its opacity applies to it as a whole. Color filters compose before clamping, so extreme chains (`brightness-200 contrast-50`) can differ slightly from a browser. A rotated `backdrop-blur` box blurs what's under its bounding box.
 - Use ` ` (non-breaking space) to keep runs of spaces. In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
 
 ## 3D
@@ -156,7 +156,7 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 - Thousands of nodes per frame are slow. Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>` and move it with `style={{ x, y }}`.
 - An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame. Animate its position, opacity or a clipping wrapper rather than its attributes.
 - Very large text blocks are costly; images and video frames are not.
-- Blur costs a pass. `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` draws the element offscreen first (about 15 ms for a full-screen `blur-xl`). Blur small regions, and drop the class (or `blur: 0`) when it isn't visible. Static text shadows are cheap; an animated shadow blur costs under 1 ms a frame for a 160 px title.
+- Blur costs a pass. `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` and color filters draw the element offscreen first (about 15 ms for a full-screen `blur-xl`). Blur small regions, and drop the class (or `blur: 0`) when it isn't visible. Static text shadows are cheap; an animated shadow blur costs under 1 ms a frame for a 160 px title.
 
 ## Errors and warnings
 

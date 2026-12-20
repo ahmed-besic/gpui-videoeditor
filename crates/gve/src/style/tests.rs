@@ -1,8 +1,8 @@
 use gpui::{
-    AlignContent, AlignItems, BoxShadow, ColorSpace, Display, FlexDirection, FontStyle, FontWeight,
-    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Length, Overflow, Position, Rgba,
-    StyleRefinement, TextAlign, TextOverflow, TextShadow, UnderlineStyle, WhiteSpace,
-    linear_color_stop, linear_gradient, point, px, relative,
+    AlignContent, AlignItems, BoxShadow, ColorFilter, ColorSpace, Display, FlexDirection,
+    FontStyle, FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Length,
+    Overflow, Position, Rgba, StyleRefinement, TextAlign, TextOverflow, TextShadow, UnderlineStyle,
+    WhiteSpace, linear_color_stop, linear_gradient, point, px, relative,
 };
 use serde_json::{Map, Value, json};
 
@@ -201,6 +201,24 @@ fn classes_map_to_the_whole_refinement() {
         ("blur backdrop-blur-none", |s, _, _| {
             s.blur = Some(px(8.));
             s.backdrop_blur = Some(px(0.));
+        }),
+        // Color filters are fractions; bare grayscale is 100%.
+        (
+            "brightness-75 contrast-[1.25] grayscale saturate-150",
+            |s, _, _| {
+                s.color_filter = Some(ColorFilter {
+                    brightness: 0.75,
+                    contrast: 1.25,
+                    grayscale: 1.,
+                    saturate: 1.5,
+                });
+            },
+        ),
+        ("grayscale-[25%]", |s, _, _| {
+            s.color_filter = Some(ColorFilter {
+                grayscale: 0.25,
+                ..Default::default()
+            });
         }),
         // A text shadow's color replaces each layer's color, and its blur is halved like a
         // box shadow's.
@@ -521,7 +539,7 @@ fn colors_match_tailwind_v4_and_css_syntax() {
 #[test]
 fn style_object_overrides_classes() {
     let p = parse(
-        "opacity-50 p-4 text-red-500 rotate-12 leading-loose",
+        "opacity-50 p-4 text-red-500 rotate-12 leading-loose saturate-50 brightness-150",
         &style(json!({
             "paddingTop": 10,
             "padding": "2rem",
@@ -535,6 +553,8 @@ fn style_object_overrides_classes() {
             "boxShadow": "0 10px 30px rgba(0,0,0,0.5), inset 0 1px 0 #ffffff",
             "blur": 3.5,
             "backdropBlur": "12px",
+            "brightness": 0.5,
+            "grayscale": "100%",
             "textShadow": "0 1px 4px #000, 2px 2px #f00",
             "rotateX": 30,
             "rotateY": "-0.5turn",
@@ -571,6 +591,14 @@ fn style_object_overrides_classes() {
     // A 30px CSS blur is a 15px GPUI sigma.
     assert_eq!((shadows[0].blur_radius, shadows[1].inset), (px(15.), true));
     assert_eq!((s.blur, s.backdrop_blur), (Some(px(3.5)), Some(px(12.))));
+    // Filter keys override their class one by one.
+    let filter = ColorFilter {
+        brightness: 0.5,
+        grayscale: 1.,
+        saturate: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(s.color_filter, Some(filter));
     let text_shadows = s.text.text_shadow.as_ref().unwrap();
     assert_eq!(
         text_shadows
@@ -706,7 +734,7 @@ fn unsupported_input_explains_itself() {
             "",
             json!({ "filter": "blur(4px)" }),
             "style.filter: \"blur(4px)\"",
-            "blur key",
+            "saturate keys",
         ),
         (
             "",
