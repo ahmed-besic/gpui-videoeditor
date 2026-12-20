@@ -447,6 +447,29 @@ fn transform_and_extra_fields_come_out_of_the_refinement() {
 }
 
 #[test]
+fn whitespace_pre_classes_wrap_and_keep_line_breaks() {
+    let cases = [
+        ("whitespace-pre-line", WhiteSpaceCollapse::PreserveBreaks),
+        ("whitespace-pre-wrap", WhiteSpaceCollapse::Preserve),
+        // An inner block can go back to collapsing.
+        (
+            "whitespace-pre-line whitespace-normal",
+            WhiteSpaceCollapse::Collapse,
+        ),
+    ];
+    for (class, collapse) in cases {
+        let p = classes(class);
+        assert_eq!(p.diagnostics, [], "{class}");
+        assert_eq!(
+            p.refinement.text.white_space,
+            Some(WhiteSpace::Normal),
+            "{class}"
+        );
+        assert_eq!(p.white_space_collapse, Some(collapse), "{class}");
+    }
+}
+
+#[test]
 fn object_position_takes_tailwind_keywords_and_css_positions() {
     use Offset::{Fraction as F, Px};
     let cases = [

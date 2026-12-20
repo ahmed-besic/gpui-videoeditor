@@ -34,6 +34,8 @@ pub struct Parsed {
     pub letter_spacing: Option<LetterSpacing>,
     /// GPUI has no text-transform; the bridge applies it to text content. Cascades like CSS.
     pub text_transform: Option<TextTransform>,
+    /// GPUI only wraps; the bridge collapses whitespace in text content. Cascades like CSS.
+    pub white_space_collapse: Option<WhiteSpaceCollapse>,
     /// The `bg-linear-*` or `bg-radial-*` gradient, exactly. `refinement.background` also holds
     /// it as a GPUI gradient (corner directions approximated as 45° multiples) for consumers that
     /// ignore this.
@@ -177,6 +179,17 @@ pub enum TextTransform {
     Uppercase,
     Lowercase,
     Capitalize,
+}
+
+/// CSS `white-space-collapse`: what happens to spaces and newlines in text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WhiteSpaceCollapse {
+    /// Runs of spaces and newlines become one space.
+    Collapse,
+    /// `whitespace-pre-line`: newlines break the line; runs of spaces become one.
+    PreserveBreaks,
+    /// `whitespace-pre-wrap`: newlines and spaces are kept.
+    Preserve,
 }
 
 /// GVE's copy of `gpui::ObjectFit`, which isn't `Copy`/`PartialEq`/`Debug`.
