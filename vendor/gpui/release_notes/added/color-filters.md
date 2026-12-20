@@ -1,1 +1,1 @@
-gpui: Add the `color_filter` style property (`ColorFilter`: brightness, contrast, grayscale and saturate, like the CSS `filter` color functions), which recolors an element and its children in an effect layer with one color matrix, after its blur.
+gpui: Add the `color_filter` style property (`ColorFilter`: brightness, contrast, grayscale and saturate, like the CSS `filter` color functions), which recolors an element and its children in an effect layer, after its blur.

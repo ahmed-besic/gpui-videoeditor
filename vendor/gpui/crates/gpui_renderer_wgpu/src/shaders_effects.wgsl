@@ -88,7 +88,7 @@ fn fs_blur_gaussian(input: BlurPassVarying) -> @location(0) vec4<f32> {
 
 // Draws a blurred image, held premultiplied at `level_scale` device pixels per texel from
 // `region_origin` (stored at `atlas_origin` in `t_sprite`), within a rounded box, recolored by
-// `color_matrix` (`ColorFilter::matrix`; the identity changes nothing).
+// `color_filter` (`ColorFilter::amounts`; the default changes nothing).
 struct BlurComposite {
     bounds: Bounds,
     content_mask: Bounds,
@@ -99,7 +99,7 @@ struct BlurComposite {
     level_scale: f32,
     opacity: f32,
     atlas_origin: vec2<f32>,
-    color_matrix: mat3x4<f32>,
+    color_filter: vec4<f32>,
 }
 
 @group(1) @binding(0) var<storage, read> b_blur_composites: array<BlurComposite>;
@@ -159,8 +159,20 @@ fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
     let clamped = clamp(texel, vec2<f32>(0.5), composite.region_size - 0.5);
     let texture_size = vec2<f32>(textureDimensions(t_sprite, 0));
     let color = textureSampleLevel(t_sprite, s_sprite, (composite.atlas_origin + clamped) / texture_size, 0.0);
-    // The matrix's offsets are weighted by alpha, which maps premultiplied colors as it maps
-    // straight ones; the result is clamped like a straight color in 0..1.
-    let rgb = clamp(color * composite.color_matrix, vec3<f32>(0.0), vec3<f32>(color.a));
+    // Brightness, contrast, grayscale, then saturate, each clamped like CSS clamps a straight
+    // color to 0..1: on this premultiplied one, to 0..alpha, with contrast's offset weighted by
+    // alpha. Each step is written so its default amount returns the color exactly.
+    let amounts = composite.color_filter;
+    let alpha = vec3<f32>(color.a);
+    var rgb = clamp(color.rgb * amounts.x, vec3<f32>(0.0), alpha);
+    rgb = clamp(rgb * amounts.y + alpha * (0.5 - 0.5 * amounts.y), vec3<f32>(0.0), alpha);
+    rgb = filter_saturation(rgb, 1.0 - amounts.z, alpha);
+    rgb = filter_saturation(rgb, amounts.w, alpha);
     return vec4<f32>(rgb, color.a) * coverage;
+}
+
+// CSS `saturate()`, with the Rec. 709 luma weights its spec rounds, clamped to 0..alpha.
+fn filter_saturation(rgb: vec3<f32>, amount: f32, alpha: vec3<f32>) -> vec3<f32> {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return clamp(rgb * amount + luma * (1.0 - amount), vec3<f32>(0.0), alpha);
 }
