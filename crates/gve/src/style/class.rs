@@ -15,8 +15,8 @@ use super::object::{gpui_shadow, gpui_text_shadow, split_top_level};
 use super::{
     Axis::{self, Both, X, Y},
     ColorProp, Corner, Corners, Diagnostic, Gradient, GradientDirection, GradientShape,
-    GradientStop, Len, LenProp, NumProp, ObjectFit, Offset, Parsed, Side, TextTransform, angle,
-    css_len, farthest_corner, num, ratio, suggest,
+    GradientStop, Len, LenProp, NumProp, ObjectFit, Offset, Parsed, Side, TextTransform,
+    WhiteSpaceCollapse, angle, css_len, farthest_corner, num, ratio, suggest,
 };
 
 pub(super) fn parse(class: &str) -> Parsed {
@@ -320,15 +320,17 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("tabular-nums", |p| numbers(p, Some(*b"tnum"))),
     ("proportional-nums", |p| numbers(p, Some(*b"pnum"))),
     ("normal-nums", |p| numbers(p, None)),
-    ("whitespace-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
+    ("whitespace-nowrap", |p| white_space(p, WhiteSpace::Nowrap, WhiteSpaceCollapse::Collapse)),
     ("text-nowrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Nowrap)),
-    ("whitespace-normal", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
+    ("whitespace-normal", |p| white_space(p, WhiteSpace::Normal, WhiteSpaceCollapse::Collapse)),
+    ("whitespace-pre-line", |p| white_space(p, WhiteSpace::Normal, WhiteSpaceCollapse::PreserveBreaks)),
+    ("whitespace-pre-wrap", |p| white_space(p, WhiteSpace::Normal, WhiteSpaceCollapse::Preserve)),
     ("text-wrap", |p| p.refinement.text.white_space = Some(WhiteSpace::Normal)),
     ("text-balance", |p| p.refinement.text.white_space = Some(WhiteSpace::Balance)),
     ("text-ellipsis", |p| p.refinement.text.text_overflow = Some(TextOverflow::Truncate("…".into()))),
     ("truncate", |p| {
         overflow(p, Both, Overflow::Hidden);
-        p.refinement.text.white_space = Some(WhiteSpace::Nowrap);
+        white_space(p, WhiteSpace::Nowrap, WhiteSpaceCollapse::Collapse);
         p.refinement.text.text_overflow = Some(TextOverflow::Truncate("…".into()));
     }),
     ("object-cover", |p| p.object_fit = Some(ObjectFit::Cover)),
@@ -341,6 +343,15 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("backface-hidden", |p| p.transform.backface_hidden = true),
     ("backface-visible", |p| p.transform.backface_hidden = false),
 ];
+
+/// CSS `white-space`: wrapping (GPUI) and collapsing (the bridge) together. Like CSS, it
+/// leaves `text-balance` in place when it wraps.
+fn white_space(p: &mut Parsed, wrap: WhiteSpace, collapse: WhiteSpaceCollapse) {
+    if !(wrap == WhiteSpace::Normal && p.refinement.text.white_space == Some(WhiteSpace::Balance)) {
+        p.refinement.text.white_space = Some(wrap);
+    }
+    p.white_space_collapse = Some(collapse);
+}
 
 /// Digit spacing as an OpenType feature; `None` is the font's default. A font without the
 /// feature ignores it (the bundled IBM Plex and Lilex digits are tabular already).

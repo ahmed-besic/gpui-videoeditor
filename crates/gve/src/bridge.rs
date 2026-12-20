@@ -31,7 +31,7 @@ use crate::{
     assets::{self, About, Assets, Media},
     style::{
         self, Corner, Gradient, GradientDirection, GradientShape, LetterSpacing, ObjectFit, Offset,
-        Parsed, TextTransform, Transform,
+        Parsed, TextTransform, Transform, WhiteSpaceCollapse,
     },
     tree::{Element, Kind, Node},
 };
@@ -311,6 +311,7 @@ struct Inherited {
     /// The text color: inline SVG's `currentColor`.
     color: Hsla,
     text_transform: TextTransform,
+    white_space_collapse: WhiteSpaceCollapse,
     /// The font size, which `em` letter-spacing resolves against where it's declared (CSS).
     font_size: Pixels,
     font_weight: FontWeight,
@@ -424,6 +425,7 @@ impl<'a> Bridge<'a> {
             family: assets::SANS.into(),
             color: black(),
             text_transform: TextTransform::None,
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
             font_size: REM,
             font_weight: FontWeight::NORMAL,
             font_style: FontStyle::Normal,
@@ -562,7 +564,7 @@ impl<'a> Bridge<'a> {
             match &nodes[i] {
                 Node::Text(s) => {
                     let mut text = TextBlock::default();
-                    text.push(s, inherited.text_transform);
+                    text.push(s, inherited.text_transform, inherited.white_space_collapse);
                     items.extend(text.finish(self.text_probe(&trail)).map(Item::Done));
                 }
                 Node::Element(e) => {
@@ -612,7 +614,7 @@ impl<'a> Bridge<'a> {
             match node {
                 Node::Text(s) => {
                     let start = text.text.len();
-                    text.push(s, inherited.text_transform);
+                    text.push(s, inherited.text_transform, inherited.white_space_collapse);
                     if *run != TextStyleRefinement::default() && text.text.len() > start {
                         text.runs.push((start..text.text.len(), run.clone()));
                     }
@@ -638,6 +640,7 @@ impl<'a> Bridge<'a> {
                         transform,
                         letter_spacing,
                         text_transform,
+                        white_space_collapse,
                         ..
                     } = self.parse(e, &trail);
                     if refinement.display == Some(Display::None) {
@@ -686,6 +689,8 @@ impl<'a> Bridge<'a> {
                     }
                     let inherited = Inherited {
                         text_transform: text_transform.unwrap_or(inherited.text_transform),
+                        white_space_collapse: white_space_collapse
+                            .unwrap_or(inherited.white_space_collapse),
                         ..inherited.clone()
                     };
                     if let Some(own) = &mut span.font_features {
@@ -734,6 +739,7 @@ impl<'a> Bridge<'a> {
             object_position,
             letter_spacing,
             text_transform,
+            white_space_collapse,
             gradient,
             inline,
             ..
@@ -787,6 +793,8 @@ impl<'a> Bridge<'a> {
         }
         inherited.color = style.text.color.unwrap_or(inherited.color);
         inherited.text_transform = text_transform.unwrap_or(inherited.text_transform);
+        inherited.white_space_collapse =
+            white_space_collapse.unwrap_or(inherited.white_space_collapse);
         if let Some(size) = style.text.font_size {
             inherited.font_size = size.to_pixels(REM);
         }
@@ -1317,14 +1325,28 @@ struct TextBlock {
 }
 
 impl TextBlock {
-    fn push(&mut self, s: &str, transform: TextTransform) {
+    fn push(&mut self, s: &str, transform: TextTransform, collapse: WhiteSpaceCollapse) {
         for c in s.chars() {
             // CSS collapses only ASCII whitespace; NBSP and other spaces are kept.
             if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
-                if !self.text.is_empty() && !self.text.ends_with(' ') {
-                    self.text.push(' ');
-                }
                 self.in_word = false;
+                match (c, collapse) {
+                    ('\n', WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::Preserve) => {
+                        // GPUI breaks the line here. Pre-line drops the spaces around it.
+                        if collapse == WhiteSpaceCollapse::PreserveBreaks
+                            && self.text.ends_with(' ')
+                        {
+                            self.text.pop();
+                        }
+                        self.text.push('\n');
+                    }
+                    // Tabs and carriage returns too: GPUI has no glyphs for them.
+                    (_, WhiteSpaceCollapse::Preserve) => self.text.push(' '),
+                    _ if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) => {
+                        self.text.push(' ');
+                    }
+                    _ => {}
+                }
                 continue;
             }
             let upper = match transform {
@@ -1342,9 +1364,11 @@ impl TextBlock {
     }
 
     fn finish(mut self, probe: Option<Probe>) -> Option<AnyElement> {
-        if self.text.ends_with(' ') {
-            self.text.pop();
-        }
+        // A final line break starts no empty row, and trailing spaces hang (as in CSS). A row of
+        // only preserved spaces after a break still counts.
+        let end = self.text.strip_suffix('\n').unwrap_or(&self.text[..]);
+        let end = end.trim_end_matches(' ').len();
+        self.text.truncate(end);
         if self.text.is_empty() {
             return None;
         }
@@ -1565,6 +1589,25 @@ mod tests {
                 size: size(px(w), px(h)),
             };
             assert_eq!(content, expected, "{fit:?} {position:?}");
+        }
+    }
+
+    #[test]
+    fn text_keeps_the_line_breaks_and_spaces_its_white_space_keeps() {
+        use WhiteSpaceCollapse::*;
+        let cases = [
+            (Collapse, "Build  faster \n Ship", "Build faster Ship"),
+            (
+                PreserveBreaks,
+                "Build  faster \n Ship",
+                "Build faster\nShip",
+            ),
+            (Preserve, "Build  faster \n\tShip", "Build  faster \n Ship"),
+        ];
+        for (collapse, input, expected) in cases {
+            let mut text = TextBlock::default();
+            text.push(input, TextTransform::None, collapse);
+            assert_eq!(text.text, expected, "{collapse:?}");
         }
     }
 }
