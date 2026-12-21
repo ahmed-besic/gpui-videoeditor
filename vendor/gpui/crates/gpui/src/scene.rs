@@ -1481,7 +1481,11 @@ pub struct PathPaint {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Background,
     pub even_odd: PaddedBool32,
-    pub pad: u32, // align to 8 bytes
+    /// Whether the clip path fills by the even-odd rule.
+    pub clip_even_odd: PaddedBool32,
+    /// The clip path's curves, all of them, unbinned; none means no clip.
+    pub clip_curve_start: u32,
+    pub clip_curve_count: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -1491,6 +1495,8 @@ pub struct PaintedPath {
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
     paint: PathPaint,
+    /// An SVG clip path's curves, in device pixels.
+    clip: Option<Rc<[PathCurve]>>,
 }
 
 #[expect(missing_docs)]
@@ -1510,14 +1516,33 @@ impl PaintedPath {
             content_mask,
             color,
             even_odd: path.even_odd().into(),
-            pad: 0,
+            clip_even_odd: false.into(),
+            clip_curve_start: 0,
+            clip_curve_count: 0,
         };
         Self {
             order: 0,
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
             paint,
+            clip: None,
         }
+    }
+
+    /// Lays the gradient out over `gradient_box` instead of the path's bounds, and paints only
+    /// where `clip` covers (wgpu renderer only).
+    pub(crate) fn with_svg_paint(
+        mut self,
+        gradient_box: Bounds<ScaledPixels>,
+        clip: Option<&Path>,
+        scale_factor: f32,
+    ) -> Self {
+        self.paint.bounds = gradient_box;
+        if let Some(clip) = clip {
+            self.paint.clip_even_odd = clip.even_odd().into();
+            self.clip = Some(clip.scaled_curves(scale_factor).into());
+        }
+        self
     }
 
     pub fn tile_count(&self) -> usize {
@@ -1532,8 +1557,14 @@ impl PaintedPath {
     ) {
         let paint_index = paints.len() as u32;
         let curve_start = curves.len() as u32;
-        paints.push(self.paint);
+        let mut paint = self.paint;
         curves.extend_from_slice(self.tiles.curves());
+        if let Some(clip) = &self.clip {
+            paint.clip_curve_start = curves.len() as u32;
+            paint.clip_curve_count = clip.len() as u32;
+            curves.extend_from_slice(clip);
+        }
+        paints.push(paint);
         tiles.extend(self.tiles.tiles().iter().map(|tile| PathTile {
             paint: paint_index,
             curve_start: curve_start + tile.curve_start,

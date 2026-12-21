@@ -1043,7 +1043,10 @@ struct PathPaint {
     Bounds content_mask;
     Background color;
     uint even_odd;
-    uint pad;
+    // SVG clip paths are drawn by the wgpu renderer only.
+    uint clip_even_odd;
+    uint clip_curve_start;
+    uint clip_curve_count;
 };
 
 StructuredBuffer<PathTile> path_tiles: register(t1);

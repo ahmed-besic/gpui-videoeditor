@@ -5262,7 +5262,7 @@ impl Window {
     /// Obtain the current element opacity. This method should only be called during the
     /// prepaint phase of element drawing.
     #[inline]
-    pub(crate) fn element_opacity(&self) -> f32 {
+    pub fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
     }
@@ -5892,6 +5892,52 @@ impl Window {
             content_mask,
             color.opacity(opacity),
         ));
+    }
+
+    /// Paints `path` like [`Self::paint_path`], for SVG: `color`'s gradient is laid out over
+    /// `gradient_box` instead of the path's bounds (it moves with a translation; other
+    /// transformations don't apply to it), and the path shows only where `clip` covers. The
+    /// clip is drawn by the wgpu renderer only.
+    pub fn paint_svg_path(
+        &mut self,
+        path: Path,
+        color: Background,
+        gradient_box: Bounds<Pixels>,
+        clip: Option<&Path>,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let mut content_mask = self.content_mask();
+        let opacity = self.element_opacity();
+        let transform = |path: &Path| {
+            if self.is_untransformed() {
+                Some(path.clone())
+            } else {
+                path.transformed(self.element_transformation, scale_factor)
+            }
+        };
+        let Some(path) = transform(&path) else {
+            return;
+        };
+        let clip = match clip {
+            Some(clip) => {
+                let Some(clip) = transform(clip) else {
+                    return;
+                };
+                // Nothing shows outside the clip, but its antialiased edge reaches past it.
+                let Some(bounds) = clip.bounds() else {
+                    return;
+                };
+                content_mask.bounds = content_mask.bounds.intersect(&bounds.dilate(px(1.)));
+                Some(clip)
+            }
+            None => None,
+        };
+        let gradient_box = (gradient_box + self.paint_offset()).scale(scale_factor);
+        let painted = PaintedPath::new(path, scale_factor, content_mask, color.opacity(opacity))
+            .with_svg_paint(gradient_box, clip.as_ref(), scale_factor);
+        self.next_frame.scene.insert_primitive(painted);
     }
 
     /// Paint an underline into the scene for the next frame at the current z-index.

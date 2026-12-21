@@ -19,12 +19,13 @@ use std::{cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
-    Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId, FlexDirection,
-    FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Position, Radians,
-    Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _, StyledText,
-    SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, Window, black, div, fill,
-    linear_color_stop, linear_gradient_stops, point, px, radial_gradient, relative, size,
+    ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
+    FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Point,
+    Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _,
+    StyledText, SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, TransformationMatrix,
+    Window, black, div, fill, linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
+    relative, size,
 };
 
 use crate::{
@@ -1138,7 +1139,42 @@ impl gpui::Element for MediaContent {
                 None => return,
             },
             Media::Vector(vector) => {
+                // As GPU paths (#82), unless corners are rounded, the transformation does more
+                // than move it (its gradients would stay put), or it's translucent (each path
+                // would fade on its own, showing the ones under it).
+                let moved = window.element_transformation();
+                let plain = moved.is_affine()
+                    && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
+                    && self.radii == Corners::default()
+                    && window.element_opacity() == 1.;
+                // Into whole device pixels, where GPUI paints the raster: halves round toward
+                // zero, as in GPUI's `round_to_device_pixel`.
                 let scale = window.scale_factor();
+                let round = |v: f32| (v.abs() - 0.5).ceil().copysign(v);
+                let snap = |b: Bounds<Pixels>| {
+                    let snap =
+                        |p: Point<Pixels>| p.map(|v| px(round(f32::from(v) * scale) / scale));
+                    Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
+                };
+                let snapped = snap(target);
+                if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
+                    let start = Instant::now();
+                    // Like the raster, it shows only in both its viewport and the element's box
+                    // (object-fit cover and object-position can push it past the box).
+                    let mask = ContentMask {
+                        bounds: snap(target.intersect(&bounds)),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        for shape in shapes.iter() {
+                            let (path, clip) = (shape.path.clone(), shape.clip.as_deref());
+                            window.paint_svg_path(path, shape.color, shape.gradient_box, clip);
+                        }
+                    });
+                    let stats = &mut cx.global_mut::<Assets>().svg_stats;
+                    stats.paint += start.elapsed();
+                    stats.gpu_draws += 1;
+                    return;
+                }
                 let device = target
                     .size
                     .map(|l| DevicePixels((f32::from(l) * scale).round() as i32));

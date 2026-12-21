@@ -1581,7 +1581,9 @@ struct PathPaint {
     content_mask: Bounds,
     color: Background,
     even_odd: u32,
-    pad: u32,
+    clip_even_odd: u32,
+    clip_curve_start: u32,
+    clip_curve_count: u32,
 }
 
 struct PathTileVarying {
@@ -1612,6 +1614,10 @@ fn vs_path_tile(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
     out.position = to_device_position_impl(position);
     out.tile_id = instance_id;
     out.curve_box = vec4<f32>(tile.curves_top_left, tile.curves_bottom_right);
+    if (paint.clip_curve_count != 0u) {
+        // No pixel is inside for sure: the clip decides.
+        out.curve_box = vec4<f32>(-1e30, -1e30, 1e30, 1e30);
+    }
     let background = prepare_background(paint.color);
     out.background_color0 = background.color0;
     out.background_color1 = background.color1;
@@ -1681,6 +1687,18 @@ fn correct_for_endpoint(endpoint: vec2<f32>, step: f32, reference: vec2<f32>, ce
     }
 }
 
+// Weights the winding computed by each ray by its nearest crossing's distance from the pixel
+// center, using Slug's technique, and applies the fill rule.
+fn path_coverage(winding: vec2<f32>, weight: vec2<f32>, even_odd: u32) -> f32 {
+    let coverage = max(
+        abs(dot(winding, weight)) / max(weight.x + weight.y, 1.0 / 65536.0),
+        min(abs(winding.x), abs(winding.y)));
+    if (even_odd != 0u) {
+        return 1.0 - abs(1.0 - fract(coverage * 0.5) * 2.0);
+    }
+    return saturate(coverage);
+}
+
 @fragment
 fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
     let center = floor(input.position.xy) + 0.5;
@@ -1705,15 +1723,18 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
         }
     }
 
-    // Weight the winding computed by each ray by its nearest crossing's distance from the pixel center,
-    // using Slug's technique.
-    var coverage = max(
-        abs(dot(winding, weight)) / max(weight.x + weight.y, 1.0 / 65536.0),
-        min(abs(winding.x), abs(winding.y)));
-    if (paint.even_odd != 0u) {
-        coverage = 1.0 - abs(1.0 - fract(coverage * 0.5) * 2.0);
-    } else {
-        coverage = saturate(coverage);
+    var coverage = path_coverage(winding, weight, paint.even_odd);
+    if (coverage != 0.0 && paint.clip_curve_count != 0u) {
+        // An SVG clip path lists all its curves, so its winding starts at zero.
+        var clip_winding = vec2<f32>(0.0);
+        var clip_weight = vec2<f32>(0.0);
+        for (var i = 0u; i < paint.clip_curve_count; i++) {
+            let curve = load_path_curve(paint.clip_curve_start + i);
+            if (curve.p0.y < center.y + 0.5) {
+                add_curve_winding(curve, center, &clip_winding, &clip_weight);
+            }
+        }
+        coverage *= path_coverage(clip_winding, clip_weight, paint.clip_even_odd);
     }
 
     if (coverage == 0.0) {

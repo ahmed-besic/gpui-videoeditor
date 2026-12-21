@@ -477,6 +477,38 @@ impl Path {
         })
     }
 
+    /// The curves in device pixels at `scale`, unbinned (an SVG clip path's).
+    pub(crate) fn scaled_curves(&self, scale: f32) -> Vec<PathCurve> {
+        let at = |p: Point<f32>| point(p.x * scale, p.y * scale);
+        (self.curves.iter())
+            .map(|c| PathCurve {
+                p0: at(c.p0),
+                p1: at(c.p1),
+                a: at(c.a),
+                b: at(c.b),
+                ..*c
+            })
+            .collect()
+    }
+
+    /// The bounds of the curves' endpoints, which bound monotone curves; `None` when empty.
+    pub(crate) fn bounds(&self) -> Option<crate::Bounds<Pixels>> {
+        let first = self.curves.first()?.p0;
+        let (min, max) = (self.curves.iter()).flat_map(|c| [c.p0, c.p1]).fold(
+            (first, first),
+            |(min, max), p| {
+                (
+                    point(min.x.min(p.x), min.y.min(p.y)),
+                    point(max.x.max(p.x), max.y.max(p.y)),
+                )
+            },
+        );
+        Some(crate::Bounds::from_corners(
+            point(px(min.x), px(min.y)),
+            point(px(max.x), px(max.y)),
+        ))
+    }
+
     /// Bin the curves into tiles in device pixels, for painting at the given
     /// display scale.
     pub(crate) fn bin(&self, scale: f32) -> PathTiles {
