@@ -53,7 +53,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 - Transform: `x`, `y` (translate; `"50%"` is of the element's own size), `translateZ`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`).
 - Media: `objectPosition` (`"30% 20%"`, `"0px 40px"`, `"top left"`), to pan inside an `img` or `video`.
 - Box: `width`, `height`, `left`, `top`, `right`, `bottom`, `padding`, `paddingTop`/`Right`/`Bottom`/`Left`/`X`/`Y`, the same for `margin`, `gap`, `columnGap`, `rowGap`, `borderWidth`, `borderRadius` (1–4 lengths, like CSS), `borderTopLeftRadius` and the other three corners.
-- Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length), `brightness`, `contrast`, `grayscale`, `saturate` (CSS filter amounts: `0.75` or `"75%"`).
+- Paint: `opacity`, `backgroundColor`, `color`, `borderColor`, `boxShadow`, `textShadow` (CSS syntax), `blur`, `backdropBlur` (the CSS `blur()` length), `brightness`, `contrast`, `grayscale`, `saturate` (CSS filter amounts: `0.75` or `"75%"`), `mixBlendMode` (`"screen"`, `"multiply"`, `"normal"`).
 - Text: `fontSize`, `fontWeight`, `letterSpacing`, `lineHeight`.
 
 ## Styling: the Tailwind v4 subset
@@ -65,16 +65,32 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 - **Borders and radius**: `border`, `border-2`, `border-x/y/t/r/b/l-*`, `border-dashed`; a border needs a color class (`border-sky-400`, one color for all sides); `rounded-*` (`xs`…`4xl`, `full`, `[12px]`) per side or corner (`rounded-t-*`, `rounded-tl-*`) and logical (`rounded-s-*`, `rounded-ee-*`).
 - **Color and gradients**: `bg-*`, `text-*`, `border-*` with the Tailwind palette, hex, `rgb()`, `hsl()`, `oklch()`. Linear: `bg-linear-to-r` (any side or corner) or an angle (`bg-linear-45`, `-bg-linear-45`, `bg-linear-[135deg]`) with `from-*`, `via-*`, `to-*` and positions (`from-10%`, `via-30%`); or listed stops, 2 to 4 (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, `bg-[linear-gradient(to_right,…)]`). Radial: `bg-radial` or `bg-radial-[at_25%_25%]` with the same stops (a glow: `bg-radial from-sky-400/60 to-transparent`), or `bg-[radial-gradient(…)]`. `/srgb` or `/oklab` picks the interpolation (`bg-linear-to-r/srgb`); v3's `bg-gradient-to-*` works too.
 - **Text and fonts**: `text-xs`…`text-9xl` (with `/N` line height: `text-4xl/10`), `text-left|center|right`, `font-thin`…`font-black`, `font-[650]`, `font-sans|serif|mono`, `font-[Inter]` (a family in `fonts/`; quote names that look like weights: `font-['Black']`), `leading-*`, `tracking-*`, `italic`, `underline`, `line-through`, `uppercase`, `lowercase`, `capitalize`, `tabular-nums`, `proportional-nums`, `font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`, `whitespace-nowrap`, `whitespace-pre-line` (keep the line breaks in text like `{"Build faster\nShip sooner"}`), `whitespace-pre-wrap` (keep line breaks and spaces), `text-balance` (rows of even length, for text of 2 to 6 rows), `truncate`, `text-ellipsis`, `line-clamp-N`.
-- **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`); color filters `brightness-*`, `contrast-*`, `saturate-*` (percent: `brightness-75`, `saturate-150`, `contrast-[1.25]`) and `grayscale` (`grayscale-50`), e.g. to match or dim footage: `<video class="size-full object-cover brightness-75 saturate-50" />`.
+- **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`); color filters `brightness-*`, `contrast-*`, `saturate-*` (percent: `brightness-75`, `saturate-150`, `contrast-[1.25]`) and `grayscale` (`grayscale-50`), e.g. to match or dim footage: `<video class="size-full object-cover brightness-75 saturate-50" />`; blend modes `mix-blend-screen` (lightens: highlights, light leaks) and `mix-blend-multiply` (darkens: shadows, tints), `mix-blend-normal` being the default (see **Blend modes** below).
 - **Transforms**: `translate-*`, `rotate-*`, `scale-*`, `scale-x/y-*` (negative too), `origin-*` (`top-left`, `[25%_75%]`), and 3D below.
 
 Limits:
 - Gradients have at most 4 stops; radial ones are CSS's default ellipse (no `circle` or sizes); no conic gradients or background images (use an absolute `<img>` with `object-cover`).
 - **Glows:** a radial gradient reaches its last stop at the box's corners, so `bg-radial from-sky-400 to-transparent` still shows the box's edges (as in CSS). End it early for a soft glow: `bg-radial from-sky-400 to-transparent to-70%`.
 - Clips are rectangles: `overflow-hidden` ignores rounded corners, and on a rotated or 3D-turned element clips to its bounding box (`rotated-clip`).
-- No filters besides blur, brightness, contrast, grayscale and saturate (no `hue-rotate`, `invert`, `sepia`, `drop-shadow`, or backdrop filters besides `backdrop-blur`), no blend modes, masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
+- No filters besides blur, brightness, contrast, grayscale and saturate (no `hue-rotate`, `invert`, `sepia`, `drop-shadow`, or backdrop filters besides `backdrop-blur`), no blend modes besides screen and multiply (no `bg-blend-*`), masks, `z-index`, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
 - A blurred or color-filtered element is clipped after it's filtered, and its opacity applies to it as a whole. A rotated `backdrop-blur` box blurs what's under its bounding box.
+- **Blend modes** work like CSS `mix-blend-mode`: the element and its children are composited as one group first (they overlap normally inside it), then the group's premultiplied result is blended once with what's painted behind it. Where the group is transparent the backdrop is unchanged, and its opacity mixes the blended result with the backdrop.
 - Use ` ` (non-breaking space) to keep runs of spaces. In a flex row, give `flex-1` items `min-w-0` so long text wraps instead of widening them.
+
+A highlight sweeping over a card: a screen-blended gradient lightens what it passes over and never darkens it, where a normal one would paint over it.
+
+```tsx
+function Shine({ children }) {
+  const t = useTime()
+  const x = interpolate(t, [0.5, 1.5], [-100, 100], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+  return (
+    <div class="relative overflow-hidden rounded-2xl">
+      {children}
+      <div class="absolute inset-0 bg-linear-to-r from-transparent via-sky-400 to-transparent mix-blend-screen" style={{ x: `${x}%` }} />
+    </div>
+  )
+}
+```
 
 ## 3D
 

@@ -5,10 +5,11 @@
 //! `brightness`, `contrast`, `grayscale` and `saturate` are the CSS filter amounts (1 = 100%).
 //! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
 //! "hidden" or "visible". `objectPosition` is a CSS position string too ("30% 20%", "0px 40px").
+//! `mixBlendMode` is "normal", "screen" or "multiply".
 
 use std::cmp::Reverse;
 
-use gpui::{BoxShadow, Hsla, TextShadow, point, px};
+use gpui::{BlendMode, BoxShadow, Hsla, TextShadow, point, px};
 use serde_json::{Map, Value};
 
 use super::class::{object_position, origin_pair};
@@ -32,6 +33,7 @@ enum Key {
     Perspective,
     PerspectiveOrigin,
     BackfaceVisibility,
+    MixBlendMode,
 }
 
 /// Sorted by key name for binary search; used for both lookup and unknown-key suggestions.
@@ -77,6 +79,7 @@ const KEYS: &[(&str, Key)] = {
         ("marginTop", Key::Len(Margin(Top))),
         ("marginX", Key::Len(Margin(Side::X))),
         ("marginY", Key::Len(Margin(Side::Y))),
+        ("mixBlendMode", Key::MixBlendMode),
         ("objectPosition", Key::ObjectPosition),
         ("opacity", Key::Num(NumProp::Opacity)),
         ("originX", Key::Origin(Axis::X)),
@@ -331,6 +334,15 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
                 Some(value.as_str().and_then(object_position).ok_or(
                     "expected a CSS position like \"30% 20%\", \"0px 40px\" or \"top left\"",
                 )?);
+            Ok(())
+        }
+        Key::MixBlendMode => {
+            out.refinement.blend_mode = Some(match value.as_str() {
+                Some("normal") => BlendMode::Normal,
+                Some("screen") => BlendMode::Screen,
+                Some("multiply") => BlendMode::Multiply,
+                _ => return Err("expected \"normal\", \"screen\" or \"multiply\"".into()),
+            });
             Ok(())
         }
         Key::BackfaceVisibility => {

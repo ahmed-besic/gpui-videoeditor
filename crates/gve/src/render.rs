@@ -2097,6 +2097,74 @@ mod tests {
     }
 
     #[test]
+    fn should_blend_layers_with_their_backdrop_like_a_browser() {
+        // Given 16 px cells on a transparent frame, each a backdrop with a blended layer over
+        // it, and the CSS result as straight BGRA,
+        let over = |backdrop: &str, layer: &str| {
+            format!(
+                r#"<div class="relative {backdrop}"><div class="absolute inset-0 {layer}" /></div>"#
+            )
+        };
+        let cases = [
+            // 1 - (1 - 0.25) × (1 - 0.5)
+            (over("bg-[#404040]", "bg-[#808080] mix-blend-screen"), [160, 160, 160, 255]),
+            // 0.25 × 0.5
+            (over("bg-[#404040]", "bg-[#808080] mix-blend-multiply"), [32, 32, 32, 255]),
+            // opacity mixes the blended result with the backdrop: (0.25 + 0.625) / 2
+            (
+                over("bg-[#404040]", "bg-[#808080] mix-blend-screen opacity-50"),
+                [112, 112, 112, 255],
+            ),
+            // over a translucent backdrop, the layer shows where the backdrop doesn't:
+            // 0.5 × 0.6 + 0.4 × screen(1, 0.5)
+            (over("bg-white/40", "bg-[#808080] mix-blend-screen"), [179, 179, 179, 255]),
+            // 0.5 × 0.6 + 0.4 × multiply(0, 0.5)
+            (over("bg-black/40", "bg-[#808080] mix-blend-multiply"), [77, 77, 77, 255]),
+            // where the layer is transparent, the backdrop is unchanged
+            (
+                r#"<div class="relative bg-white/40"><div class="absolute inset-0 mix-blend-multiply">
+                  <div class="size-px bg-black" />
+                </div></div>"#
+                    .into(),
+                [255, 255, 255, 102],
+            ),
+            // children composite normally in the group (0.5 × 0.6 + 0.4 = 0.7), which
+            // multiplies once: 0.7 × 0.5, where each child multiplying would give 0.25
+            (
+                r#"<div class="relative bg-[#808080]"><div class="absolute inset-0 mix-blend-multiply">
+                  <div class="absolute inset-0 bg-[#808080]" /><div class="absolute inset-0 bg-white/40" />
+                </div></div>"#
+                    .into(),
+                [90, 90, 90, 255],
+            ),
+        ];
+        let columns = cases.len();
+        let width = 16 * columns;
+        let cells: String = cases.iter().map(|(cell, _)| cell.as_str()).collect();
+        let scene = scene(
+            "blend-modes",
+            &format!(
+                r#"export const meta = {{ width: {width}, height: 16, fps: 30, duration: 1 }};
+                export default function Video() {{
+                  return <div class="size-full grid grid-cols-{columns}">{cells}</div>
+                }}"#
+            ),
+        );
+
+        // when a transparent frame is rendered,
+        let frame = Renderer::new(scene.meta, &std::env::temp_dir(), true)
+            .unwrap()
+            .render_frame(scene.frame(0.).unwrap())
+            .unwrap();
+
+        // then each cell has the browser's color.
+        for (i, (cell, expected)) in cases.into_iter().enumerate() {
+            let pixel = &frame.as_bytes()[(8 * width + 16 * i + 8) * 4..][..4];
+            assert_eq!(pixel, expected, "{cell}");
+        }
+    }
+
+    #[test]
     fn should_recolor_filtered_elements_like_a_browser() {
         // Given 16 px boxes on black, each with color filters, which browsers clamp to 0..1
         // after every step,

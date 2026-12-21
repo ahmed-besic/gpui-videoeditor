@@ -3,11 +3,11 @@
 use std::cmp::Reverse;
 
 use gpui::{
-    AlignContent, AlignItems, BorderStyle, BoxShadow, ColorSpace, Display, FlexDirection, FlexWrap,
-    FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate, GridTemplateMinSize,
-    GridTrack, Hsla, MAX_GRADIENT_STOPS, Overflow, Position, StrikethroughStyle, TextAlign,
-    TextOverflow, TextShadow, UnderlineStyle, Visibility, WhiteSpace, linear_color_stop,
-    linear_gradient_stops, px, radial_gradient,
+    AlignContent, AlignItems, BlendMode, BorderStyle, BoxShadow, ColorSpace, Display,
+    FlexDirection, FlexWrap, FontFeatureTag, FontFeatures, FontStyle, GridPlacement, GridTemplate,
+    GridTemplateMinSize, GridTrack, Hsla, MAX_GRADIENT_STOPS, Overflow, Position,
+    StrikethroughStyle, TextAlign, TextOverflow, TextShadow, UnderlineStyle, Visibility,
+    WhiteSpace, linear_color_stop, linear_gradient_stops, px, radial_gradient,
 };
 
 use super::color::{class_color, css_color, is_legacy, modifier_alpha, over, split_modifier};
@@ -349,6 +349,9 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("transform-flat", |p| p.transform.preserve_3d = false),
     ("backface-hidden", |p| p.transform.backface_hidden = true),
     ("backface-visible", |p| p.transform.backface_hidden = false),
+    ("mix-blend-normal", |p| p.refinement.blend_mode = Some(BlendMode::Normal)),
+    ("mix-blend-screen", |p| p.refinement.blend_mode = Some(BlendMode::Screen)),
+    ("mix-blend-multiply", |p| p.refinement.blend_mode = Some(BlendMode::Multiply)),
 ];
 
 /// CSS `white-space`: wrapping (GPUI) and collapsing (the bridge) together. Like CSS, it
@@ -469,8 +472,14 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("hue-rotate-", FILTERS),
     ("invert", FILTERS),
     ("sepia", FILTERS),
-    ("mix-blend-", "blend modes aren't supported in v1"),
-    ("bg-blend-", "blend modes aren't supported in v1"),
+    (
+        "mix-blend-",
+        "only mix-blend-normal, mix-blend-screen and mix-blend-multiply are supported",
+    ),
+    (
+        "bg-blend-",
+        "background blend modes aren't supported; use mix-blend-* on an element",
+    ),
     ("ring", "rings aren't supported; use border-* or shadow-*"),
     ("outline", "outlines aren't supported; use border-*"),
     ("cursor-", INTERACTIVE),
