@@ -15,7 +15,7 @@
 //! - While probing (`gve inspect`, `gve check`), every element and text block also records its
 //!   laid-out box at prepaint. Plain renders build no probes.
 
-use std::{cell::RefCell, fmt, ops::Range, rc::Rc};
+use std::{cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
@@ -1153,8 +1153,12 @@ impl gpui::Element for MediaContent {
             }
         };
         let radii = self.radii.clamp_radii_for_quad_size(bounds.size);
+        let start = Instant::now();
         // Fails only if the atlas can't allocate; the frame then lacks this image.
         let _ = window.paint_image(bounds, target, radii, image, 0, false);
+        if matches!(self.media, Media::Vector(_)) {
+            cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
+        }
     }
 }
 

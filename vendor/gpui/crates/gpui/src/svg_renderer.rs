@@ -13,8 +13,18 @@ use std::{
     hash::Hash,
     path::Path,
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 use usvg::{FontData, FontKey, FontResolver};
+
+/// Where [`SvgRenderer::render_parsed_timed`] spent its time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RasterTimings {
+    /// resvg drawing the tree into a premultiplied RGBA pixmap.
+    pub rasterize: Duration,
+    /// Converting that pixmap to straight-alpha BGRA, the format the sprite shader samples.
+    pub convert: Duration,
+}
 
 /// When rendering SVGs, we render them at twice the size to get a higher-quality result.
 pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
@@ -226,6 +236,17 @@ impl SvgRenderer {
         svg: &ParsedSvg,
         size: impl Into<SvgSize>,
     ) -> Result<Arc<RenderImage>, usvg::Error> {
+        self.render_parsed_timed(svg, size).map(|(image, _)| image)
+    }
+
+    /// Like [`Self::render_parsed`], also returning how long rasterizing and converting the
+    /// pixels to straight-alpha BGRA took.
+    pub fn render_parsed_timed(
+        &self,
+        svg: &ParsedSvg,
+        size: impl Into<SvgSize>,
+    ) -> Result<(Arc<RenderImage>, RasterTimings), usvg::Error> {
+        let start = Instant::now();
         let (size, image_scale_factor) = match size.into() {
             SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
             SvgSize::ExactSize(size) => (SvgSize::ExactSize(size), 1.0),
@@ -237,6 +258,7 @@ impl SvgRenderer {
         let pixmap = rasterize_tree(&svg.0, size)?;
         let (width, height) = (pixmap.width(), pixmap.height());
         let mut buffer = pixmap.take();
+        let rasterized = Instant::now();
 
         for pixel in buffer.chunks_exact_mut(4) {
             swap_rgba_pa_to_bgra(pixel);
@@ -246,7 +268,11 @@ impl SvgRenderer {
             .expect("pixmap has exactly four bytes per pixel");
         let mut image = RenderImage::from_frames([frame]);
         image.scale_factor = image_scale_factor;
-        Ok(Arc::new(image))
+        let timings = RasterTimings {
+            rasterize: rasterized - start,
+            convert: rasterized.elapsed(),
+        };
+        Ok((Arc::new(image), timings))
     }
 
     /// Renders the given bytes into an image buffer.

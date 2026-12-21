@@ -1,5 +1,5 @@
-//! Golden frames: `gve frame tests/golden/<name>.tsx --t 0` must match `<name>.png` within a small
-//! per-channel tolerance (other Vulkan drivers antialias slightly differently). On a mismatch the
+//! Golden frames: `gve frame tests/golden/<name>.tsx --t 0` (or a bench scene at its time) must
+//! match `<name>.png` within a small per-channel tolerance (other Vulkan drivers antialias slightly differently). On a mismatch the
 //! actual frame is written to `<name>.actual.png`. `GVE_UPDATE_GOLDEN=1` rewrites the goldens;
 //! look at every one you commit.
 
@@ -16,14 +16,19 @@ fn dir() -> PathBuf {
 
 /// Renders `<name>.tsx` at t=0 to `out` and returns the PNG's bytes.
 fn render(name: &str, out: &Path) -> Vec<u8> {
+    render_at(&dir().join(format!("{name}.tsx")), "0", out)
+}
+
+fn render_at(scene: &Path, t: &str, out: &Path) -> Vec<u8> {
     let output = Command::new(env!("CARGO_BIN_EXE_gve"))
         .arg("frame")
-        .arg(dir().join(format!("{name}.tsx")))
-        .args(["--t", "0", "-o"])
+        .arg(scene)
+        .args(["--t", t, "-o"])
         .arg(out)
         .output()
         .expect("running gve");
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let name = scene.display();
     assert!(
         output.status.success(),
         "gve frame {name} failed:\n{stderr}"
@@ -37,9 +42,14 @@ fn render(name: &str, out: &Path) -> Vec<u8> {
 }
 
 fn check(name: &str) {
+    check_at(&dir().join(format!("{name}.tsx")), "0", name);
+}
+
+/// Checks `scene` at `t` against the golden `<name>.png`.
+fn check_at(scene: &Path, t: &str, name: &str) {
     let expected_path = dir().join(format!("{name}.png"));
     let actual_path = dir().join(format!("{name}.actual.png"));
-    let actual = render(name, &actual_path);
+    let actual = render_at(scene, t, &actual_path);
     if std::env::var_os("GVE_UPDATE_GOLDEN").is_some() {
         std::fs::rename(&actual_path, &expected_path).unwrap();
         return;
@@ -162,6 +172,19 @@ fn backdrop_blur_element_blur_and_text_shadows() {
 #[test]
 fn perspective_flips_cubes_and_glass() {
     check("perspective");
+}
+
+/// Both variants of the SVG bench (bench/svg) at 1.4 s: one highlight band passes under both opaque
+/// faces (any bleed shows on them), another is cut by its panel's edge, and the logo's reveal clip
+/// (x ≈ 205) cuts through the middle bar where it's full height (x 194–214), so a clip off by 2 px
+/// fails.
+#[test]
+fn svg_bench_glass_panels() {
+    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/svg");
+    for variant in ["transformed", "rewritten"] {
+        let scene = bench.join(format!("{variant}.tsx"));
+        check_at(&scene, "1.4", &format!("svg_bench_{variant}"));
+    }
 }
 
 #[test]

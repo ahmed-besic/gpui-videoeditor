@@ -28,7 +28,7 @@ use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
 use serde::Deserialize;
 
 use crate::{
-    assets::{self, Assets, Warning},
+    assets::{self, Assets, SvgStats, Warning},
     bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
     media::{self, Format},
@@ -370,12 +370,16 @@ pub struct Renderer {
 pub struct Timings {
     /// The GPU adapter and backend frames were drawn with, e.g. `NVIDIA GeForce RTX 2060 (Dx12)`.
     pub gpu: String,
+    /// The frame size in pixels.
+    pub size: (u32, u32),
     pub frames: u32,
     pub js: Duration,
     pub layout_paint: Duration,
     pub gpu_readback: Duration,
     pub color_convert: Duration,
     pub pipe_write: Duration,
+    /// Parts of `layout_paint` and the SVG caches' hits; see `SvgStats`.
+    pub svg: SvgStats,
 }
 
 impl Timings {
@@ -1213,6 +1217,8 @@ pub fn render_video(
 
     render_result?;
     renderer.timings.pipe_write = writer_res?;
+    renderer.timings.size = (meta.width, meta.height);
+    renderer.timings.svg = renderer.cx.update(|cx| cx.global::<Assets>().svg_stats);
     Ok(renderer.timings)
 }
 

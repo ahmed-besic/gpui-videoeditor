@@ -11,6 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
@@ -225,6 +226,26 @@ pub struct Assets {
     reported: HashSet<String>,
     /// Where warnings go instead of stderr while `gve check` collects them.
     pub collected: Option<Vec<Warning>>,
+    pub svg_stats: SvgStats,
+}
+
+/// What SVGs cost since the renderer started, for `gve render --json`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SvgStats {
+    /// SVGs looked up (inline markup and SVG files), and parsed on a cache miss (twice: usvg for
+    /// the size, GPUI's tree).
+    pub lookups: u32,
+    pub parses: u32,
+    pub parse: Duration,
+    /// Rasters looked up, and drawn on a cache miss: resvg, then un-premultiplying to BGRA.
+    pub raster_lookups: u32,
+    pub rasters: u32,
+    pub pixels: u64,
+    pub rasterize: Duration,
+    pub convert: Duration,
+    /// Painting SVG rasters: on a new raster, GPUI allocates an atlas tile and copies the pixels
+    /// into its upload queue (the GPU copy happens later, at submit).
+    pub upload: Duration,
 }
 
 /// A problem with a frame's input that doesn't stop it: where, and what (with the fix).
@@ -298,6 +319,7 @@ impl Assets {
             classes: HashMap::new(),
             reported: HashSet::new(),
             collected: None,
+            svg_stats: SvgStats::default(),
         }
     }
 
@@ -438,16 +460,20 @@ impl Assets {
         let path = self.path(src)?;
         self.watched.insert(path.clone());
         let frame = self.frame;
-        let svgs = &mut self.svgs;
+        let is_svg = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        if is_svg {
+            // Counted here: on a hit, the file cache answers without asking `vector`.
+            self.svg_stats.lookups += 1;
+        }
+        let (svgs, stats) = (&mut self.svgs, &mut self.svg_stats);
         cached(&mut self.files, frame, path.clone(), || {
             let bytes = fs::read(&path).map_err(|e| format!("can't read {src}: {e}"))?;
-            let is_svg = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             if is_svg {
                 let markup = String::from_utf8(bytes).map_err(|_| format!("{src} isn't UTF-8"))?;
-                return vector(svgs, frame, &markup, &[], svg).map(Media::Vector);
+                return vector(svgs, stats, frame, &markup, &[], svg).map(Media::Vector);
             }
             decode(&bytes).map_err(|e| format!("can't decode {src}: {e}"))
         })
@@ -558,7 +584,15 @@ impl Assets {
         let [r, g, b] = [r, g, b].map(|c| (c * 255.).round() as u8);
         let color = format!("rgba({r},{g},{b},{a})");
         let inherited = [("font-family", family), ("color", color.as_str())];
-        vector(&mut self.svgs, self.frame, markup, &inherited, svg)
+        self.svg_stats.lookups += 1;
+        vector(
+            &mut self.svgs,
+            &mut self.svg_stats,
+            self.frame,
+            markup,
+            &inherited,
+            svg,
+        )
     }
 
     /// `vector` rasterized at exactly `size` device pixels, once per size.
@@ -568,9 +602,17 @@ impl Assets {
         size: Size<DevicePixels>,
         svg: &SvgRenderer,
     ) -> Option<Arc<RenderImage>> {
+        let stats = &mut self.svg_stats;
+        stats.raster_lookups += 1;
         cached(&mut self.rasters, self.frame, (vector.key, size), || {
-            svg.render_parsed(&vector.tree, SvgSize::ExactSize(size))
-                .ok()
+            let (image, timings) = svg
+                .render_parsed_timed(&vector.tree, SvgSize::ExactSize(size))
+                .ok()?;
+            stats.rasters += 1;
+            stats.pixels += (size.width.0 as u64) * (size.height.0 as u64);
+            stats.rasterize += timings.rasterize;
+            stats.convert += timings.convert;
+            Some(image)
         })
     }
 }
@@ -578,6 +620,7 @@ impl Assets {
 /// Parses `markup` with `inherited` root attributes (each unless the root sets it).
 fn vector(
     svgs: &mut HashMap<u64, Cached<Result<Vector, String>>>,
+    stats: &mut SvgStats,
     frame: u64,
     markup: &str,
     inherited: &[(&str, &str)],
@@ -586,7 +629,10 @@ fn vector(
     let mut hasher = DefaultHasher::new();
     (markup, inherited).hash(&mut hasher);
     let key = hasher.finish();
-    cached(svgs, frame, key, || {
+    let start = Instant::now();
+    let mut parsed = false;
+    let vector = cached(svgs, frame, key, || {
+        parsed = true;
         let root = root_tag(markup).ok_or("no <svg> root element")?;
         let has = |name: &str| {
             root.split_whitespace()
@@ -620,7 +666,12 @@ fn vector(
             size,
             fills_width: !has("width") && !has("height"),
         })
-    })
+    });
+    if parsed {
+        stats.parses += 1;
+        stats.parse += start.elapsed();
+    }
+    vector
 }
 
 /// The root `<svg …>` start tag.
