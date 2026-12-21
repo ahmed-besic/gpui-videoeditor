@@ -174,15 +174,16 @@ fn perspective_flips_cubes_and_glass() {
     check("perspective");
 }
 
-/// Both variants of the SVG bench (bench/svg) at 1.5 s: one highlight band passes under both opaque
+/// Both variants of the SVG bench (bench/svg) at 1.4 s: one highlight band passes under both opaque
 /// faces (any bleed shows on them), another is cut by its panel's edge, and the logo's reveal clip
-/// cuts through a bar.
+/// (x ≈ 205) cuts through the middle bar where it's full height (x 194–214), so a clip off by 2 px
+/// fails.
 #[test]
 fn svg_bench_glass_panels() {
     let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/svg");
     for variant in ["transformed", "rewritten"] {
         let scene = bench.join(format!("{variant}.tsx"));
-        check_at(&scene, "1.5", &format!("svg_bench_{variant}"));
+        check_at(&scene, "1.4", &format!("svg_bench_{variant}"));
     }
 }
 

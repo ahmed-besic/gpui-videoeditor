@@ -45,7 +45,8 @@ export function faceAt(i: number, t: number) {
   return { x: f.x + 30 * Math.sin(a), y: f.y + 16 * Math.cos(a), angle: f.spin * t };
 }
 
-/** How much of the logo is revealed, left to right, from 0.4 s to 2 s. */
+/** How much of the logo is revealed, left to right, from 0.4 s to 2 s. At 1.4 s (the golden
+ * frames in crates/gve/tests/golden.rs) it's 205 px, through the middle bar. */
 export function revealAt(t: number) {
   const k = Math.min(1, Math.max(0, (t - 0.4) / 1.6));
   return LOGO.w * k * k * (3 - 2 * k);

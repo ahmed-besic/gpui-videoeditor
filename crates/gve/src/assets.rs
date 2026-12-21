@@ -232,7 +232,8 @@ pub struct Assets {
 /// What SVGs cost since the renderer started, for `gve render --json`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SvgStats {
-    /// SVG markup looked up, and parsed on a cache miss (twice: usvg for the size, GPUI's tree).
+    /// SVGs looked up (inline markup and SVG files), and parsed on a cache miss (twice: usvg for
+    /// the size, GPUI's tree).
     pub lookups: u32,
     pub parses: u32,
     pub parse: Duration,
@@ -459,13 +460,17 @@ impl Assets {
         let path = self.path(src)?;
         self.watched.insert(path.clone());
         let frame = self.frame;
+        let is_svg = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        if is_svg {
+            // Counted here: on a hit, the file cache answers without asking `vector`.
+            self.svg_stats.lookups += 1;
+        }
         let (svgs, stats) = (&mut self.svgs, &mut self.svg_stats);
         cached(&mut self.files, frame, path.clone(), || {
             let bytes = fs::read(&path).map_err(|e| format!("can't read {src}: {e}"))?;
-            let is_svg = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             if is_svg {
                 let markup = String::from_utf8(bytes).map_err(|_| format!("{src} isn't UTF-8"))?;
                 return vector(svgs, stats, frame, &markup, &[], svg).map(Media::Vector);
@@ -579,6 +584,7 @@ impl Assets {
         let [r, g, b] = [r, g, b].map(|c| (c * 255.).round() as u8);
         let color = format!("rgba({r},{g},{b},{a})");
         let inherited = [("font-family", family), ("color", color.as_str())];
+        self.svg_stats.lookups += 1;
         vector(
             &mut self.svgs,
             &mut self.svg_stats,
@@ -623,7 +629,6 @@ fn vector(
     let mut hasher = DefaultHasher::new();
     (markup, inherited).hash(&mut hasher);
     let key = hasher.finish();
-    stats.lookups += 1;
     let start = Instant::now();
     let mut parsed = false;
     let vector = cached(svgs, frame, key, || {

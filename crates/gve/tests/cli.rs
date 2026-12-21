@@ -702,13 +702,19 @@ fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
 #[test]
 fn render_json_counts_svg_cache_hits() {
     let dir = TempDir::new("svg-stats");
-    // Three frames of a static SVG and one rewritten every frame.
+    fs::write(
+        dir.0.join("a.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" /></svg>"#,
+    )
+    .unwrap();
+    // 30 frames of a static SVG, an SVG file and an SVG rewritten every frame.
     let scene = dir.scene(
         r#"import { useFrame } from "gve"
-           export const meta = { width: 64, height: 48, fps: 30, duration: 0.1 }
+           export const meta = { width: 64, height: 48, fps: 30, duration: 1 }
            export default () => <div class="flex size-full">
              <svg class="size-8" viewBox="0 0 8 8"><rect width="8" height="8" fill="red" /></svg>
-             <svg class="size-8" viewBox="0 0 8 8"><rect width={useFrame() + 1} height="8" /></svg>
+             <img src="a.svg" class="size-8" />
+             <svg class="size-8" viewBox="0 0 8 8"><rect width={useFrame() / 4 + 1} height="8" /></svg>
            </div>"#,
     );
     let out = dir.0.join("out.mp4");
@@ -716,11 +722,11 @@ fn render_json_counts_svg_cache_hits() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         (&json["width"], &json["height"], &json["frames"]),
-        (&json!(64), &json!(48), &json!(3))
+        (&json!(64), &json!(48), &json!(30))
     );
     let svg = &json["svg"];
-    assert_eq!((&svg["lookups"], &svg["parses"]), (&json!(6), &json!(4)));
-    assert_eq!((&svg["raster_lookups"], &svg["rasters"]), (&json!(6), &json!(4)));
+    assert_eq!((&svg["lookups"], &svg["parses"]), (&json!(90), &json!(32)));
+    assert_eq!((&svg["raster_lookups"], &svg["rasters"]), (&json!(90), &json!(32)));
     assert!(json["ms_per_frame"]["svg_rasterize"].as_f64().unwrap() > 0.);
     #[cfg(unix)]
     assert!(json["peak_rss_mb"].as_u64().unwrap() > 0);

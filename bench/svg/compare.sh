@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SVG bench (#81): renders both variants REPS times (default 3), alternating, to raw frames
-# (no encoder competing for the CPU), and prints a Markdown table of medians per frame.
+# (no encoder competing for the CPU), and prints a Markdown table of medians per frame, startup
+# (scene load, GPU setup) left out.
 #   bench/svg/compare.sh [gve binary, default target/release/gve] [reps]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -25,7 +26,6 @@ def ms(key):
 
 svg_parts = ["svg_parse", "svg_rasterize", "svg_convert", "svg_upload"]
 rows = [
-    ("end to end", lambda r: r["seconds"] * 1e3 / r["frames"]),
     ("js", ms("js")),
     ("layout + paint", ms("layout_paint")),
     ("· SVG parse", ms("svg_parse")),
@@ -35,6 +35,8 @@ rows = [
     ("· rest: build, layout, paint", lambda r: r["ms_per_frame"]["layout_paint"] - sum(r["ms_per_frame"][k] for k in svg_parts)),
     ("GPU wait: upload, compositing, readback (not hidden behind the next frame's CPU work)", ms("gpu_readback")),
     ("output copy + write", lambda r: r["ms_per_frame"]["convert"] + r["ms_per_frame"]["pipe_write"]),
+    # Steady state: wall time / frames would add scene load and GPU setup.
+    ("total of the stages above (excludes startup)", lambda r: sum(r["ms_per_frame"][k] for k in ("js", "layout_paint", "gpu_readback", "convert", "pipe_write"))),
 ]
 first = runs["transformed"][0]
 print(f"{first['gpu']}, {first['width']}x{first['height']}, {first['frames']} frames, median of {reps} runs\n")
