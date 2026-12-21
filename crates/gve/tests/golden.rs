@@ -165,6 +165,11 @@ fn perspective_flips_cubes_and_glass() {
 }
 
 #[test]
+fn screen_and_multiply_blend_modes() {
+    check("blend");
+}
+
+#[test]
 fn same_frame_renders_byte_identical() {
     let out = std::env::temp_dir().join(format!("gve-determinism-{}.png", std::process::id()));
     let first = render("media", &out);

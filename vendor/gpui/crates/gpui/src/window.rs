@@ -9,13 +9,13 @@ use crate::taffy::{LeafMeasurement, TaffyLayoutEngine};
 use crate::{
     Action, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Asset,
     AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, BackdropBlur,
-    BackfaceVisibility, Background, BorderStyle, Bounds, BoxShadow, Capslock, ColorFilter,
-    ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle, FocusId, FontId,
-    Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla, ImageId, InputHandler,
-    InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke,
-    LayerEffect, LayoutId, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton,
-    MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels,
+    BackfaceVisibility, Background, BlendMode, BorderStyle, Bounds, BoxShadow, Capslock,
+    ColorFilter, ContentMask, Context, Corners, CursorHideMode, CursorStyle, Decorations,
+    DevicePixels, DisplayId, Edges, Entity, EntityId, EventEmitter, FileDropEvent, FocusHandle,
+    FocusId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, HitboxId, Hsla, ImageId,
+    InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
+    Keystroke, LayerEffect, LayoutId, Modifiers, ModifiersChangedEvent, MonochromeSprite,
+    MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams,
     RenderImage, RenderImageParams, RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
@@ -5641,9 +5641,10 @@ impl Window {
     }
 
     /// Paints what `f` paints into an offscreen layer that is then blurred and recolored, like
-    /// CSS `filter: blur() brightness() …`, and composited as one at the element opacity.
-    /// `radius` is the Gaussian's standard deviation, scaled with the element at `bounds` (at
-    /// its center, under perspective). Without a blur or a color filter, `f` paints as usual.
+    /// CSS `filter: blur() brightness() …`, and composited as one at the element opacity with
+    /// `blend_mode`. `radius` is the Gaussian's standard deviation, scaled with the element at
+    /// `bounds` (at its center, under perspective). Without a blur, a color filter or a blend
+    /// mode, `f` paints as usual.
     ///
     /// What is painted in the layer is clipped by the content mask after it's filtered, not
     /// before, and its text is drawn without subpixel antialiasing.
@@ -5654,15 +5655,20 @@ impl Window {
         bounds: Bounds<Pixels>,
         radius: Pixels,
         color_filter: ColorFilter,
+        blend_mode: BlendMode,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.invalidator.debug_assert_paint();
-        if radius <= Pixels::ZERO && color_filter == ColorFilter::default() {
+        if radius <= Pixels::ZERO
+            && color_filter == ColorFilter::default()
+            && blend_mode == BlendMode::Normal
+        {
             return f(self);
         }
         let effect = LayerEffect {
             blur_radius: self.blur_radius(radius.max(Pixels::ZERO), bounds.center()),
             color_filter,
+            blend_mode,
             opacity: self.element_opacity,
             content_mask: self.snapped_content_mask(),
         };

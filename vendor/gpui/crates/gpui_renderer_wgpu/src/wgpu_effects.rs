@@ -99,6 +99,10 @@ pub(crate) struct EffectPipelines {
     pub(crate) blur_downsample: wgpu::RenderPipeline,
     pub(crate) blur_gaussian: wgpu::RenderPipeline,
     pub(crate) blur_composite: wgpu::RenderPipeline,
+    /// `BlendMode::Screen`'s composite.
+    pub(crate) screen_composite: wgpu::RenderPipeline,
+    /// `BlendMode::Multiply`'s composite: two draws, in order.
+    pub(crate) multiply_composite: [wgpu::RenderPipeline; 2],
     /// The format they draw, and blur textures hold.
     pub(crate) format: wgpu::TextureFormat,
 }
@@ -146,8 +150,58 @@ impl EffectPipelines {
                 cache: None,
             })
         };
+        // Composites are drawn in a scene's pass, where later opaque quads were drawn first and
+        // cover them. They blend a premultiplied layer color `cs, as` with the backdrop
+        // `cb, ab` like CSS: `cs × (1 - ab) + cb × (1 - as) + as × ab × B(cb / ab, cs / as)`.
+        let composite = |name: &str, fs_entry: &str, color, alpha| {
+            pipeline(
+                name,
+                "vs_blur_composite",
+                fs_entry,
+                Some(wgpu::BlendState { color, alpha }),
+                Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+            )
+        };
+        let component = |src_factor, dst_factor| wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation: wgpu::BlendOperation::Add,
+        };
+        use wgpu::BlendFactor::{One, OneMinusDstAlpha, OneMinusSrc, OneMinusSrcAlpha, Src, Zero};
+        let over = component(One, OneMinusSrcAlpha);
         Self {
             format,
+            // Normal: `cs + cb × (1 - as)`.
+            blur_composite: composite("blur_composite", "fs_blur_composite", over, over),
+            // Screen, `B = cb + cs - cb × cs`, works out to `cs + cb × (1 - cs)`.
+            screen_composite: composite(
+                "screen_composite",
+                "fs_blur_composite",
+                component(One, OneMinusSrc),
+                over,
+            ),
+            // Multiply, `B = cb × cs`, works out to `cb × (1 - as + cs) + cs × (1 - ab)`: the
+            // first draw scales the backdrop, the second adds the layer where it's uncovered.
+            multiply_composite: [
+                composite(
+                    "multiply_backdrop_composite",
+                    "fs_blur_composite_multiply",
+                    component(Zero, Src),
+                    component(Zero, One),
+                ),
+                composite(
+                    "multiply_composite",
+                    "fs_blur_composite",
+                    component(OneMinusDstAlpha, One),
+                    component(OneMinusDstAlpha, One),
+                ),
+            ],
             blur_downsample: pipeline(
                 "blur_downsample",
                 "vs_blur_pass",
@@ -161,20 +215,6 @@ impl EffectPipelines {
                 "fs_blur_gaussian",
                 None,
                 None,
-            ),
-            // Drawn in a scene's pass, where later opaque quads were drawn first and cover it.
-            blur_composite: pipeline(
-                "blur_composite",
-                "vs_blur_composite",
-                "fs_blur_composite",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                Some(wgpu::DepthStencilState {
-                    format: depth_format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
             ),
         }
     }

@@ -1,0 +1,1 @@
+gpui: Add the `blend_mode` style property (`BlendMode`: normal, screen and multiply, like CSS `mix-blend-mode`), which blends an element and its children, composited as one in an effect layer, with what's behind them.

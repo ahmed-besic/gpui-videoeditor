@@ -1,8 +1,8 @@
 use gpui::{
-    AlignContent, AlignItems, BoxShadow, ColorFilter, ColorSpace, Display, FlexDirection,
-    FontStyle, FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, Length,
-    Overflow, Position, Rgba, StyleRefinement, TextAlign, TextOverflow, TextShadow, UnderlineStyle,
-    WhiteSpace, linear_color_stop, linear_gradient, point, px, relative,
+    AlignContent, AlignItems, BlendMode, BoxShadow, ColorFilter, ColorSpace, Display,
+    FlexDirection, FontStyle, FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla,
+    Length, Overflow, Position, Rgba, StyleRefinement, TextAlign, TextOverflow, TextShadow,
+    UnderlineStyle, WhiteSpace, linear_color_stop, linear_gradient, point, px, relative,
 };
 use serde_json::{Map, Value, json};
 
@@ -201,6 +201,9 @@ fn classes_map_to_the_whole_refinement() {
         ("blur backdrop-blur-none", |s, _, _| {
             s.blur = Some(px(8.));
             s.backdrop_blur = Some(px(0.));
+        }),
+        ("mix-blend-screen", |s, _, _| {
+            s.blend_mode = Some(BlendMode::Screen)
         }),
         // Color filters are fractions; bare grayscale is 100%.
         (
@@ -539,7 +542,8 @@ fn colors_match_tailwind_v4_and_css_syntax() {
 #[test]
 fn style_object_overrides_classes() {
     let p = parse(
-        "opacity-50 p-4 text-red-500 rotate-12 leading-loose saturate-50 brightness-150",
+        "opacity-50 p-4 text-red-500 rotate-12 leading-loose saturate-50 brightness-150 \
+         mix-blend-screen",
         &style(json!({
             "paddingTop": 10,
             "padding": "2rem",
@@ -562,6 +566,7 @@ fn style_object_overrides_classes() {
             "perspective": 900,
             "perspectiveOrigin": "top left",
             "backfaceVisibility": "hidden",
+            "mixBlendMode": "multiply",
         })),
     );
     assert_eq!(p.diagnostics, []);
@@ -599,6 +604,7 @@ fn style_object_overrides_classes() {
         ..Default::default()
     };
     assert_eq!(s.color_filter, Some(filter));
+    assert_eq!(s.blend_mode, Some(BlendMode::Multiply));
     let text_shadows = s.text.text_shadow.as_ref().unwrap();
     assert_eq!(
         text_shadows
@@ -667,6 +673,12 @@ fn unsupported_input_explains_itself() {
         ("font-[bolder]", json!({}), "font-[bolder]", "ambiguous"),
         ("z-10", json!({}), "z-10", "later siblings paint on top"),
         ("space-x-4", json!({}), "space-x-4", "gap"),
+        (
+            "mix-blend-overlay",
+            json!({}),
+            "mix-blend-overlay",
+            "mix-blend-screen",
+        ),
         (
             "bg-linear-[90deg,#000,#111,#222,#333,#444]",
             json!({}),

@@ -6,8 +6,8 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, Bounds, ColorFilter, DevicePixels, EffectLayer, GpuSpecs,
-    PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, DevicePixels, EffectLayer,
+    GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
     quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
@@ -355,7 +355,8 @@ fn backdrop_blur_runs<'a>(
                     (level_packers, atlas_packer) = new_packers();
                 }
                 // A single blur always fits in fresh target-sized packers.
-                try_place(&mut level_packers, &mut atlas_packer).unwrap_or(([[0; 2]; MAX_LEVEL + 1], [0, 0]))
+                try_place(&mut level_packers, &mut atlas_packer)
+                    .unwrap_or(([[0; 2]; MAX_LEVEL + 1], [0, 0]))
             }
         };
         current.push(BatchedBackdrop {
@@ -396,7 +397,11 @@ fn drawable_effect_layers<'a>(
     size: Size<DevicePixels>,
 ) -> impl Iterator<Item = &'a EffectLayer> + use<'a> {
     scene.effect_layers[range].iter().filter(move |layer| {
-        pixel_region(layer.bounds.intersect(&layer.effect.content_mask.bounds), size).is_some()
+        pixel_region(
+            layer.bounds.intersect(&layer.effect.content_mask.bounds),
+            size,
+        )
+        .is_some()
     })
 }
 
@@ -2058,9 +2063,8 @@ impl WgpuRendererCore {
                 OffscreenBatch::Layers(range) if can_draw_layers => {
                     for layer in drawable_effect_layers(scene, range, size) {
                         Self::end_pass(pass, queries);
-                        let composite = self.draw_effect_layer(
-                            encoder, frame, queries, layer, size, nesting,
-                        )?;
+                        let composite =
+                            self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?;
                         pass_index += 1;
                         pass = self.begin_scene_pass(
                             encoder,
@@ -2084,7 +2088,7 @@ impl WgpuRendererCore {
                             minimum_depth,
                             maximum_depth,
                         );
-                        self.draw_blur_composite(&composite, &mut pass)?;
+                        self.draw_blur_composite(&composite, layer.effect.blend_mode, &mut pass)?;
                     }
                 }
                 OffscreenBatch::Backdrops(range) if can_blur => {
@@ -2122,7 +2126,7 @@ impl WgpuRendererCore {
                             minimum_depth,
                             maximum_depth,
                         );
-                        self.draw_blur_composite(&composite, &mut pass)?;
+                        self.draw_blur_composite(&composite, BlendMode::Normal, &mut pass)?;
                     }
                 }
                 _ => {}
@@ -2821,17 +2825,29 @@ impl WgpuRendererCore {
         Ok(())
     }
 
-    fn draw_blur_composite(&self, blur: &BlurDraw, pass: &mut wgpu::RenderPass<'_>) -> Result<()> {
+    fn draw_blur_composite(
+        &self,
+        blur: &BlurDraw,
+        blend_mode: BlendMode,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> Result<()> {
         let pipelines = self
             .resources()
             .pipelines
             .effects
             .as_ref()
             .context("blur pipelines missing")?;
-        pass.set_pipeline(&pipelines.blur_composite);
+        let draws = match blend_mode {
+            BlendMode::Normal => std::slice::from_ref(&pipelines.blur_composite),
+            BlendMode::Screen => std::slice::from_ref(&pipelines.screen_composite),
+            BlendMode::Multiply => &pipelines.multiply_composite,
+        };
         pass.set_bind_group(1, &blur.composite.bind_group, &[]);
         pass.set_bind_group(2, &blur.image, &[]);
-        pass.draw(0..4, 0..blur.count);
+        for pipeline in draws {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..4, 0..blur.count);
+        }
         Ok(())
     }
 
@@ -4451,6 +4467,7 @@ mod tests {
             scene.pop_effect_layer(gpui::LayerEffect {
                 blur_radius: blur_radius.into(),
                 color_filter: ColorFilter::default(),
+                blend_mode: BlendMode::Normal,
                 opacity: 0.5,
                 content_mask: ContentMask { bounds: clip },
             });
@@ -4491,6 +4508,7 @@ mod tests {
         scene.pop_effect_layer(gpui::LayerEffect {
             blur_radius: 6f32.into(),
             color_filter: ColorFilter::default(),
+            blend_mode: BlendMode::Normal,
             opacity: 1.,
             content_mask: ContentMask { bounds: target },
         });
