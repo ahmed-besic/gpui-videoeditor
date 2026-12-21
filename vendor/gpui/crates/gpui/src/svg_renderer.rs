@@ -51,6 +51,13 @@ pub struct SvgRenderer {
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
 
+impl ParsedSvg {
+    /// The parsed tree, with text converted to paths.
+    pub fn tree(&self) -> &usvg::Tree {
+        &self.0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SvgContent<'a> {
     Embedded,

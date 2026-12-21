@@ -4618,7 +4618,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Shadow>(), 38 * 4);
         assert_eq!(std::mem::size_of::<PathTile>(), 14 * 4);
         assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
-        assert_eq!(std::mem::size_of::<PathPaint>(), 42 * 4);
+        assert_eq!(std::mem::size_of::<PathPaint>(), 44 * 4);
         assert_eq!(std::mem::size_of::<Underline>(), 26 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
