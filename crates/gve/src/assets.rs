@@ -16,11 +16,14 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    DevicePixels, Global, Hsla, ImageFrame, ParsedSvg, RenderImage, Rgba, SharedString, Size,
-    SvgRenderer, SvgSize, size,
+    Bounds, DevicePixels, Global, Hsla, ImageFrame, ParsedSvg, Pixels, RenderImage, Rgba,
+    SharedString, Size, SvgRenderer, SvgSize, size,
 };
 
-use crate::media::{self, Frame, MediaInfo, VideoDecoder};
+use crate::{
+    media::{self, Frame, MediaInfo, VideoDecoder},
+    svg_gpu::{self, Shape},
+};
 
 pub const SANS: &str = "IBM Plex Sans";
 pub const SERIF: &str = "IBM Plex Serif";
@@ -209,6 +212,9 @@ pub struct Assets {
     memory_rasters: HashMap<String, Arc<RenderImage>>,
     svgs: HashMap<u64, Cached<Result<Vector, String>>>,
     rasters: HashMap<(u64, Size<DevicePixels>), Cached<Option<Arc<RenderImage>>>>,
+    /// `GVE_SVG_GPU=1` (#82): SVGs as GPUI paths, by SVG and target bounds; `None` if unsupported.
+    svg_gpu: bool,
+    shapes: HashMap<(u64, [u32; 4]), Cached<Option<Rc<[Shape]>>>>,
     /// Media files' streams, by path.
     probes: HashMap<PathBuf, Cached<Result<MediaInfo, String>>>,
     /// One decoder per clip: path and media key.
@@ -243,6 +249,11 @@ pub struct SvgStats {
     pub pixels: u64,
     pub rasterize: Duration,
     pub convert: Duration,
+    /// `GVE_SVG_GPU=1`: SVGs drawn as paths; building their paths from the usvg tree (transform,
+    /// stroke, split into monotone curves); and painting them (binning curves into tiles).
+    pub gpu_draws: u32,
+    pub build: Duration,
+    pub paint: Duration,
     /// Painting SVG rasters: on a new raster, GPUI allocates an atlas tile and copies the pixels
     /// into its upload queue (the GPU copy happens later, at submit).
     pub upload: Duration,
@@ -311,6 +322,8 @@ impl Assets {
             memory_rasters: HashMap::new(),
             svgs: HashMap::new(),
             rasters: HashMap::new(),
+            svg_gpu: std::env::var_os("GVE_SVG_GPU").is_some_and(|v| v == "1"),
+            shapes: HashMap::new(),
             probes: HashMap::new(),
             decoders: HashMap::new(),
             media_keys: HashSet::new(),
@@ -381,6 +394,7 @@ impl Assets {
         self.files.retain(|_, e| e.used >= last);
         self.svgs.retain(|_, e| e.used >= last);
         self.rasters.retain(|_, e| e.used >= last);
+        self.shapes.retain(|_, e| e.used >= last);
         self.probes.retain(|_, e| e.used >= last);
         self.decoders.retain(|_, e| e.used >= last);
         self.media_keys.clear();
@@ -613,6 +627,23 @@ impl Assets {
             stats.rasterize += timings.rasterize;
             stats.convert += timings.convert;
             Some(image)
+        })
+    }
+
+    /// `vector` drawn into `target` as GPUI paths, once per target, if `GVE_SVG_GPU=1` and it's in
+    /// the subset `svg_gpu` draws.
+    pub fn shapes(&mut self, vector: &Vector, target: Bounds<Pixels>) -> Option<Rc<[Shape]>> {
+        if !self.svg_gpu {
+            return None;
+        }
+        let bits = [target.origin.x, target.origin.y, target.size.width, target.size.height]
+            .map(|v| f32::from(v).to_bits());
+        let stats = &mut self.svg_stats;
+        cached(&mut self.shapes, self.frame, (vector.key, bits), || {
+            let start = Instant::now();
+            let shapes = svg_gpu::shapes(vector.tree.tree(), target).map(Rc::from);
+            stats.build += start.elapsed();
+            shapes
         })
     }
 }

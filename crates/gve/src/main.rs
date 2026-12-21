@@ -10,6 +10,7 @@ mod scaffold;
 mod sheet;
 mod studio;
 mod style;
+mod svg_gpu;
 mod tree;
 
 use std::{path::Path, time::Instant};
@@ -183,6 +184,8 @@ fn main() -> Result<()> {
                             "svg_rasterize": ms(svg.rasterize),
                             "svg_convert": ms(svg.convert),
                             "svg_upload": ms(svg.upload),
+                            "svg_build": ms(svg.build),
+                            "svg_paint": ms(svg.paint),
                         },
                         "svg": {
                             "lookups": svg.lookups,
@@ -190,6 +193,7 @@ fn main() -> Result<()> {
                             "raster_lookups": svg.raster_lookups,
                             "rasters": svg.rasters,
                             "raster_megapixels": svg.pixels as f64 / 1e6,
+                            "gpu_draws": svg.gpu_draws,
                         },
                     }))
                 }

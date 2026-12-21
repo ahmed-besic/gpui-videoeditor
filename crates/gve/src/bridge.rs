@@ -19,12 +19,13 @@ use std::{cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
-    Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId, FlexDirection,
-    FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Position, Radians,
-    Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _, StyledText,
-    SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, Window, black, div, fill,
-    linear_color_stop, linear_gradient_stops, point, px, radial_gradient, relative, size,
+    ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
+    FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Point,
+    Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _,
+    StyledText, SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, TransformationMatrix,
+    Window, black, div, fill, linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
+    relative, size,
 };
 
 use crate::{
@@ -1138,7 +1139,31 @@ impl gpui::Element for MediaContent {
                 None => return,
             },
             Media::Vector(vector) => {
+                // #82 prototype: as paths, unless corners are rounded or the transformation does
+                // more than move it (its gradients would stay put).
+                let moved = window.element_transformation();
+                let plain = moved.is_affine()
+                    && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
+                    && self.radii == Corners::default();
+                // Into whole device pixels, where GPUI paints the raster.
                 let scale = window.scale_factor();
+                let snap = |p: Point<Pixels>| p.map(|v| px((f32::from(v) * scale).round() / scale));
+                let snapped =
+                    Bounds::from_corners(snap(target.origin), snap(target.bottom_right()));
+                if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
+                    let start = Instant::now();
+                    // Like the raster, nothing shows outside the SVG's viewport.
+                    window.with_content_mask(Some(ContentMask { bounds: snapped }), |window| {
+                        for shape in shapes.iter() {
+                            let (path, clip) = (shape.path.clone(), shape.clip.as_deref());
+                            window.paint_svg_path(path, shape.color, shape.gradient_box, clip);
+                        }
+                    });
+                    let stats = &mut cx.global_mut::<Assets>().svg_stats;
+                    stats.paint += start.elapsed();
+                    stats.gpu_draws += 1;
+                    return;
+                }
                 let device = target
                     .size
                     .map(|l| DevicePixels((f32::from(l) * scale).round() as i32));
