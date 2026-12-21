@@ -292,11 +292,11 @@ pub use spring::{
     SpringTarget, sampled_easing,
 };
 pub use style::{
-    AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BoxShadow, ColorFilter, Display, Fill,
-    FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTrack, HighlightStyle,
-    JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position, Style,
-    StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement, TransformStyle,
-    Visibility, WhiteSpace, combine_highlights,
+    AlignContent, AlignItems, AlignSelf, BackfaceVisibility, BlendMode, BoxShadow, ColorFilter,
+    Display, Fill, FlexDirection, FlexWrap, GridTemplate, GridTemplateMinSize, GridTrack,
+    HighlightStyle, JustifyContent, JustifyItems, JustifySelf, ObjectFit, Overflow, Position,
+    Style, StyleRefinement, TextOverflow, TextShadow, TextStyle, TextStyleRefinement,
+    TransformStyle, Visibility, WhiteSpace, combine_highlights,
 };
 #[cfg(all(any(feature = "inspector", debug_assertions), not(rust_analyzer)))]
 pub use styled::styled_reflection;

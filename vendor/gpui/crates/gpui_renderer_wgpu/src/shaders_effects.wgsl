@@ -135,6 +135,19 @@ fn vs_blur_composite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_in
 
 @fragment
 fn fs_blur_composite(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
+    return blur_composite_color(input);
+}
+
+// The first of multiply's two draws: it scales the backdrop by `1 - alpha + color`, keeping its
+// alpha. The second adds `color × (1 - backdrop alpha)` (see `EffectPipelines`).
+@fragment
+fn fs_blur_composite_multiply(input: BlurCompositeVarying) -> @location(0) vec4<f32> {
+    let color = blur_composite_color(input);
+    return vec4<f32>(color.rgb + (1.0 - color.a), 1.0);
+}
+
+// The layer's premultiplied color at this fragment, after its filter, coverage and opacity.
+fn blur_composite_color(input: BlurCompositeVarying) -> vec4<f32> {
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
