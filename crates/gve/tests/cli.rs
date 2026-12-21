@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 struct TempDir(PathBuf);
 
@@ -697,6 +697,33 @@ fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
             "{args:?}"
         );
     }
+}
+
+#[test]
+fn render_json_counts_svg_cache_hits() {
+    let dir = TempDir::new("svg-stats");
+    // Three frames of a static SVG and one rewritten every frame.
+    let scene = dir.scene(
+        r#"import { useFrame } from "gve"
+           export const meta = { width: 64, height: 48, fps: 30, duration: 0.1 }
+           export default () => <div class="flex size-full">
+             <svg class="size-8" viewBox="0 0 8 8"><rect width="8" height="8" fill="red" /></svg>
+             <svg class="size-8" viewBox="0 0 8 8"><rect width={useFrame() + 1} height="8" /></svg>
+           </div>"#,
+    );
+    let out = dir.0.join("out.mp4");
+    let output = gve(&["render", &scene, "-o", out.to_str().unwrap(), "--json"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (&json["width"], &json["height"], &json["frames"]),
+        (&json!(64), &json!(48), &json!(3))
+    );
+    let svg = &json["svg"];
+    assert_eq!((&svg["lookups"], &svg["parses"]), (&json!(6), &json!(4)));
+    assert_eq!((&svg["raster_lookups"], &svg["rasters"]), (&json!(6), &json!(4)));
+    assert!(json["ms_per_frame"]["svg_rasterize"].as_f64().unwrap() > 0.);
+    #[cfg(unix)]
+    assert!(json["peak_rss_mb"].as_u64().unwrap() > 0);
 }
 
 #[test]

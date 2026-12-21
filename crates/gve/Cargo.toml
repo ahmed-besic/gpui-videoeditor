@@ -23,3 +23,7 @@ ttf-parser = { version = "0.25", default-features = false, features = ["variable
 usvg = { version = "0.51", default-features = false }
 # WOFF/WOFF2 project fonts, decoded to TrueType/OpenType at load.
 wuff = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+# getrusage, for the peak memory `gve render --json` reports.
+libc = "0.2"

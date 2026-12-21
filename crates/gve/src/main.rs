@@ -163,17 +163,33 @@ fn main() -> Result<()> {
                 true => {
                     let n = f64::from(timings.frames.max(1));
                     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3 / n;
+                    let svg = timings.svg;
                     print_json(&json!({
                         "out": out,
                         "gpu": timings.gpu,
+                        "width": timings.size.0,
+                        "height": timings.size.1,
                         "frames": timings.frames,
                         "seconds": total.as_secs_f64(),
+                        "peak_rss_mb": peak_rss_bytes().map(|b| b / (1 << 20)),
                         "ms_per_frame": {
                             "js": ms(timings.js),
                             "layout_paint": ms(timings.layout_paint),
                             "gpu_readback": ms(timings.gpu_readback),
                             "convert": ms(timings.color_convert),
                             "pipe_write": ms(timings.pipe_write),
+                            // Parts of layout_paint.
+                            "svg_parse": ms(svg.parse),
+                            "svg_rasterize": ms(svg.rasterize),
+                            "svg_convert": ms(svg.convert),
+                            "svg_upload": ms(svg.upload),
+                        },
+                        "svg": {
+                            "lookups": svg.lookups,
+                            "parses": svg.parses,
+                            "raster_lookups": svg.raster_lookups,
+                            "rasters": svg.rasters,
+                            "raster_megapixels": svg.pixels as f64 / 1e6,
                         },
                     }))
                 }
@@ -473,6 +489,27 @@ fn parse_range(s: &str, fps: impl FnOnce() -> Result<f64>) -> Result<(u32, u32)>
         }
     };
     Ok((frame(a)?, frame(b)?))
+}
+
+/// This process's peak resident memory (ffmpeg's isn't included), where the OS reports it.
+fn peak_rss_bytes() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        // SAFETY: `getrusage` only writes the `rusage` it's given, which is plain data.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return None;
+        }
+        let max = u64::try_from(usage.ru_maxrss).ok()?;
+        // macOS reports bytes, Linux kilobytes.
+        Some(if cfg!(target_os = "macos") {
+            max
+        } else {
+            max * 1024
+        })
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 fn print_json(value: &impl serde::Serialize) {
