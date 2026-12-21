@@ -1,0 +1,22 @@
+{
+  "week": "2026-W52",
+  "version": "v0.1.2",
+  "note": "First scheduled Monday run. Six testers ran at once on the Mac, so render times are noisy. Minutes are measured now (date +%s at start and after the final render); W51's were the testers' estimates.",
+  "bench": {
+    "machine": "MacBook Pro M1 Pro (Metal), macOS 27.2.1, ffmpeg 9.1, fseventsd busy on one core, load 6.7-8.2",
+    "short_s": 0.91,
+    "long_s": 8.85,
+    "previous_release_short_s": 0.95,
+    "previous_release_long_s": 8.99,
+    "emberfall_8x_blur_s": 56.73
+  },
+  "testers": [
+    { "job": "kinetic typography", "model": "claude-sonnet-5-5", "minutes": 5.8, "renders": 9, "failed_renders": 0, "render_s": 1.92, "ease": 8, "score": 8, "issues": [27, 28, 31, 35, 98, 99] },
+    { "job": "port a web video", "model": "claude-sonnet-5-5", "minutes": 3.2, "renders": 22, "failed_renders": 0, "render_s": 6.43, "ease": 8, "score": 8, "issues": [27, 28, 95, 96, 97, 99] },
+    { "job": "captions from a transcript", "model": "claude-sonnet-5-5", "minutes": 1.6, "renders": 11, "failed_renders": 0, "render_s": 3.48, "ease": 7, "score": 7, "issues": [27, 28, 93, 99] },
+    { "job": "long video (3 min+)", "model": "claude-sonnet-5-5", "minutes": 4.3, "renders": 5, "failed_renders": 0, "render_s": 21.9, "ease": 9, "score": 7, "issues": [27, 95, 99] },
+    { "job": "voiceover + music", "model": "claude-sonnet-5-5", "minutes": 2.7, "renders": 4, "failed_renders": 0, "render_s": 5.44, "ease": 8, "score": 8, "issues": [27, 28, 95, 99] },
+    { "job": "data explainer", "model": "claude-sonnet-5-5", "minutes": 1.5, "renders": 7, "failed_renders": 0, "render_s": 8.42, "ease": 8, "score": 9, "issues": [27, 28, 34, 94, 95, 99] }
+  ],
+  "issues": { "opened": 13, "closed": 10, "milestone_open": 21 }
+}
