@@ -1,10 +1,11 @@
 // SVG as GPU paths (#82), each case one the path route once got wrong against the raster:
 // object-cover crops a wide SVG to its 60px box (white right of it); element opacity fades the
 // SVG as one layer (no black through the white disc); gradients between stops that change both
-// color and opacity interpolate straight, as resvg does; a clip around two shapes clips them as
-// one layer (no grey ring). Then an even-odd ring, round-capped mitered strokes, a hairline, and
-// a clip under nested transforms.
-export const meta = { width: 440, height: 240, fps: 30, duration: 1 };
+// color and opacity interpolate straight, as resvg does; a clip around two shapes that overlap at
+// its edge clips them as one layer (no grey ring). Then an even-odd ring, round-capped mitered
+// strokes, a hairline, a clip under nested transforms, and clips around shapes that don't overlap
+// at the clip's edge (drawn as paths).
+export const meta = { width: 440, height: 350, fps: 30, duration: 1 };
 
 export default function SvgPaths() {
   return (
@@ -66,6 +67,28 @@ export default function SvgPaths() {
           <g transform="scale(1.5 0.8)">
             <rect x="-25" y="-25" width="50" height="50" fill="#7c3aed" clipPath="url(#d)" />
           </g>
+        </g>
+      </svg>
+      <svg class="size-[100px]" viewBox="0 0 100 100">
+        <defs>
+          <clipPath id="e">
+            <circle cx="50" cy="50" r="40.3" />
+          </clipPath>
+        </defs>
+        <g clipPath="url(#e)">
+          <rect width="47" height="100" fill="#e11d48" />
+          <rect x="53" width="47" height="100" fill="#2563eb" />
+        </g>
+      </svg>
+      <svg class="size-[100px]" viewBox="0 0 100 100">
+        <defs>
+          <clipPath id="f">
+            <rect width="61.5" height="100" />
+          </clipPath>
+        </defs>
+        <g clipPath="url(#f)">
+          <circle cx="45" cy="50" r="32" fill="none" stroke="#0f172a" strokeWidth="10" />
+          <circle cx="45" cy="50" r="12" fill="#f472b6" />
         </g>
       </svg>
     </div>

@@ -200,13 +200,14 @@ fn svg_bench_glass_panels() {
     }
 }
 
-/// SVGs forced onto GPU paths: the bench at 1.4 s and the cases in svg_paths.tsx. `rewritten`
-/// clips its five-shape logo, so it stays on resvg and matches its resvg golden.
+/// SVGs forced onto GPU paths: the bench at 1.4 s and the cases in svg_paths.tsx.
 #[test]
 fn svg_as_gpu_paths() {
     let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/svg");
-    check_route(&bench.join("transformed.tsx"), "1.4", "svg_bench_transformed_paths", "1");
-    check_route(&bench.join("rewritten.tsx"), "1.4", "svg_bench_rewritten", "1");
+    for variant in ["transformed", "rewritten"] {
+        let scene = bench.join(format!("{variant}.tsx"));
+        check_route(&scene, "1.4", &format!("svg_bench_{variant}_paths"), "1");
+    }
     check_route(&dir().join("svg_paths.tsx"), "0", "svg_paths", "1");
 }
 

@@ -1,8 +1,8 @@
 //! SVGs drawn as GPUI paths instead of resvg rasters (#82), on hardware GPUs (see
 //! `render::svg_route`). Only when every node is in this subset: paths filled or stroked (no
 //! dashes) with a color or a padded linear or radial gradient of 2 to 4 stops (radial: focus at
-//! the center, not rotated), group transforms, and clip paths of one path (not nested) around one
-//! shape. Anything else (group opacity, masks, filters, blend modes, patterns, images, text, and
+//! the center, not rotated), group transforms, and clip paths of one path (not nested) where
+//! clipping each shape matches clipping the group. Anything else (group opacity, masks, filters, blend modes, patterns, images, text, and
 //! gradients resvg would interpolate differently) is rasterized by resvg.
 
 use gpui::{
@@ -18,6 +18,21 @@ pub struct Shape {
     /// What `color`'s gradient is laid out over (see `Window::paint_svg_path`).
     pub gradient_box: Bounds<Pixels>,
     pub clip: Option<Rc<Path>>,
+    /// Its control points' bounds in logical px.
+    bounds: Box2,
+}
+
+/// Left, top, right, bottom.
+type Box2 = [f32; 4];
+
+fn meet(a: Box2, b: Box2) -> Option<Box2> {
+    let both = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    (both[0] <= both[2] && both[1] <= both[3]).then_some(both)
 }
 
 /// `tree`'s shapes drawn into `target` (logical px), or `None` if any node is outside the subset.
@@ -52,12 +67,14 @@ fn group(
     }
     let ts = parent.pre_concat(g.transform());
     let own;
+    let mut edges = Vec::new();
     let clip = match (g.clip_path(), clip) {
         (None, clip) => clip,
         // Nested clips would need their intersection.
         (Some(_), Some(_)) => return None,
         (Some(clip), None) => {
-            own = Rc::new(clip_path(clip, ts)?);
+            let (path, moved) = clip_path(clip, ts)?;
+            (own, edges) = (path, edge_boxes(&moved));
             Some(&own)
         }
     };
@@ -69,16 +86,27 @@ fn group(
             usvg::Node::Image(_) | usvg::Node::Text(_) => return None,
         }
     }
-    // resvg clips the group as one layer. Clipping each shape would let lower shapes show
-    // through the antialiased clip edge of upper ones.
-    if g.clip_path().is_some() && shapes.len() - first > 1 {
-        return None;
+    // resvg clips the group as one layer. Clipping each shape instead matches it except where
+    // two shapes overlap at the clip's antialiased edge: there the lower one shows through.
+    if g.clip_path().is_some() {
+        let clipped = &shapes[first..];
+        for (i, a) in clipped.iter().enumerate() {
+            for b in &clipped[i + 1..] {
+                if let Some([l, t, r, b]) = meet(a.bounds, b.bounds)
+                    && edges
+                        .iter()
+                        .any(|&e| meet(e, [l - 1., t - 1., r + 1., b + 1.]).is_some())
+                {
+                    return None;
+                }
+            }
+        }
     }
     Some(())
 }
 
 /// A clip path of exactly one filled path, as resvg draws it: in the clipped group's space.
-fn clip_path(clip: &usvg::ClipPath, ts: Transform) -> Option<Path> {
+fn clip_path(clip: &usvg::ClipPath, ts: Transform) -> Option<(Rc<Path>, skia::Path)> {
     fn collect<'a>(
         g: &'a usvg::Group,
         ts: Transform,
@@ -104,7 +132,33 @@ fn clip_path(clip: &usvg::ClipPath, ts: Transform) -> Option<Path> {
     let [(p, ts)] = paths[..] else {
         return None;
     };
-    build(p.data(), ts, p.fill()?.rule())
+    let (path, moved) = build(p.data(), ts, p.fill()?.rule())?;
+    Some((Rc::new(path), moved))
+}
+
+/// A box around each of `path`'s segments, control points included.
+fn edge_boxes(path: &skia::Path) -> Vec<Box2> {
+    let (mut start, mut at) = (skia::Point::zero(), skia::Point::zero());
+    let mut boxes = Vec::new();
+    for segment in path.segments() {
+        let to = match segment {
+            PathSegment::MoveTo(p) => {
+                (start, at) = (p, p);
+                continue;
+            }
+            PathSegment::LineTo(p) => vec![p],
+            PathSegment::QuadTo(a, p) => vec![a, p],
+            PathSegment::CubicTo(a, b, p) => vec![a, b, p],
+            PathSegment::Close => vec![start],
+        };
+        let mut b = [at.x, at.y, at.x, at.y];
+        for p in &to {
+            b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+        }
+        at = to[to.len() - 1];
+        boxes.push(b);
+    }
+    boxes
 }
 
 fn path(
@@ -146,26 +200,29 @@ fn path(
         usvg::PaintOrder::FillAndStroke => [fill, stroke],
         usvg::PaintOrder::StrokeAndFill => [stroke, fill],
     };
-    for (path, (color, gradient_box)) in order.into_iter().flatten() {
+    for ((path, moved), (color, gradient_box)) in order.into_iter().flatten() {
+        let b = moved.bounds();
         shapes.push(Shape {
             path,
             color,
             gradient_box,
             clip: clip.cloned(),
+            bounds: [b.left(), b.top(), b.right(), b.bottom()],
         });
     }
     Some(())
 }
 
-/// `data` moved by `ts` into a GPUI path.
-fn build(data: &skia::Path, ts: Transform, rule: usvg::FillRule) -> Option<Path> {
+/// `data` moved by `ts` into a GPUI path, and the moved `data`.
+fn build(data: &skia::Path, ts: Transform, rule: usvg::FillRule) -> Option<(Path, skia::Path)> {
     let fill_rule = match rule {
         usvg::FillRule::NonZero => FillRule::NonZero,
         usvg::FillRule::EvenOdd => FillRule::EvenOdd,
     };
     let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule }));
     let at = |p: skia::Point| point(px(p.x), px(p.y));
-    for segment in data.clone().transform(ts)?.segments() {
+    let moved = data.clone().transform(ts)?;
+    for segment in moved.segments() {
         match segment {
             PathSegment::MoveTo(p) => builder.move_to(at(p)),
             PathSegment::LineTo(p) => builder.line_to(at(p)),
@@ -174,7 +231,7 @@ fn build(data: &skia::Path, ts: Transform, rule: usvg::FillRule) -> Option<Path>
             PathSegment::Close => builder.close(),
         }
     }
-    builder.build().ok()
+    Some((builder.build().ok()?, moved))
 }
 
 /// A paint and the box its gradient is laid out over, for a shape moved by `ts`.
@@ -274,6 +331,7 @@ mod tests {
             <radialGradient id="fade"><stop offset="0" stop-color="red"/><stop offset="1" stop-opacity="0"/></radialGradient>
             <radialGradient id="off" fx="0.2"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>
             <clipPath id="disc"><circle cx="50" cy="50" r="40"/></clipPath>
+            <clipPath id="half"><rect width="60" height="100"/></clipPath>
             <clipPath id="nested" clip-path="url(#disc)"><rect width="60" height="60"/></clipPath>
             </defs>{body}</svg>"#
         );
@@ -313,9 +371,18 @@ mod tests {
                 r#"<circle cx="50" cy="50" r="40" fill="url(#fade)"/>"#,
                 false,
             ),
+            // Two shapes under one clip: exact unless they overlap where the clip's edge runs.
             (
-                r#"<g clip-path="url(#disc)"><rect width="50" height="50"/><circle r="9"/></g>"#,
+                r#"<g clip-path="url(#disc)"><rect width="50" height="50"/><circle r="20"/></g>"#,
                 false,
+            ),
+            (
+                r#"<g clip-path="url(#disc)"><rect width="45" height="99"/><rect x="55" width="45" height="99"/></g>"#,
+                true,
+            ),
+            (
+                r#"<g clip-path="url(#half)"><rect x="10" y="30" width="40" height="40"/><circle cx="30" cy="50" r="9"/></g>"#,
+                true,
             ),
         ] {
             assert_eq!(drawn_as_paths(body), expected, "{body}");
