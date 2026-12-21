@@ -117,6 +117,10 @@ fn clip_path(clip: &usvg::ClipPath, ts: Transform) -> Option<(Rc<Path>, skia::Pa
                 usvg::Node::Group(child) if child.clip_path().is_none() => {
                     collect(child, ts.pre_concat(child.transform()), out)?
                 }
+                // resvg draws an aliased clip with hard edges.
+                usvg::Node::Path(p) if !p.rendering_mode().use_shape_antialiasing() => {
+                    return None;
+                }
                 usvg::Node::Path(p) if p.is_visible() && p.fill().is_some() => out.push((p, ts)),
                 usvg::Node::Path(_) => {}
                 _ => return None,
@@ -332,6 +336,7 @@ mod tests {
             <radialGradient id="off" fx="0.2"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>
             <clipPath id="disc"><circle cx="50" cy="50" r="40"/></clipPath>
             <clipPath id="half"><rect width="60" height="100"/></clipPath>
+            <clipPath id="crisp"><circle cx="50" cy="50" r="40" shape-rendering="crispEdges"/></clipPath>
             <clipPath id="nested" clip-path="url(#disc)"><rect width="60" height="60"/></clipPath>
             </defs>{body}</svg>"#
         );
@@ -365,6 +370,10 @@ mod tests {
             ),
             (
                 r#"<circle cx="50" cy="50" r="40" fill="url(#off)"/>"#,
+                false,
+            ),
+            (
+                r#"<rect clip-path="url(#crisp)" width="50" height="50"/>"#,
                 false,
             ),
             (

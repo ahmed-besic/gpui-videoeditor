@@ -718,7 +718,12 @@ fn render_json_counts_svg_cache_hits() {
            </div>"#,
     );
     let out = dir.0.join("out.mp4");
-    let output = gve(&["render", &scene, "-o", out.to_str().unwrap(), "--json"]);
+    // Rasters, so the counts don't depend on the GPU (hardware GPUs draw these as paths).
+    let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .env("GVE_SVG_GPU", "0")
+        .args(["render", &scene, "-o", out.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         (&json["width"], &json["height"], &json["frames"]),

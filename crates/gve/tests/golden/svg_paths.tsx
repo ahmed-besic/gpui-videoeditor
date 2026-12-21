@@ -3,8 +3,9 @@
 // SVG as one layer (no black through the white disc); gradients between stops that change both
 // color and opacity interpolate straight, as resvg does; a clip around two shapes that overlap at
 // its edge clips them as one layer (no grey ring). Then an even-odd ring, round-capped mitered
-// strokes, a hairline, a clip under nested transforms, and clips around shapes that don't overlap
-// at the clip's edge (drawn as paths).
+// strokes, a hairline, a clip under nested transforms, clips around shapes that don't overlap at
+// the clip's edge (drawn as paths), and a contained SVG whose box starts half a pixel down (it
+// snaps to the same row as the raster).
 export const meta = { width: 440, height: 350, fps: 30, duration: 1 };
 
 export default function SvgPaths() {
@@ -91,6 +92,9 @@ export default function SvgPaths() {
           <circle cx="45" cy="50" r="12" fill="#f472b6" />
         </g>
       </svg>
+      <div class="size-[100px] bg-slate-200">
+        <img src="assets/wide.svg" class="size-[100px] object-contain object-left" />
+      </div>
     </div>
   );
 }

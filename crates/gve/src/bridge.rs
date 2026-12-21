@@ -1147,11 +1147,13 @@ impl gpui::Element for MediaContent {
                     && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
                     && self.radii == Corners::default()
                     && window.element_opacity() == 1.;
-                // Into whole device pixels, where GPUI paints the raster.
+                // Into whole device pixels, where GPUI paints the raster: halves round toward
+                // zero, as in GPUI's `round_to_device_pixel`.
                 let scale = window.scale_factor();
+                let round = |v: f32| (v.abs() - 0.5).ceil().copysign(v);
                 let snap = |b: Bounds<Pixels>| {
                     let snap =
-                        |p: Point<Pixels>| p.map(|v| px((f32::from(v) * scale).round() / scale));
+                        |p: Point<Pixels>| p.map(|v| px(round(f32::from(v) * scale) / scale));
                     Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
                 };
                 let snapped = snap(target);
