@@ -168,6 +168,7 @@ fn main() -> Result<()> {
                     print_json(&json!({
                         "out": out,
                         "gpu": timings.gpu,
+                        "svg_route": timings.svg_route,
                         "width": timings.size.0,
                         "height": timings.size.1,
                         "frames": timings.frames,

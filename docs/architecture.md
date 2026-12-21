@@ -27,7 +27,7 @@ Common props on every element: `class?: string` (Tailwind), `style?: Record<stri
 | `div` | none | Every block tag (`p`, `h1`–`h6`, `section`, `main`, `header`, `footer`, `ul`, `li`, `button`, …) is emitted as `div`. |
 | `span` | none | Inline text run inside a text block (rich text: per-run color, weight, size, decoration, background). |
 | `img` | `src` | Project-relative path to PNG/JPG/WebP/GIF/SVG. |
-| `svg` | `markup` | An inline `<svg>` subtree is serialized to SVG markup by the JS runtime and rasterized by resvg. Cached by markup hash. |
+| `svg` | `markup` | An inline `<svg>` subtree is serialized to SVG markup by the JS runtime and rasterized by resvg. Cached by markup hash. On hardware GPUs, SVGs in a simple subset draw as GPU paths instead (`svg_gpu.rs`), so edges can differ slightly between machines; software renderers (llvmpipe) keep resvg. `GVE_SVG_GPU=1`/`0` forces either route. |
 | `video` | `src`, `time` (seconds into the media file, already computed in JS from trim and speed), `rate`, `volume`, `muted`, `key` | Rust decodes the frame at `time`. Unless muted, its audio is mixed like an `audio` node with the same `key`/`rate` rules. |
 | `audio` | `src`, `time`, `rate`, `volume`, `key` | Emitted every frame it's audible; the mixer stitches per-frame slices. Not drawn. |
 | `sequence` | `name`, `from`, `duration` (absolute seconds) | Top-level sequences are always emitted, even when inactive (then with no children), so the timeline is visible at any t. Nested sequences are emitted only while their parent is active, with their window clipped to the parent's. Lays out as `absolute inset-0` unless `class` says otherwise. |

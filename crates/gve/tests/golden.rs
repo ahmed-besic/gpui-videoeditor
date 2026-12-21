@@ -2,6 +2,9 @@
 //! match `<name>.png` within a small per-channel tolerance (other Vulkan drivers antialias slightly differently). On a mismatch the
 //! actual frame is written to `<name>.actual.png`. `GVE_UPDATE_GOLDEN=1` rewrites the goldens;
 //! look at every one you commit.
+//!
+//! SVGs draw as resvg rasters here (`GVE_SVG_GPU=0`) unless a test forces GPU paths, so the
+//! goldens don't depend on the machine's GPU (#82).
 
 use std::{
     path::{Path, PathBuf},
@@ -20,7 +23,13 @@ fn render(name: &str, out: &Path) -> Vec<u8> {
 }
 
 fn render_at(scene: &Path, t: &str, out: &Path) -> Vec<u8> {
+    render_route(scene, t, out, "0")
+}
+
+/// `gve frame` with `GVE_SVG_GPU` set to `svg_gpu`.
+fn render_route(scene: &Path, t: &str, out: &Path, svg_gpu: &str) -> Vec<u8> {
     let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .env("GVE_SVG_GPU", svg_gpu)
         .arg("frame")
         .arg(scene)
         .args(["--t", t, "-o"])
@@ -47,9 +56,13 @@ fn check(name: &str) {
 
 /// Checks `scene` at `t` against the golden `<name>.png`.
 fn check_at(scene: &Path, t: &str, name: &str) {
+    check_route(scene, t, name, "0");
+}
+
+fn check_route(scene: &Path, t: &str, name: &str, svg_gpu: &str) {
     let expected_path = dir().join(format!("{name}.png"));
     let actual_path = dir().join(format!("{name}.actual.png"));
-    let actual = render_at(scene, t, &actual_path);
+    let actual = render_route(scene, t, &actual_path, svg_gpu);
     if std::env::var_os("GVE_UPDATE_GOLDEN").is_some() {
         std::fs::rename(&actual_path, &expected_path).unwrap();
         return;
@@ -187,6 +200,16 @@ fn svg_bench_glass_panels() {
     }
 }
 
+/// SVGs forced onto GPU paths: the bench at 1.4 s and the cases in svg_paths.tsx. `rewritten`
+/// clips its five-shape logo, so it stays on resvg and matches its resvg golden.
+#[test]
+fn svg_as_gpu_paths() {
+    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/svg");
+    check_route(&bench.join("transformed.tsx"), "1.4", "svg_bench_transformed_paths", "1");
+    check_route(&bench.join("rewritten.tsx"), "1.4", "svg_bench_rewritten", "1");
+    check_route(&dir().join("svg_paths.tsx"), "0", "svg_paths", "1");
+}
+
 #[test]
 fn screen_and_multiply_blend_modes() {
     check("blend");
@@ -195,8 +218,11 @@ fn screen_and_multiply_blend_modes() {
 #[test]
 fn same_frame_renders_byte_identical() {
     let out = std::env::temp_dir().join(format!("gve-determinism-{}.png", std::process::id()));
-    let first = render("media", &out);
-    let second = render("media", &out);
+    for (name, svg_gpu) in [("media", "0"), ("svg_paths", "1")] {
+        let scene = dir().join(format!("{name}.tsx"));
+        let first = render_route(&scene, "0", &out, svg_gpu);
+        let second = render_route(&scene, "0", &out, svg_gpu);
+        assert!(first == second, "two renders of {name} differ");
+    }
     std::fs::remove_file(&out).unwrap();
-    assert!(first == second, "two renders of the same frame differ");
 }

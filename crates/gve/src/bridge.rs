@@ -1139,21 +1139,30 @@ impl gpui::Element for MediaContent {
                 None => return,
             },
             Media::Vector(vector) => {
-                // #82 prototype: as paths, unless corners are rounded or the transformation does
-                // more than move it (its gradients would stay put).
+                // As GPU paths (#82), unless corners are rounded, the transformation does more
+                // than move it (its gradients would stay put), or it's translucent (each path
+                // would fade on its own, showing the ones under it).
                 let moved = window.element_transformation();
                 let plain = moved.is_affine()
                     && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
-                    && self.radii == Corners::default();
+                    && self.radii == Corners::default()
+                    && window.element_opacity() == 1.;
                 // Into whole device pixels, where GPUI paints the raster.
                 let scale = window.scale_factor();
-                let snap = |p: Point<Pixels>| p.map(|v| px((f32::from(v) * scale).round() / scale));
-                let snapped =
-                    Bounds::from_corners(snap(target.origin), snap(target.bottom_right()));
+                let snap = |b: Bounds<Pixels>| {
+                    let snap =
+                        |p: Point<Pixels>| p.map(|v| px((f32::from(v) * scale).round() / scale));
+                    Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
+                };
+                let snapped = snap(target);
                 if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
                     let start = Instant::now();
-                    // Like the raster, nothing shows outside the SVG's viewport.
-                    window.with_content_mask(Some(ContentMask { bounds: snapped }), |window| {
+                    // Like the raster, it shows only in both its viewport and the element's box
+                    // (object-fit cover and object-position can push it past the box).
+                    let mask = ContentMask {
+                        bounds: snap(target.intersect(&bounds)),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
                         for shape in shapes.iter() {
                             let (path, clip) = (shape.path.clone(), shape.clip.as_deref());
                             window.paint_svg_path(path, shape.color, shape.gradient_box, clip);

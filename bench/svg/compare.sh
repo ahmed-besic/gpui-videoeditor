@@ -3,7 +3,8 @@
 # (no encoder competing for the CPU), and prints a Markdown table of medians per frame, startup
 # (scene load, GPU setup) left out.
 #   bench/svg/compare.sh [gve binary, default target/release/gve] [reps]
-# With GVE_SVG_GPU=1 in the environment, SVGs in the subset are drawn as GPU paths (#82).
+# SVGs draw as GPU paths on hardware GPUs and as resvg rasters on software ones (#82);
+# GVE_SVG_GPU=1 or 0 in the environment forces either.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 gve=${1:-target/release/gve} reps=${2:-3}

@@ -212,8 +212,9 @@ pub struct Assets {
     memory_rasters: HashMap<String, Arc<RenderImage>>,
     svgs: HashMap<u64, Cached<Result<Vector, String>>>,
     rasters: HashMap<(u64, Size<DevicePixels>), Cached<Option<Arc<RenderImage>>>>,
-    /// `GVE_SVG_GPU=1` (#82): SVGs as GPUI paths, by SVG and target bounds; `None` if unsupported.
-    svg_gpu: bool,
+    /// Whether SVGs draw as GPU paths where they can (#82; set by the renderer), and those paths
+    /// by SVG and target bounds, `None` where they can't.
+    pub svg_paths: bool,
     shapes: HashMap<(u64, [u32; 4]), Cached<Option<Rc<[Shape]>>>>,
     /// Media files' streams, by path.
     probes: HashMap<PathBuf, Cached<Result<MediaInfo, String>>>,
@@ -249,7 +250,7 @@ pub struct SvgStats {
     pub pixels: u64,
     pub rasterize: Duration,
     pub convert: Duration,
-    /// `GVE_SVG_GPU=1`: SVGs drawn as paths; building their paths from the usvg tree (transform,
+    /// SVGs drawn as GPU paths; building their paths from the usvg tree (transform,
     /// stroke, split into monotone curves); and painting them (binning curves into tiles).
     pub gpu_draws: u32,
     pub build: Duration,
@@ -322,7 +323,7 @@ impl Assets {
             memory_rasters: HashMap::new(),
             svgs: HashMap::new(),
             rasters: HashMap::new(),
-            svg_gpu: std::env::var_os("GVE_SVG_GPU").is_some_and(|v| v == "1"),
+            svg_paths: false,
             shapes: HashMap::new(),
             probes: HashMap::new(),
             decoders: HashMap::new(),
@@ -630,10 +631,10 @@ impl Assets {
         })
     }
 
-    /// `vector` drawn into `target` as GPUI paths, once per target, if `GVE_SVG_GPU=1` and it's in
-    /// the subset `svg_gpu` draws.
+    /// `vector` drawn into `target` as GPUI paths, once per target, if SVGs draw as paths and
+    /// it's in the subset `svg_gpu` draws.
     pub fn shapes(&mut self, vector: &Vector, target: Bounds<Pixels>) -> Option<Rc<[Shape]>> {
-        if !self.svg_gpu {
+        if !self.svg_paths {
             return None;
         }
         let bits = [target.origin.x, target.origin.y, target.size.width, target.size.height]

@@ -24,7 +24,7 @@ use gpui::{
     AnyWindowHandle, AppContext as _, BgraImage, Context, Entity, HeadlessAppContext, IntoElement,
     ParentElement as _, Render, Styled as _, Window, black, div, px, relative, size,
 };
-use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer, wgpu::DeviceType};
 use serde::Deserialize;
 
 use crate::{
@@ -370,6 +370,8 @@ pub struct Renderer {
 pub struct Timings {
     /// The GPU adapter and backend frames were drawn with, e.g. `NVIDIA GeForce RTX 2060 (Dx12)`.
     pub gpu: String,
+    /// How SVGs draw, and why (see `svg_route`).
+    pub svg_route: &'static str,
     /// The frame size in pixels.
     pub size: (u32, u32),
     pub frames: u32,
@@ -401,6 +403,18 @@ impl Timings {
     }
 }
 
+/// Whether SVGs draw as GPU paths where they can (#82), and why. On hardware GPUs they do; a
+/// software renderer (llvmpipe, SwiftShader, WARP) shades the paths slower than resvg rasterizes
+/// them. `GVE_SVG_GPU=1` or `0` forces either route.
+fn svg_route(software: bool) -> (bool, &'static str) {
+    match std::env::var("GVE_SVG_GPU").as_deref() {
+        Ok("1") => (true, "paths (GVE_SVG_GPU=1)"),
+        Ok("0") => (false, "resvg (GVE_SVG_GPU=0)"),
+        _ if software => (false, "resvg (software GPU)"),
+        _ => (true, "paths (hardware GPU)"),
+    }
+}
+
 impl Renderer {
     /// A renderer for `meta`-sized frames of the scene in the `project` folder. A `transparent`
     /// one starts frames from transparent instead of black, and reads them back premultiplied.
@@ -417,14 +431,15 @@ impl Renderer {
     fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
         let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
-        // Set when the window opens and its renderer is made.
+        // Set when the window opens and its renderer is made: its name, and whether it's software.
         let adapter = Rc::new(OnceCell::new());
         let mut cx = if gpu {
             let adapter = adapter.clone();
             HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
                 let renderer = WgpuHeadlessRenderer::new()?;
                 let info = renderer.adapter_info();
-                let _ = adapter.set(format!("{} ({:?})", info.name, info.backend));
+                let name = format!("{} ({:?})", info.name, info.backend);
+                let _ = adapter.set((name, info.device_type == DeviceType::Cpu));
                 Ok(Some(Box::new(if transparent {
                     renderer.with_transparent_background()
                 } else {
@@ -462,6 +477,9 @@ impl Renderer {
         let window = window.into();
         // The test window defaults to a 2x display; one logical pixel must be one video pixel.
         cx.simulate_window_scale_factor_change(window, 1.0);
+        let (gpu, software) = adapter.get().cloned().unwrap_or((String::new(), true));
+        let (svg_paths, svg_route) = svg_route(software);
+        cx.update(|cx| cx.global_mut::<Assets>().svg_paths = svg_paths);
         Ok(Self {
             cx,
             window,
@@ -470,7 +488,8 @@ impl Renderer {
             scale: 1.0,
             sums: Accumulator::default(),
             timings: Timings {
-                gpu: adapter.get().cloned().unwrap_or_default(),
+                gpu,
+                svg_route,
                 ..Timings::default()
             },
         })

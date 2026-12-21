@@ -1,8 +1,9 @@
-//! Prototype (#82): an SVG drawn as GPUI paths instead of a resvg raster, with `GVE_SVG_GPU=1`.
-//! Only when every node is in this subset: paths filled or stroked (no dashes) with a color or a
-//! padded linear or radial gradient of 2 to 4 stops (radial: focus at the center, not rotated),
-//! group transforms, and clip paths of one path (not nested). Anything else (group opacity,
-//! masks, filters, blend modes, patterns, images, text) is rasterized by resvg as before.
+//! SVGs drawn as GPUI paths instead of resvg rasters (#82), on hardware GPUs (see
+//! `render::svg_route`). Only when every node is in this subset: paths filled or stroked (no
+//! dashes) with a color or a padded linear or radial gradient of 2 to 4 stops (radial: focus at
+//! the center, not rotated), group transforms, and clip paths of one path (not nested) around one
+//! shape. Anything else (group opacity, masks, filters, blend modes, patterns, images, text, and
+//! gradients resvg would interpolate differently) is rasterized by resvg.
 
 use gpui::{
     Background, Bounds, FillOptions, FillRule, Hsla, LinearColorStop, Path, PathBuilder, PathStyle,
@@ -60,12 +61,18 @@ fn group(
             Some(&own)
         }
     };
+    let first = shapes.len();
     for node in g.children() {
         match node {
             usvg::Node::Group(child) => group(child, ts, clip, shapes)?,
             usvg::Node::Path(p) => self::path(p, ts, clip, shapes)?,
             usvg::Node::Image(_) | usvg::Node::Text(_) => return None,
         }
+    }
+    // resvg clips the group as one layer. Clipping each shape would let lower shapes show
+    // through the antialiased clip edge of upper ones.
+    if g.clip_path().is_some() && shapes.len() - first > 1 {
+        return None;
     }
     Some(())
 }
@@ -175,7 +182,8 @@ fn paint(paint: &usvg::Paint, opacity: f32, ts: Transform) -> Option<(Background
     match paint {
         usvg::Paint::Color(c) => Some((color(*c, opacity).into(), Bounds::default())),
         usvg::Paint::LinearGradient(g) => {
-            let stops = stops(g, opacity)?;
+            // GPUI interpolates 2 stops straight, like resvg, and more premultiplied.
+            let stops = stops(g, opacity, g.stops().len() > 2)?;
             // SVG: t = (q - p1)·d / |d|², with q the point in gradient space. In logical px that's
             // t = k·p + h, which GPUI draws as its gradient at an angle over a square box whose
             // side is the gradient's length (GPUI: t = (p - center)·dir / side + 0.5).
@@ -215,7 +223,7 @@ fn paint(paint: &usvg::Paint, opacity: f32, ts: Transform) -> Option<(Background
             }
             let origin = point(px(center[0] - radii[0]), px(center[1] - radii[1]));
             Some((
-                radial_gradient(point(0.5, 0.5), size(0.5, 0.5), &stops(g, opacity)?),
+                radial_gradient(point(0.5, 0.5), size(0.5, 0.5), &stops(g, opacity, true)?),
                 Bounds::new(origin, size(px(2. * radii[0]), px(2. * radii[1]))),
             ))
         }
@@ -223,12 +231,23 @@ fn paint(paint: &usvg::Paint, opacity: f32, ts: Transform) -> Option<(Background
     }
 }
 
-fn stops(g: &usvg::BaseGradient, opacity: f32) -> Option<Vec<LinearColorStop>> {
-    if g.spread_method() != usvg::SpreadMethod::Pad || !(2..=4).contains(&g.stops().len()) {
+/// The gradient's stops, if GPUI draws them like resvg: `premultiplied` interpolation differs
+/// from resvg's between stops that change both color and opacity.
+fn stops(
+    g: &usvg::BaseGradient,
+    opacity: f32,
+    premultiplied: bool,
+) -> Option<Vec<LinearColorStop>> {
+    let stops = g.stops();
+    let differs = |[a, b]: &[usvg::Stop; 2]| a.color() != b.color() && a.opacity() != b.opacity();
+    if g.spread_method() != usvg::SpreadMethod::Pad
+        || !(2..=4).contains(&stops.len())
+        || (premultiplied && stops.array_windows().any(differs))
+    {
         return None;
     }
     Some(
-        (g.stops().iter())
+        (stops.iter())
             .map(|s| {
                 linear_color_stop(
                     color(s.color(), s.opacity().get() * opacity),
@@ -252,6 +271,7 @@ mod tests {
         let markup = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
             <linearGradient id="two"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+            <radialGradient id="fade"><stop offset="0" stop-color="red"/><stop offset="1" stop-opacity="0"/></radialGradient>
             <radialGradient id="off" fx="0.2"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>
             <clipPath id="disc"><circle cx="50" cy="50" r="40"/></clipPath>
             <clipPath id="nested" clip-path="url(#disc)"><rect width="60" height="60"/></clipPath>
@@ -287,6 +307,14 @@ mod tests {
             ),
             (
                 r#"<circle cx="50" cy="50" r="40" fill="url(#off)"/>"#,
+                false,
+            ),
+            (
+                r#"<circle cx="50" cy="50" r="40" fill="url(#fade)"/>"#,
+                false,
+            ),
+            (
+                r#"<g clip-path="url(#disc)"><rect width="50" height="50"/><circle r="9"/></g>"#,
                 false,
             ),
         ] {
