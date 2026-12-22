@@ -4,7 +4,7 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 
 ## Commands
 
-`gve help <command>` prints a command's flags. Every command takes `--json` (machine-readable, on stdout). Times are seconds (`2.5` or `2.5s`).
+`gve help <command>` (or `gve <command> --help`) prints a command's flags with their meanings. Every command takes `--json` (machine-readable, on stdout). Times are seconds (`2.5` or `2.5s`).
 
 - `gve check <scene>` lays out frames every 0.5 s, plus each sequence's first and last frame and the video's last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and a fix. Exit 1 on errors.
   - **Errors**: the scene doesn't load (syntax, imports, `meta`); `size`: an odd `meta` width or height, which mp4 can't encode; a frame throws (with the source line); a frame can't be drawn (a missing video or audio file, a shared media key); a `<Sequence>` that starts after `meta.duration`; nondeterminism (a time rendered again in a fresh scene gives a different tree).
@@ -21,7 +21,7 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
   - `--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw`. All but mp4 and raw keep alpha (what the scene doesn't paint is transparent); each writes its own extension, and `png-seq`'s `-o` is a pattern (`out-%05d.png`). `raw` is BGRA bytes. `gve frame --transparent` gives a transparent PNG.
   - It ends with one line of per-frame timings: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend (`llvmpipe` means software). `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms together at 1080p.
   - `--json` also gives the frame size, gve's peak memory (`peak_rss_mb`, not ffmpeg's), what SVGs cost inside `layout_paint` (`svg_parse`, `svg_rasterize`, `svg_convert`, `svg_upload`) and how often their caches hit (`svg`: `lookups` vs `parses`, `raster_lookups` vs `rasters`), and how SVGs drew (`svg_route`; `svg.gpu_draws` SVGs as GPU paths, with `svg_build` and `svg_paint`). SVG markup that changes every frame is parsed and rasterized every frame; static markup moved by `style` transforms is drawn once.
-- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0). Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop.
+- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0). Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, Ctrl+Q (Cmd+Q on macOS) or closing the window quits.
 
 ```
 $ gve check scene.tsx

@@ -54,6 +54,110 @@ const USAGE: &str = "usage:
   meta.motionBlur; --motion-blur 1 turns it off.
   studio opens paused --at SECONDS in (default 0; past the end, on the last frame).";
 
+/// Per command, what `gve help <command>` prints under its usage lines: what it does, each flag
+/// its `parse` call takes, and the notes that apply to it.
+const HELP: &[(&str, &str)] = &[
+    (
+        "new",
+        "  Creates a video project: scene.tsx, the agent guide (AGENTS.md, REFERENCE.md) and gve.d.ts.
+
+  --template NAME     the project to start from (default: blank)
+  --json              print the folder, template and files written as JSON",
+    ),
+    (
+        "types",
+        "  Writes the TypeScript declarations of gve and gve/kit, e.g. after updating gve.
+
+  -o FILE             where to write them (default: gve.d.ts)
+  --json              print the path written as JSON",
+    ),
+    (
+        "check",
+        "  Lays out frames across the video and reports each problem once: what, where and how to fix it.
+
+  --json              print the report as JSON
+
+  Exits 1 if there are errors; warnings and notes don't fail it.",
+    ),
+    (
+        "frame",
+        "  Renders one frame to a PNG.
+
+  --t SECONDS         the frame's time (required)
+  -o FILE             the PNG to write (default: frame.png)
+  --scale F           size of the PNG relative to the video's, up to 4 (default: 1)
+  --transparent       keep what the scene doesn't paint transparent
+  --motion-blur [S]   average S subframes, 1 to 64 (default: 8); 1 turns motion blur off
+  --shutter DEG       how long the shutter is open: DEG/360 of a frame (default: 180)
+  --json              print the path, time and size as JSON
+
+  Either motion blur flag turns it on; a value you leave out is the scene's meta.motionBlur's,
+  or the default.",
+    ),
+    (
+        "sheet",
+        "  Renders many frames into one PNG, each labelled with its time and active sequences.
+
+  --every SECONDS     a tile every SECONDS, from 0
+  --at T,T,…          a tile at each of these times, in seconds
+  --cols N            tiles per row (default: chosen to fit the tiles)
+  --width PX          each tile's width, not the sheet's; at most the video's (default: longer side 480)
+  -o FILE             the PNG to write (default: sheet.png)
+  --json              print the path and each tile's time, sequences and error as JSON
+
+  Without a time flag: about 12 tiles over the whole video, plus each top-level sequence's start.
+  Exits 1 if a tile's frame fails; the sheet is still written.",
+    ),
+    (
+        "inspect",
+        "  Prints the laid-out boxes at a time: x,y w×h in video px after transforms, and what's wrong.
+
+  --t SECONDS         the time to lay out (required)
+  --json              print the boxes as JSON",
+    ),
+    (
+        "render",
+        "  Renders the video.
+
+  -o FILE             the file to write (default: out.mp4, or out with the format's extension)
+  --range A..B        only frames A up to, not including, B; with a unit, seconds (2s..4s)
+  --quality Q         mp4's x264 settings: draft (fastest), standard (default), high or lossless
+  --preset NAME       mp4's x264 preset (ultrafast…veryslow, placebo) instead of the quality's;
+                      slower makes a smaller file at the same quality
+  --format NAME       the output format (default: mp4)
+  --motion-blur [S]   average S subframes, 1 to 64 (default: 8); 1 turns motion blur off
+  --shutter DEG       how long the shutter is open: DEG/360 of a frame (default: 180)
+  --json              print the path, size, frame count and timings as JSON
+
+  mov-prores4444 (.mov), webm-vp9-alpha (.webm), png-seq and gif (.gif) have alpha: what the
+  scene doesn't paint is transparent. png-seq writes a pattern (out-%05d.png) numbered by frame.
+  raw (.bgra) is BGRA bytes.
+  Either motion blur flag turns it on; a value you leave out is the scene's meta.motionBlur's,
+  or the default.",
+    ),
+    (
+        "probe",
+        "  Prints a media file's duration, video size and fps, and audio format.
+
+  --json              print them as JSON",
+    ),
+    (
+        "studio",
+        "  Opens a preview window that reloads when you save.
+
+  --at SECONDS        open paused at this time (default: 0; past the end: the last frame)
+
+  Keys:
+    Space             play or pause
+    ← / →             back or forward one frame
+    Home / End        first or last frame
+    L                 loop on or off
+    Cmd+Q / Ctrl+Q    quit (Cmd on macOS, Ctrl elsewhere); closing the window quits too
+  Click or drag on the timeline's ruler to seek; click a sequence to go to its start.",
+    ),
+    ("--version", "  Prints gve's version."),
+];
+
 /// GPUI font-rendering env vars that alter glyph rasterization pixels.
 const FONT_RENDERING_ENV_VARS: &[&str] = &[
     "GPUI_FONTS_GAMMA",
@@ -358,16 +462,16 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// One command's lines of the usage, then the notes; `None` for an unknown command.
+/// One command's lines of `USAGE`, then its `HELP`; `None` for an unknown command.
 fn usage(command: &str) -> Option<String> {
-    let (commands, notes) = USAGE.split_once("\n\n")?;
-    let mut lines = commands.lines().skip_while(|l| {
+    let (_, help) = HELP.iter().find(|(name, _)| *name == command)?;
+    let mut lines = USAGE.lines().skip_while(|l| {
         l.strip_prefix("  gve ").and_then(|l| l.split(' ').next()) != Some(command)
     });
     let mut block = vec![lines.next()?];
     // Continuation lines are indented past `  gve`.
     block.extend(lines.take_while(|l| l.starts_with("   ")));
-    Some(format!("usage:\n{}\n\n{notes}", block.join("\n")))
+    Some(format!("usage:\n{}\n\n{help}", block.join("\n")))
 }
 
 /// A command's arguments: positionals, `--name value` options, switches and `--json`.
