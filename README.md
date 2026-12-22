@@ -195,7 +195,8 @@ Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story
 ## Commands
 
 ```
-gve new <dir> [--template NAME]       start a project (includes AGENTS.md, REFERENCE.md, gve.d.ts)
+gve new [dir] [--template NAME]       start a project in dir, or in the current folder if empty
+                                      (includes AGENTS.md, REFERENCE.md, gve.d.ts)
 gve check <scene.tsx>                 find layout, contrast and determinism problems
 gve frame <scene.tsx> --t 2.5         render one frame to PNG
 gve sheet <scene.tsx> --every 1s      contact sheet of the whole video

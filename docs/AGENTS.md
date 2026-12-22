@@ -31,7 +31,7 @@ my-video/
 
 | Command | For |
 |---|---|
-| `gve new <dir> [--template NAME]` | A project folder from a template (the folder must be new or empty). |
+| `gve new [dir] [--template NAME]` | A project folder from a template (the folder must be new or empty; no `dir` means the current folder). |
 | `gve check <scene>` | Layout, contrast, asset, style and determinism problems, each with where and how to fix it. |
 | `gve sheet <scene> [--every 1s \| --at 0,1.5,3]` | A contact sheet of the whole video, each tile labelled with its time and sequences. |
 | `gve frame <scene> --t T [--scale 0.5]` | One frame as a PNG. |

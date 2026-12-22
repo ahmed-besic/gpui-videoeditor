@@ -632,6 +632,32 @@ fn new_projects_check_clean() {
 }
 
 #[test]
+fn new_without_a_folder_uses_the_current_one_only_if_empty() {
+    let dir = TempDir::new("new-here");
+    let new_here = || {
+        Command::new(env!("CARGO_BIN_EXE_gve"))
+            .arg("new")
+            .current_dir(&dir.0)
+            .output()
+            .unwrap()
+    };
+    let output = new_here();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let scene = dir.0.join("scene.tsx");
+    assert!(scene.is_file() && dir.0.join("AGENTS.md").is_file());
+
+    fs::write(&scene, "my edits").unwrap();
+    let output = new_here();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("isn't empty"));
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "my edits");
+}
+
+#[test]
 fn help_prints_usage_and_exits_zero_but_unknown_commands_fail() {
     for (args, shows) in [
         (&["--help"][..], "gve studio"),
