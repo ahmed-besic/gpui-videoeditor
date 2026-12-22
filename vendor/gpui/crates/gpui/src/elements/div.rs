@@ -42,6 +42,7 @@ pub fn div() -> Div {
         prepaint_listener: None,
         image_cache: None,
         prepaint_order_fn: None,
+        child_z_indices: None,
     }
 }
 
@@ -98,6 +99,7 @@ pub struct Div {
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
     image_cache: Option<Box<dyn ImageCacheProvider>>,
     prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
+    child_z_indices: Option<Vec<i32>>,
 }
 
 impl Div {
@@ -130,6 +132,13 @@ impl Div {
         order_fn: impl Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]> + 'static,
     ) -> Self {
         self.prepaint_order_fn = Some(Box::new(order_fn));
+        self
+    }
+
+    /// Prepaint and paint the children from the lowest to the highest z-index, equal ones in
+    /// their own order. Layout keeps their own order. `z_indices` has one entry per child.
+    pub fn child_z_indices(mut self, z_indices: Vec<i32>) -> Self {
+        self.child_z_indices = Some(z_indices);
         self
     }
 }
@@ -232,6 +241,13 @@ impl Element for Div {
                 },
             )
         });
+
+        if let Some(z_indices) = self.child_z_indices.take() {
+            let mut children: Vec<_> = z_indices.into_iter().zip(self.children.drain(..)).collect();
+            children.sort_by_key(|(z_index, _)| *z_index);
+            self.children
+                .extend(children.into_iter().map(|(_, child)| child));
+        }
 
         (layout_id, DivFrameState { child_layout_ids })
     }
