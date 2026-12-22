@@ -682,6 +682,79 @@ fn help_prints_usage_and_exits_zero_but_unknown_commands_fail() {
 }
 
 #[test]
+fn command_help_lists_exactly_that_commands_flags() {
+    let commands: &[(&str, &[&str])] = &[
+        ("new", &["--template", "--json"]),
+        ("types", &["-o", "--json"]),
+        ("check", &["--json"]),
+        (
+            "frame",
+            &[
+                "--t",
+                "-o",
+                "--scale",
+                "--transparent",
+                "--motion-blur",
+                "--shutter",
+                "--json",
+            ],
+        ),
+        (
+            "sheet",
+            &["--every", "--at", "--cols", "--width", "-o", "--json"],
+        ),
+        ("inspect", &["--t", "--json"]),
+        (
+            "render",
+            &[
+                "-o",
+                "--range",
+                "--quality",
+                "--preset",
+                "--format",
+                "--motion-blur",
+                "--shutter",
+                "--json",
+            ],
+        ),
+        ("probe", &["--json"]),
+        ("studio", &["--at"]),
+    ];
+    for (command, flags) in commands {
+        let output = gve(&["help", command]);
+        assert!(output.status.success(), "{command}");
+        assert_eq!(
+            output.stdout,
+            gve(&[command, "--help"]).stdout,
+            "{command}: both forms print the same"
+        );
+        let help = String::from_utf8(output.stdout).unwrap();
+        let described: Vec<_> = help
+            .lines()
+            .filter_map(|l| l.trim_start().split_once(' '))
+            .map(|(flag, _)| flag)
+            .filter(|flag| flag.starts_with('-'))
+            .collect();
+        assert_eq!(described, *flags, "{help}");
+        // Nor do the usage lines and notes mention another command's flags.
+        for word in help.split(|c: char| c.is_whitespace() || "[]|".contains(c)) {
+            assert!(
+                !word.starts_with('-') || flags.contains(&word),
+                "{word} in {help}"
+            );
+        }
+        // The command takes each flag: alone it fails for want of a value or a scene.
+        for flag in flags.iter().filter(|f| **f != "--json") {
+            let error = String::from_utf8(gve(&[command, flag]).stderr).unwrap();
+            assert!(
+                error.contains("needs a value") || error.contains("missing a scene"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
     let dir = TempDir::new("preset");
     let scene = dir.scene(
