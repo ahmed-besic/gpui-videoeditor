@@ -148,7 +148,7 @@ Props and defaults for every component are in `gve.d.ts`. Each reads time from i
 
 ## Templates
 
-`gve new <dir> --template NAME`; each renders as is and checks clean, and has a `README.md`.
+`gve new [dir] --template NAME` (no `dir`: the current folder, if empty); each renders as is and checks clean, and has a `README.md`.
 
 | Template | Format | What's in it |
 |---|---|---|

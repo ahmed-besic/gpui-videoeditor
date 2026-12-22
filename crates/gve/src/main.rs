@@ -25,7 +25,8 @@ use crate::{
 };
 
 const USAGE: &str = "usage:
-  gve new <dir> [--template blank|explainer|vertical-short|product-launch|data-story]
+  gve new [dir] [--template blank|explainer|vertical-short|product-launch|data-story]
+          (dir must be new or empty; default: the current folder)
   gve types [-o gve.d.ts]
   gve check <scene.tsx>
   gve frame <scene.tsx> --t SECONDS [-o frame.png] [--scale 0.5] [--transparent]
@@ -90,7 +91,10 @@ fn main() -> Result<()> {
         "--version" | "-V" => println!("gve {}", env!("CARGO_PKG_VERSION")),
         "new" => {
             let args = parse(&["--template"], &[])?;
-            let dir = args.positional("a folder")?;
+            let dir = match args.positional.is_empty() {
+                true => ".",
+                false => args.positional("a folder")?,
+            };
             let template = args.option("--template").unwrap_or("blank");
             let files = scaffold::new(Path::new(dir), template)?;
             match args.json {
