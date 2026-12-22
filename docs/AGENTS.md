@@ -124,7 +124,7 @@ What `gve check` reports, and the fix:
 
 Not reported, but they bite:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` or `grid` on the same element.
-- **Paint order is document order**: later siblings paint on top, so put backgrounds first. `z-10`, `-z-10` or `style={{ zIndex }}` reorders an element among its siblings only: to lift something above another `<Sequence>` or container, put the `z-*` on the ancestor that's its sibling.
+- **Paint order is document order**: later siblings paint on top, so put backgrounds first. `z-10`, `-z-10` or `style={{ zIndex }}` reorders an element among its siblings only: to lift something above another `<Sequence>` or container, put the `z-*` on the ancestor that's its sibling. `<TransitionSeries.Sequence>` scenes always stack in order (later on top).
 - **No variants** (`hover:`, `md:`), CSS transitions or `animate-*`: animate with `t`.
 - **Animated numbers** jiggle unless digits are tabular with a fixed decimal count: use `<Counter>`, or `tabular-nums` with `formatAs`.
 - **Spaces collapse** like HTML; a span inside a line of text only takes text styles (to move words, make each one a flex item: `splitWords`, `KineticText`).
