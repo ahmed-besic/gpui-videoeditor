@@ -12,6 +12,7 @@
 //!   scaled down to fit the canvas); the GPU scales it to the element.
 //! - `translate`, `rotate`, `scale` and `transform-origin` become GPUI style properties, so
 //!   GPUI transforms the element and its children when painting; layout ignores them, as in CSS.
+//! - `z-*` reorders the painting of siblings only: a child never leaves its parent's place.
 //! - While probing (`gve inspect`, `gve check`), every element and text block also records its
 //!   laid-out box at prepaint. Plain renders build no probes.
 
@@ -51,7 +52,7 @@ pub type Probes = Rc<RefCell<ProbeLog>>;
 
 #[derive(Default)]
 pub struct ProbeLog {
-    /// In prepaint order: every parent comes before its children.
+    /// In paint order (siblings by z-index): every parent comes before its children.
     pub boxes: Vec<Measured>,
     /// The probed elements being prepainted, innermost last.
     stack: Vec<usize>,
@@ -375,6 +376,7 @@ struct Boxed {
     div: Div,
     /// Inline-level: sits in a line, so its margins don't collapse.
     inline: bool,
+    z_index: i32,
     probe: Option<Probe>,
 }
 
@@ -433,6 +435,7 @@ impl<'a> Bridge<'a> {
             font_features: FontFeatures::default(),
         };
         self.children(std::slice::from_ref(node), Flow::Block, &inherited, None)
+            .1
     }
 
     fn warn(&mut self, trail: &Trail, input: &str, message: &str) {
@@ -525,13 +528,14 @@ impl<'a> Bridge<'a> {
         })
     }
 
+    /// The children's z-indices, and the children, in document order.
     fn children(
         &mut self,
         nodes: &[Node],
         flow: Flow,
         inherited: &Inherited,
         parent: Option<&Trail>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<i32>, Vec<AnyElement>) {
         enum Item {
             Done(AnyElement),
             Box(Boxed),
@@ -596,10 +600,10 @@ impl<'a> Bridge<'a> {
         items
             .into_iter()
             .map(|item| match item {
-                Item::Done(element) => element,
-                Item::Box(boxed) => boxed.into_element(),
+                Item::Done(element) => (0, element),
+                Item::Box(boxed) => (boxed.z_index, boxed.into_element()),
             })
-            .collect()
+            .unzip()
     }
 
     /// Text and spans in a block, appended to one rich text block.
@@ -642,6 +646,7 @@ impl<'a> Bridge<'a> {
                         letter_spacing,
                         text_transform,
                         white_space_collapse,
+                        z_index,
                         ..
                     } = self.parse(e, &trail);
                     if refinement.display == Some(Display::None) {
@@ -679,6 +684,7 @@ impl<'a> Bridge<'a> {
                     if box_style != StyleRefinement::default()
                         || transform != Transform::default()
                         || letter_spacing.is_some()
+                        || z_index != 0
                     {
                         self.warn(
                             &trail,
@@ -743,6 +749,7 @@ impl<'a> Bridge<'a> {
             white_space_collapse,
             gradient,
             inline,
+            z_index,
             ..
         } = self.parse(element, trail);
 
@@ -809,6 +816,7 @@ impl<'a> Bridge<'a> {
         }
 
         let mut children = Vec::new();
+        let mut z_indices = Vec::new();
         let gradient_layer = gradient.is_some();
         if let Some(gradient) = gradient {
             // `refinement.background` holds an approximation; the layer paints it exactly.
@@ -823,7 +831,10 @@ impl<'a> Bridge<'a> {
         }
         match &element.kind {
             Kind::Div {} | Kind::Span {} | Kind::Sequence { .. } => {
-                children.extend(self.children(&element.children, flow, &inherited, Some(trail)));
+                let (z, nodes) = self.children(&element.children, flow, &inherited, Some(trail));
+                // A gradient layer stays under every child.
+                z_indices.extend(children.iter().map(|_| i32::MIN).chain(z));
+                children.extend(nodes);
             }
             Kind::Img { src } => match self.assets.file(src, &self.svg) {
                 Ok(media) => children.push(replaced(
@@ -908,9 +919,14 @@ impl<'a> Bridge<'a> {
         });
         let mut div = div();
         *div.style() = style;
+        div = div.children(children);
+        if !z_indices.is_sorted() {
+            div = div.child_z_indices(z_indices);
+        }
         Some(Boxed {
-            div: div.children(children),
+            div,
             inline,
+            z_index,
             probe,
         })
     }

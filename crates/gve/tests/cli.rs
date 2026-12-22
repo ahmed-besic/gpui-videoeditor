@@ -445,6 +445,23 @@ fn inspect_reports_boxes_after_transforms() {
 }
 
 #[test]
+fn check_reads_contrast_in_paint_order() {
+    // White text on a white page, but over a black card listed after it.
+    let dir = TempDir::new("paint-order");
+    let scene = dir.scene(
+        r#"export const meta = { width: 400, height: 300, fps: 30, duration: 1 }
+           export default () => (
+             <div class="relative size-full bg-white">
+               <p class="absolute left-10 top-10 z-10 text-4xl text-white">Title</p>
+               <div class="absolute inset-0 bg-black" />
+             </div>
+           )"#,
+    );
+    let (report, _) = check(&scene);
+    assert_eq!(report["items"], json!([]), "{report:#}");
+}
+
+#[test]
 fn pre_line_and_pre_wrap_text_breaks_at_authored_newlines() {
     // 50px rows; the final newline starts no empty row.
     let dir = TempDir::new("whitespace");

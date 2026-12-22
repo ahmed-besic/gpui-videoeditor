@@ -43,6 +43,8 @@ pub struct Parsed {
     /// The display class is inline-level (`inline-flex`, `inline-grid`, `inline-block`): the box
     /// shrinks to its content instead of filling a block parent's width.
     pub inline: bool,
+    /// Paint order among siblings; ties paint in document order.
+    pub z_index: i32,
     pub diagnostics: Vec<Diagnostic>,
 }
 

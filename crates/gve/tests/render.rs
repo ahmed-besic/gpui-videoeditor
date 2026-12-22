@@ -117,6 +117,53 @@ fn transparent_frame_has_straight_alpha_where_painted_and_none_elsewhere() {
 }
 
 #[test]
+fn z_index_reorders_the_paint_of_siblings_only() {
+    // A red square, then a blue one over its right half, on a parent's gradient: which one is
+    // on top where they overlap?
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let red = |class: &str, style: &str| {
+        format!(r#"<div class="size-8 bg-[#f00] {class}" style={{{{ {style} }}}} />"#)
+    };
+    let blue = |class: &str| format!(r#"<div class="-ml-4 size-8 bg-[#00f] {class}" />"#);
+    let cases = [
+        (red("", ""), blue(""), BLUE),
+        (red("z-10", ""), blue(""), RED),
+        (red("z-10", ""), blue("z-10"), BLUE),
+        (red("", ""), blue("-z-10"), RED),
+        (red("z-0", "zIndex: 6"), blue("z-[5]"), RED),
+        // A child stays in its parent's place.
+        (format!("<div>{}</div>", red("z-50", "")), blue(""), BLUE),
+    ];
+    let rows: String = cases
+        .iter()
+        .map(|(red, blue, _)| {
+            format!(r#"<div class="flex bg-linear-to-r from-white to-white">{red}{blue}</div>"#)
+        })
+        .collect();
+    let dir = TempDir::new("z-index");
+    let (scene, out) = (dir.0.join("scene.tsx"), dir.0.join("frame.png"));
+    fs::write(
+        &scene,
+        format!(
+            r#"export const meta = {{ width: 64, height: {}, fps: 30, duration: 1 }};
+               export default () => <div class="size-full">{rows}</div>;"#,
+            32 * cases.len()
+        ),
+    )
+    .unwrap();
+
+    let (scene, out) = (scene.to_str().unwrap(), out.to_str().unwrap());
+    gve(&["frame", scene, "--t", "0", "-o", out]);
+
+    let image = image::open(Path::new(out)).unwrap().into_rgba8();
+    for (i, (red, blue, top)) in cases.iter().enumerate() {
+        let row = [8, 24, 40].map(|x| image.get_pixel(x, 32 * i as u32 + 16).0);
+        assert_eq!(row, [RED, *top, BLUE], "{red}{blue}");
+    }
+}
+
+#[test]
 fn mistakes_fail_before_the_render_finishes_and_leave_no_output() {
     // Given a 2 s scene (60 frames) with a clip that has audio,
     let dir = TempDir::new("fail");

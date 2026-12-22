@@ -5,7 +5,7 @@
 //! `brightness`, `contrast`, `grayscale` and `saturate` are the CSS filter amounts (1 = 100%).
 //! `perspectiveOrigin` is a CSS position string ("50% 0%", "top left"); `backfaceVisibility` is
 //! "hidden" or "visible". `objectPosition` is a CSS position string too ("30% 20%", "0px 40px").
-//! `mixBlendMode` is "normal", "screen" or "multiply".
+//! `mixBlendMode` is "normal", "screen" or "multiply". `zIndex` is a whole number.
 
 use std::cmp::Reverse;
 
@@ -34,6 +34,7 @@ enum Key {
     PerspectiveOrigin,
     BackfaceVisibility,
     MixBlendMode,
+    ZIndex,
 }
 
 /// Sorted by key name for binary search; used for both lookup and unknown-key suggestions.
@@ -109,6 +110,7 @@ const KEYS: &[(&str, Key)] = {
         ("width", Key::Len(Size(Axis::X))),
         ("x", Key::Len(Translate(Axis::X))),
         ("y", Key::Len(Translate(Axis::Y))),
+        ("zIndex", Key::ZIndex),
     ]
 };
 
@@ -134,10 +136,6 @@ const _: () = {
 
 /// Well-known keys that aren't supported, with what to use instead.
 const HINTS: &[(&str, &str)] = &[
-    (
-        "zIndex",
-        "z-index isn't supported; later siblings paint on top",
-    ),
     (
         "transform",
         "use the x, y, translateZ, rotate, rotateX, rotateY, rotateZ, scale and originX/originY keys",
@@ -343,6 +341,15 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
                 Some("multiply") => BlendMode::Multiply,
                 _ => return Err("expected \"normal\", \"screen\" or \"multiply\"".into()),
             });
+            Ok(())
+        }
+        Key::ZIndex => {
+            out.z_index = match value {
+                Value::Number(n) => n.as_i64().and_then(|n| n.try_into().ok()),
+                Value::String(s) => s.parse().ok(),
+                _ => None,
+            }
+            .ok_or("expected a whole number")?;
             Ok(())
         }
         Key::BackfaceVisibility => {
