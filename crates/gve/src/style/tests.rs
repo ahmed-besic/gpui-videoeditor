@@ -671,7 +671,7 @@ fn unsupported_input_explains_itself() {
         ("p--4", json!({}), "p--4", "double dash"),
         ("w--1/2", json!({}), "w--1/2", "double dash"),
         ("font-[bolder]", json!({}), "font-[bolder]", "ambiguous"),
-        ("z-10", json!({}), "z-10", "later siblings paint on top"),
+        ("z-1.5", json!({}), "z-1.5", "whole number"),
         ("space-x-4", json!({}), "space-x-4", "gap"),
         (
             "mix-blend-overlay",
@@ -756,9 +756,9 @@ fn unsupported_input_explains_itself() {
         ),
         (
             "",
-            json!({ "zIndex": 2 }),
-            "style.zIndex: 2",
-            "later siblings paint on top",
+            json!({ "zIndex": 1.5 }),
+            "style.zIndex: 1.5",
+            "whole number",
         ),
         (
             "",

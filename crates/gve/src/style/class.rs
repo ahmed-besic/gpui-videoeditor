@@ -114,6 +114,7 @@ enum Rule {
     TextShadow,
     /// `font-features-[…]` and `[font-feature-settings:…]`: OpenType features.
     FontFeatures,
+    ZIndex,
 }
 
 impl Rule {
@@ -133,6 +134,7 @@ impl Rule {
                     | NumProp::Scale(_)
             ) | Rule::Linear { legacy: false }
                 | Rule::Tracking
+                | Rule::ZIndex
         )
     }
 }
@@ -253,6 +255,7 @@ const RULES: &[(&str, Rule)] = {
         ("grayscale", Rule::Num(Grayscale)),
         ("saturate", Rule::Num(Saturate)),
         ("text-shadow", Rule::TextShadow),
+        ("z", Rule::ZIndex),
     ]
 };
 
@@ -433,7 +436,6 @@ const OPACITY_V3: &str = "v3 opacity utilities are gone; use a modifier like bg-
 
 /// Known-unsupported class prefixes, with what to do instead.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("z-", "z-index isn't supported; later siblings paint on top"),
     ("space-x-", "space-x isn't supported; use flex with gap-x-*"),
     (
         "space-y-",
@@ -944,6 +946,12 @@ impl State {
                     );
                 }
                 self.out.set_color(ColorProp::Border, color);
+                Ok(())
+            }
+            Rule::ZIndex => {
+                let z: i32 = (arbitrary(v).as_deref().unwrap_or(v).parse())
+                    .map_err(|_| "expected a whole number, like z-10, -z-10 or z-[5]")?;
+                self.out.z_index = if negative { z.saturating_neg() } else { z };
                 Ok(())
             }
             Rule::Text => self.text(v),
