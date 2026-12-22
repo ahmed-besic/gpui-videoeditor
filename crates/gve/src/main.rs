@@ -101,7 +101,7 @@ const HELP: &[(&str, &str)] = &[
   --every SECONDS     a tile every SECONDS, from 0
   --at T,T,…          a tile at each of these times, in seconds
   --cols N            tiles per row (default: chosen to fit the tiles)
-  --width PX          each tile's width, not the sheet's (default: the tile's longer side is 480)
+  --width PX          each tile's width, not the sheet's; at most the video's (default: longer side 480)
   -o FILE             the PNG to write (default: sheet.png)
   --json              print the path and each tile's time, sequences and error as JSON
 
@@ -153,7 +153,7 @@ const HELP: &[(&str, &str)] = &[
     Home / End        first or last frame
     L                 loop on or off
     Cmd+Q / Ctrl+Q    quit (Cmd on macOS, Ctrl elsewhere); closing the window quits too
-  Click or drag on the timeline to seek.",
+  Click or drag on the timeline's ruler to seek; click a sequence to go to its start.",
     ),
     ("--version", "  Prints gve's version."),
 ];
