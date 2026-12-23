@@ -66,6 +66,8 @@ pub enum Problem {
     Overlap,
     /// Text too close in color to what's behind it.
     Contrast,
+    /// Characters no bundled or project font has.
+    MissingGlyph,
     /// An open note pinned in Studio.
     Note,
     /// The notes file can't be read.
@@ -109,6 +111,7 @@ impl Problem {
             Problem::Layout(flag) => flag.name(),
             Problem::Overlap => "overlap",
             Problem::Contrast => "contrast",
+            Problem::MissingGlyph => "missing-glyph",
             Problem::Note => "note",
             Problem::NotesFile => "notes-file",
         }
@@ -136,6 +139,11 @@ impl Problem {
             Problem::Contrast => {
                 "make the text lighter on a dark backing (or darker on a light one), or put it on \
                  a solid, more contrasting background"
+            }
+            Problem::MissingGlyph => {
+                "draw it as an <img> or inline <svg> shapes, or put a font that has it in the \
+                 project's fonts/ folder (not a COLRv1 emoji font, like Google Fonts' Noto Color \
+                 Emoji: it draws blank)"
             }
             Problem::Sequence => {
                 "`from` and `duration` are seconds, not frames; keep every sequence inside \
@@ -218,6 +226,8 @@ pub struct Report {
 /// JS plus layout per frame above this is slow (the render budget is a few ms).
 const SLOW: Duration = Duration::from_millis(25);
 const GRID: f64 = 0.5;
+/// Missing characters named per text block: untranslated text can miss hundreds.
+const MISSING_SHOWN: usize = 10;
 
 pub fn check(scene_path: &str) -> Report {
     let mut items = Items::default();
@@ -254,6 +264,7 @@ pub fn check(scene_path: &str) -> Report {
         items,
         trees: Vec::new(),
         sightings: HashMap::new(),
+        missing: Vec::new(),
         rates: HashMap::new(),
         slowest: None,
     };
@@ -351,12 +362,23 @@ fn rect(b: Bounds<Pixels>) -> [f32; 4] {
     [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)
 }
 
+/// Characters no font covers in one text block, over all the frames it was seen in.
+struct Missing {
+    t: f64,
+    path: String,
+    layout: Bounds<Pixels>,
+    text: Option<String>,
+    /// Each with the first time it was seen.
+    characters: Vec<(String, f64)>,
+}
+
 struct Pass<'a> {
     meta: Meta,
     project: &'a Path,
     items: Items,
     trees: Vec<(u32, Node)>,
     sightings: HashMap<(String, Problem), Vec<Sighting>>,
+    missing: Vec<Missing>,
     /// The first rate seen per media key, with when and what.
     rates: HashMap<String, (f64, f64)>,
     /// The slowest frame: cost, time, JS and layout.
@@ -543,6 +565,12 @@ impl Pass<'_> {
             explained.push(inside);
         }
 
+        for (i, b) in boxes.iter().enumerate() {
+            if !b.missing.is_empty() && visible(b) && !hidden(i) {
+                self.missing_glyphs(b, text_of(i), t);
+            }
+        }
+
         // Visible text: drawn mostly opaque, not hidden.
         let texts: Vec<(usize, Bounds<Pixels>)> = boxes
             .iter()
@@ -633,6 +661,31 @@ impl Pass<'_> {
                     text: text_of(i),
                 },
             );
+        }
+    }
+
+    /// Notes the characters text block `b` has no glyphs for, under the block already seen: the
+    /// same text in the same place (its path shifts when siblings come and go), or else the same
+    /// path (its text may change).
+    fn missing_glyphs(&mut self, b: &Measured, text: Option<String>, t: f64) {
+        let position = |same: &dyn Fn(&Missing) -> bool| self.missing.iter().position(same);
+        let i = position(&|m| m.layout == b.layout && m.text == text)
+            .or_else(|| position(&|m| m.path == b.path));
+        let i = i.unwrap_or_else(|| {
+            self.missing.push(Missing {
+                t,
+                path: b.path.clone(),
+                layout: b.layout,
+                text,
+                characters: Vec::new(),
+            });
+            self.missing.len() - 1
+        });
+        let characters = &mut self.missing[i].characters;
+        for c in &b.missing {
+            if !characters.iter().any(|(seen, _)| seen == c) {
+                characters.push((c.clone(), t));
+            }
         }
     }
 
@@ -756,6 +809,32 @@ impl Pass<'_> {
         for ((path, problem), seen) in found {
             self.items
                 .push_text(problem, Some(seen.t), Some(path), seen.text, seen.detail);
+        }
+        for m in std::mem::take(&mut self.missing) {
+            let codes = |c: &str| {
+                let codes: Vec<_> = c.chars().map(|c| format!("U+{:04X}", c as u32)).collect();
+                codes.join(" ")
+            };
+            let mut list: Vec<_> = (m.characters.iter().take(MISSING_SHOWN))
+                .map(|(c, t)| match *t == m.t {
+                    true => format!("{c} ({})", codes(c)),
+                    false => format!("{c} ({}) from {t:.2}s", codes(c)),
+                })
+                .collect();
+            if let Some(more) = m.characters.len().checked_sub(MISSING_SHOWN + 1) {
+                list.push(format!("and {} more", more + 1));
+            }
+            let message = format!(
+                "text draws empty boxes: no bundled or project font has {}",
+                list.join(", ")
+            );
+            self.items.push_text(
+                Problem::MissingGlyph,
+                Some(m.t),
+                Some(m.path),
+                m.text,
+                message,
+            );
         }
         if let Some((cost, t, js, layout)) = self.slowest
             && cost > SLOW

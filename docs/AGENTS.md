@@ -102,7 +102,7 @@ From `"gve/kit"` (dark, sized for 1080p; `class` overrides; `delay` in seconds):
 
 **Styling**: Tailwind v4 classes for layout (`flex`, `grid`, `absolute inset-0`, `w-[740px]`, `gap-8`, `p-24`), color (`bg-slate-950`, `text-white/70`), gradients (`bg-linear-to-r from-sky-400 via-indigo-500 to-fuchsia-500`, `bg-radial from-sky-400/60 to-transparent to-70%` for a soft glow), text (`text-8xl font-bold leading-tight tracking-tight text-balance tabular-nums`), effects (`rounded-3xl shadow-xl blur-md backdrop-blur-xl text-shadow-lg`) and 3D (`perspective-*`, `rotate-y-*`). **Animate with `style`**, lay out with `class`: `style={{ opacity, x, y, scale, rotate, rotateY, width, backgroundColor, color, blur }}` (numbers are px, degrees for rotations). Unsupported classes and keys never crash; they warn with what to use instead.
 
-**Fonts**: only bundled ones or the project's `fonts/`. `font-sans` is IBM Plex Sans (the default, weights 300–700), `font-serif` IBM Plex Serif and `font-mono` Lilex (400 and 700), with italics where they exist. A missing weight falls back to the nearest with a warning; a variable font draws every weight on its axis (`font-[650]`).
+**Fonts**: only bundled ones or the project's `fonts/`. `font-sans` is IBM Plex Sans (the default, weights 300–700), `font-serif` IBM Plex Serif and `font-mono` Lilex (400 and 700), with italics where they exist. A missing weight falls back to the nearest with a warning; a variable font draws every weight on its axis (`font-[650]`). Characters the text's font lacks come from any other loaded font, so an emoji or CJK font in `fonts/` works without naming it. Emoji fonts draw in color if they're CBDT, sbix or COLRv0; COLRv1 ones (Google Fonts' Noto Color Emoji) and SVG-in-OpenType draw blank, which `check` doesn't see.
 
 **Media**: `<video src="clip.mp4" trimStart={4} class="size-full object-cover" />` shows `trimStart + t * playbackRate` of the file (its audio mixes in unless `muted`); `<audio src="music.mp3" volume={v} />` plays while its sequence is active. Place them on the timeline with `<Sequence>`. `volume` may change every frame (fades, ducking); `playbackRate` may not. `img` takes PNG, JPG, WebP, GIF and SVG; inline `<svg>` works too.
 
@@ -117,6 +117,7 @@ What `gve check` reports, and the fix:
 | `offscreen`, `partly-offscreen` | Text or a box off the canvas edge, holding still. | Check its position, `x`/`y` and width. |
 | `overlap` | Two visible text blocks drawn over each other. | Lay them out in a flex row or column with a gap instead of two absolutes. |
 | `contrast` | Text under 3:1 against the solid background behind it. | Lighter text on dark (or darker on light), or a solid backing. |
+| `missing-glyph` | Characters no bundled or project font has (most emoji, CJK, Arabic, …): they draw as empty boxes. | Draw them as an `<img>` or SVG shapes, or put a font that has them in `fonts/` (see Fonts). |
 | `style`, `asset` | Unknown class or style key; missing image, media or font. | The warning names the replacement or the path. |
 | `sequence` (error) | A `<Sequence>` starts after `meta.duration`. | `from`/`duration` are seconds, not frames. |
 | `nondeterminism` (error) | A time renders differently in a fresh scene. | Remove module-level state (counters, arrays pushed to, caches keyed by call order). |

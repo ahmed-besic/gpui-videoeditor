@@ -287,6 +287,42 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
+            "emoji no font has, beside a badge that leaves",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full">
+                   {t < 1 && <div class="absolute bottom-0">Live</div>}
+                   <div class="absolute text-6xl">Hi ⏰ ✓ 📵</div>
+                 </div>
+               )"#
+            .into(),
+            Some(("missing-glyph", "warning", "div[0] > div[1] > text[0]", "font has ⏰ (U+23F0), 📵 (U+1F4F5)")),
+        ),
+        (
+            "emoji typed out word by word",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               const words = ["Go", "👨\u200d👩\u200d👧", "now", "日"]
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full text-6xl">{words.slice(0, 1 + Math.floor(t * 2)).join(" ")}</div>
+               )"#
+            .into(),
+            Some(("missing-glyph", "warning", "div[0] > text[0]", "font has 👨\u{200d}👩\u{200d}👧 (U+1F468 U+200D U+1F469 U+200D U+1F467), 日 (U+65E5) from 1.50s")),
+        ),
+        (
+            "invisible and combining characters",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               const text = "a\tb\nc\u00a0d\u2009e\u200bf\u200dg\u2060h\u00adi\ufeffj\u200ek\u2028l ✓\ufe0e ✓\ufe0f e\u0301"
+               export default () => (
+                 <div class="size-full text-2xl">
+                   <p class="whitespace-pre-wrap">{text}</p>
+                   <p class="font-serif">{text}</p>
+                   <p class="font-mono">{text}</p>
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
             "a light line chart with series that end close together",
             r##"import { LineChart } from "gve/kit"
                export const meta = { width: 1920, height: 1080, fps: 30, duration: 3 }
