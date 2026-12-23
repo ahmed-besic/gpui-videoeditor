@@ -306,7 +306,7 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
                  <div class="size-full text-6xl">{words.slice(0, 1 + Math.floor(t * 2)).join(" ")}</div>
                )"#
             .into(),
-            Some(("missing-glyph", "warning", "div[0] > text[0]", "font has 👨\u{200d}👩\u{200d}👧 (U+1F468 U+200D U+1F469 U+200D U+1F467), 日 (U+65E5)")),
+            Some(("missing-glyph", "warning", "div[0] > text[0]", "font has 👨\u{200d}👩\u{200d}👧 (U+1F468 U+200D U+1F469 U+200D U+1F467), 日 (U+65E5) from 1.50s")),
         ),
         (
             "invisible and combining characters",
@@ -320,6 +320,26 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
                  </div>
                )"#
             .into(),
+            None,
+        ),
+        (
+            "a light line chart with series that end close together",
+            r##"import { LineChart } from "gve/kit"
+               export const meta = { width: 1920, height: 1080, fps: 30, duration: 3 }
+               const line = (name, color, values) => ({ name, color, data: values.map((value, i) => ({ label: String(2021 + i), value })) })
+               const series = [
+                 line("Car", "#0369a1", [52, 41, 36, 29.4]),
+                 line("Bus", "#b45309", [21, 9, 22, 27.8]),
+                 line("Bike", "#047857", [6, 14, 28.1]),
+                 line("Walking, including the walk to and from the nearest bus stop, tram stop or train station for everyone who works in the city", "#be185d", [18, 6, 20, 28.6]),
+                 line("Ferry", "#6d28d9", []),
+               ]
+               export default () => (
+                 <div class="size-full bg-white">
+                   <div class="absolute left-20 top-20"><LineChart light series={series} width={1000} format={{ suffix: "%" }} /></div>
+                 </div>
+               )"##
+                .into(),
             None,
         ),
         (

@@ -368,7 +368,8 @@ struct Missing {
     path: String,
     layout: Bounds<Pixels>,
     text: Option<String>,
-    characters: Vec<String>,
+    /// Each with the first time it was seen.
+    characters: Vec<(String, f64)>,
 }
 
 struct Pass<'a> {
@@ -664,11 +665,13 @@ impl Pass<'_> {
     }
 
     /// Notes the characters text block `b` has no glyphs for, under the block already seen: the
-    /// same path (its text may change), or the same text in the same place (siblings came and
-    /// went).
+    /// same text in the same place (its path shifts when siblings come and go), or else the same
+    /// path (its text may change).
     fn missing_glyphs(&mut self, b: &Measured, text: Option<String>, t: f64) {
-        let same = |m: &Missing| m.path == b.path || (m.layout == b.layout && m.text == text);
-        let i = self.missing.iter().position(same).unwrap_or_else(|| {
+        let position = |same: &dyn Fn(&Missing) -> bool| self.missing.iter().position(same);
+        let i = position(&|m| m.layout == b.layout && m.text == text)
+            .or_else(|| position(&|m| m.path == b.path));
+        let i = i.unwrap_or_else(|| {
             self.missing.push(Missing {
                 t,
                 path: b.path.clone(),
@@ -680,8 +683,8 @@ impl Pass<'_> {
         });
         let characters = &mut self.missing[i].characters;
         for c in &b.missing {
-            if !characters.contains(c) {
-                characters.push(c.clone());
+            if !characters.iter().any(|(seen, _)| seen == c) {
+                characters.push((c.clone(), t));
             }
         }
     }
@@ -813,7 +816,10 @@ impl Pass<'_> {
                 codes.join(" ")
             };
             let mut list: Vec<_> = (m.characters.iter().take(MISSING_SHOWN))
-                .map(|c| format!("{c} ({})", codes(c)))
+                .map(|(c, t)| match *t == m.t {
+                    true => format!("{c} ({})", codes(c)),
+                    false => format!("{c} ({}) from {t:.2}s", codes(c)),
+                })
                 .collect();
             if let Some(more) = m.characters.len().checked_sub(MISSING_SHOWN + 1) {
                 list.push(format!("and {} more", more + 1));
