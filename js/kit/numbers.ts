@@ -112,6 +112,57 @@ export function decimalsOf(values: readonly number[]): number {
   return Math.max(0, ...values.map((value) => (Number(value.toFixed(3)).toString().split(".")[1] ?? "").length));
 }
 
+/**
+ * @internal Moves label centres apart until they're at least `gap` from each other, as little as possible and
+ * within `[min, max]` (which must fit them all). Keeps their order.
+ * @example spreadLabels([100, 100, 300], 40, [0, 400]) // [80, 120, 300]
+ */
+export function spreadLabels(wanted: readonly number[], gap: number, [min, max]: readonly [number, number]): number[] {
+  const order = wanted.map((_, i) => i).sort((a, b) => wanted[a]! - wanted[b]!);
+  // Groups of touching labels, each centred on where its labels want to be.
+  const groups: { ids: number[]; top: number }[] = [];
+  for (const id of order) {
+    let ids = [id];
+    let top = Math.min(max, Math.max(min, wanted[id]!));
+    for (let above = groups.at(-1); above && above.top + above.ids.length * gap > top; above = groups.at(-1)) {
+      groups.pop();
+      ids = [...above.ids, ...ids];
+      const middle = ids.reduce((sum, i) => sum + wanted[i]!, 0) / ids.length;
+      const height = (ids.length - 1) * gap;
+      top = Math.max(min, Math.min(max - height, middle - height / 2));
+    }
+    groups.push({ ids, top });
+  }
+  const placed = [...wanted];
+  for (const { ids, top } of groups) ids.forEach((id, i) => (placed[id] = top + i * gap));
+  return placed;
+}
+
+/**
+ * @internal The column in the row `labels` (default: the longest series' labels) of each series' points.
+ * The order can't be guessed from partial series, so a label that isn't in the row, or repeats in it, is an error.
+ * @example alignLabels([["2022", "2023", "2024"], ["2023", "2024"]]) // columns [[0, 1, 2], [1, 2]]
+ */
+export function alignLabels(
+  series: readonly (readonly string[])[],
+  labels: readonly string[] = series.reduce((a, b) => (b.length > a.length ? b : a), []),
+): { labels: readonly string[]; columns: number[][] } {
+  const columns = series.map((own) => {
+    // A series with the whole row may repeat labels (J F M A M J J).
+    if (own.length === labels.length && own.every((label, i) => label === labels[i])) return own.map((_, i) => i);
+    let previous = -1;
+    return own.map((label) => {
+      const column = labels.indexOf(label);
+      if (column === -1) throw new Error(`LineChart: "${label}" isn't one of the axis labels (${labels.join(", ")}): pass every label in order as \`labels\``);
+      if (labels.lastIndexOf(label) !== column) throw new Error(`LineChart: the axis label "${label}" repeats, so a series without every label can't be placed: make the labels unique`);
+      if (column <= previous) throw new Error(`LineChart: "${label}" is out of order: list each series' points in the order of the axis labels (${labels.join(", ")})`);
+      previous = column;
+      return column;
+    });
+  });
+  return { labels, columns };
+}
+
 /** @internal One piece of a rolling counter: a digit column at a continuous `digit` position (0–10, where 10 is 0 again), or static text. */
 export type RollPiece = { digit: number; visible: number } | { text: string; visible: number };
 

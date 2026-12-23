@@ -145,7 +145,22 @@ Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan)
 
 ## The kit: `gve/kit`
 
-Props and defaults for every component are in `gve.d.ts`. Each reads time from its enclosing sequence; `TitleCard`, `LogoReveal` and `Background` fill the frame. `LowerThird` wipes in when its sequence starts and out when it ends. `KineticText` wraps like text (align with `justify-start`). `BarChart` fills its parent's width (set its height with `class`); `LineChart` takes plot `width`/`height` in px. `Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
+Props and defaults for every component are in `gve.d.ts`. Each reads time from its enclosing sequence; `TitleCard`, `LogoReveal` and `Background` fill the frame. `LowerThird` wipes in when its sequence starts and out when it ends. `KineticText` wraps like text (align with `justify-start`). `BarChart` fills its parent's width (set its height with `class`); `LineChart` takes plot `width`/`height` in px, and either `data` (one line; `color`, `area`, `callout`) or `series` (several):
+
+```tsx
+<LineChart
+  light
+  series={[
+    { name: "Bus", color: "#b45309", data: [{ label: "2024", value: 25 }, { label: "2025", value: 27.8 }] },
+    { name: "Bike", color: "#047857", data: [{ label: "2024", value: 26 }, { label: "2025", value: 28.1 }] },
+  ]}
+  format={{ suffix: "%" }}
+/>
+```
+
+The series share one axis, with a legend above it and each line's last value at the right, inside `width`, moved apart where lines end close together. Points with the same `label` share a column, so a series may start late or end early. When no series has every label, pass them all in order: `labels={["2022", "2023", "2024"]}`. `light` gives both charts dark text, gridlines and tags for a light background; pick darker line and bar colors yourself (`text-*` in `class` changes only the main text).
+
+`Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
 
 ## Templates
 
