@@ -22,11 +22,11 @@ use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
     ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
     FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Length, Overflow, ParentElement as _, Pixels, Point,
-    Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement, Styled as _,
-    StyledText, SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle, TransformationMatrix,
-    Window, black, div, fill, linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
-    relative, size,
+    InspectorElementId, IntoElement, LayoutId, Length, MissingGlyph, Overflow, ParentElement as _,
+    Pixels, Point, Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement,
+    Styled as _, StyledText, SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle,
+    TransformationMatrix, Window, black, div, fill, linear_color_stop, linear_gradient_stops,
+    point, px, radial_gradient, relative, size,
 };
 
 use crate::{
@@ -103,6 +103,8 @@ pub struct Measured {
     pub paint: Option<Paint>,
     /// Text: its color.
     pub color: Option<Hsla>,
+    /// Text: its characters no font covers, which draw as empty boxes.
+    pub missing: Vec<String>,
     /// Text: spans give parts of it their own background.
     pub spans_paint: bool,
 }
@@ -129,6 +131,7 @@ struct Lines {
     ink: Bounds<Pixels>,
     truncated: bool,
     color: Hsla,
+    missing: Vec<String>,
     spans_paint: bool,
 }
 
@@ -242,7 +245,8 @@ impl Probe {
             content,
             paint: self.paint,
             color: lines.as_ref().map(|l| l.color),
-            spans_paint: lines.is_some_and(|l| l.spans_paint),
+            spans_paint: lines.as_ref().is_some_and(|l| l.spans_paint),
+            missing: lines.map_or(Vec::new(), |l| l.missing),
         };
         log.boxes.push(measured);
         log.boxes.len() - 1
@@ -1552,10 +1556,19 @@ impl gpui::Element for RichText {
                 true => text_style.color.opacity(0.),
                 false => text_style.color,
             };
+            let mut missing = Vec::new();
+            for (text, line) in layout.text().split('\n').zip(layout.line_layouts()) {
+                // Glyph 0 is the font's "no such character" box, left once every font was tried.
+                let glyphs = line.runs().iter().flat_map(|run| run.glyphs.iter());
+                let at = glyphs.filter(|g| g.id.0 == 0).map(|g| g.index);
+                let glyphs = MissingGlyph::for_text_indices(text, &[], at, |_| Default::default());
+                missing.extend(glyphs.iter().map(|g| g.grapheme().to_owned()));
+            }
             let lines = ink.map(|ink| Lines {
                 ink,
                 truncated,
                 color,
+                missing,
                 spans_paint,
             });
             probe.record(bounds, lines, window);
