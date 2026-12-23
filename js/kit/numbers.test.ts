@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { axisLabels, formatAs, formatNumber, rollPieces, scaleLinear, ticks } from "./numbers.ts";
+import { alignLabels, axisLabels, formatAs, formatNumber, rollPieces, scaleLinear, spreadLabels, ticks } from "./numbers.ts";
 
 test("ticks are nice round steps that cover the data", () => {
   const cases: [number, number, number, number[]][] = [
@@ -46,6 +46,30 @@ test("axisLabels share a unit and enough decimals to tell ticks apart", () => {
   assert.deepEqual(axisLabels([0, 0.5, 1, 1.5, 2], { suffix: "%" }), ["0.0%", "0.5%", "1.0%", "1.5%", "2.0%"]);
   assert.deepEqual(axisLabels([0, 1e6, 2e6], { compact: true, prefix: "$" }), ["$0M", "$1M", "$2M"]);
   assert.deepEqual(axisLabels([0, 20, 40]), ["0", "20", "40"]);
+});
+
+test("spreadLabels moves labels only as far as they need, inside the range", () => {
+  const cases: [string, number[], number[]][] = [
+    ["apart already", [300, 10, 100], [300, 10, 100]],
+    ["equal values spread around their place", [200, 200, 200], [160, 200, 240]],
+    ["order is kept", [210, 190, 200], [240, 160, 200]],
+    ["pushed off the top edge", [0, 5], [0, 40]],
+    ["pushed off the bottom edge, into a free label", [400, 400, 330], [360, 400, 320]],
+    ["groups that meet become one", [100, 100, 150, 150], [65, 105, 145, 185]],
+    ["exactly full", Array(11).fill(400), Array.from({ length: 11 }, (_, i) => i * 40)],
+    ["none", [], []],
+  ];
+  for (const [name, wanted, expected] of cases) assert.deepEqual(spreadLabels(wanted, 40, [0, 400]), expected, name);
+});
+
+test("alignLabels puts the same label of every series in one column", () => {
+  const cases: [string, string[][], ReturnType<typeof alignLabels>][] = [
+    ["one starts late, one ends early", [["22", "23"], ["20", "21"], ["20", "21", "22", "23"]], { labels: ["20", "21", "22", "23"], columns: [[2, 3], [0, 1], [0, 1, 2, 3]] }],
+    ["none has every label", [["21", "22", "23"], ["20", "21"], ["23", "24"]], { labels: ["20", "21", "22", "23", "24"], columns: [[1, 2, 3], [0, 1], [3, 4]] }],
+    ["repeated labels", [["J", "F", "M", "A", "M"], ["J", "F", "M"]], { labels: ["J", "F", "M", "A", "M"], columns: [[0, 1, 2, 3, 4], [0, 1, 2]] }],
+  ];
+  for (const [name, series, expected] of cases) assert.deepEqual(alignLabels(series), expected, name);
+  assert.throws(() => alignLabels([["a", "b"], ["b", "a"]]), /"a" in a different order/);
 });
 
 test("rollPieces carries each digit only while the one below rolls from 9 to 0", () => {

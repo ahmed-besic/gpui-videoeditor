@@ -112,6 +112,68 @@ export function decimalsOf(values: readonly number[]): number {
   return Math.max(0, ...values.map((value) => (Number(value.toFixed(3)).toString().split(".")[1] ?? "").length));
 }
 
+/**
+ * @internal Moves label centres apart until they're at least `gap` from each other, as little as possible and
+ * within `[min, max]` (which must fit them all). Keeps their order.
+ * @example spreadLabels([100, 100, 300], 40, [0, 400]) // [80, 120, 300]
+ */
+export function spreadLabels(wanted: readonly number[], gap: number, [min, max]: readonly [number, number]): number[] {
+  const order = wanted.map((_, i) => i).sort((a, b) => wanted[a]! - wanted[b]!);
+  // Groups of touching labels, each centred on where its labels want to be.
+  const groups: { ids: number[]; top: number }[] = [];
+  for (const id of order) {
+    let ids = [id];
+    let top = Math.min(max, Math.max(min, wanted[id]!));
+    for (let above = groups.at(-1); above && above.top + above.ids.length * gap > top; above = groups.at(-1)) {
+      groups.pop();
+      ids = [...above.ids, ...ids];
+      const middle = ids.reduce((sum, i) => sum + wanted[i]!, 0) / ids.length;
+      const height = (ids.length - 1) * gap;
+      top = Math.max(min, Math.min(max - height, middle - height / 2));
+    }
+    groups.push({ ids, top });
+  }
+  const placed = [...wanted];
+  for (const { ids, top } of groups) ids.forEach((id, i) => (placed[id] = top + i * gap));
+  return placed;
+}
+
+/**
+ * @internal One shared row of labels for several series, and the column of each of their points. Points with
+ * the same label share a column; a label repeated within a series (J F M A M J J) matches by occurrence.
+ * @example alignLabels([["2023", "2024"], ["2022", "2023"]]) // labels 2022 2023 2024, columns [[1, 2], [0, 1]]
+ */
+export function alignLabels(series: readonly (readonly string[])[]): { labels: string[]; columns: number[][] } {
+  const keyed = series.map((labels) => {
+    const seen = new Map<string, number>();
+    return labels.map((label) => {
+      const nth = seen.get(label) ?? 0;
+      seen.set(label, nth + 1);
+      return `${nth} ${label}`;
+    });
+  });
+  let row: string[] = [];
+  let columnOf = new Map<string, number>();
+  // The longest series sets the order; the others add what it lacks next to the labels they share.
+  for (const keys of [...keyed].sort((a, b) => b.length - a.length)) {
+    const shared = keys.find((key) => columnOf.has(key));
+    let copied = shared === undefined ? row.length : columnOf.get(shared)!;
+    const merged = row.slice(0, copied);
+    for (const key of keys) {
+      const column = columnOf.get(key);
+      if (column === undefined) merged.push(key);
+      else if (column < copied) throw new Error(`alignLabels: two series have "${key.slice(key.indexOf(" ") + 1)}" in a different order`);
+      else {
+        merged.push(...row.slice(copied, column + 1));
+        copied = column + 1;
+      }
+    }
+    row = [...merged, ...row.slice(copied)];
+    columnOf = new Map(row.map((key, i) => [key, i]));
+  }
+  return { labels: row.map((key) => key.slice(key.indexOf(" ") + 1)), columns: keyed.map((keys) => keys.map((key) => columnOf.get(key)!)) };
+}
+
 /** @internal One piece of a rolling counter: a digit column at a continuous `digit` position (0–10, where 10 is 0 again), or static text. */
 export type RollPiece = { digit: number; visible: number } | { text: string; visible: number };
 
