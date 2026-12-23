@@ -158,7 +158,7 @@ Props and defaults for every component are in `gve.d.ts`. Each reads time from i
 />
 ```
 
-The series share one axis, with a legend above it and each line's last value at the right, inside `width`, moved apart where lines end close together. Points with the same `label` share a column, so series may differ in length; list them in the same order. `light` gives both charts dark text, gridlines and tags for a light background; pick darker line and bar colors yourself (`text-*` in `class` changes only the main text).
+The series share one axis, with a legend above it and each line's last value at the right, inside `width`, moved apart where lines end close together. Points with the same `label` share a column, so a series may start late or end early. When no series has every label, pass them all in order: `labels={["2022", "2023", "2024"]}`. `light` gives both charts dark text, gridlines and tags for a light background; pick darker line and bar colors yourself (`text-*` in `class` changes only the main text).
 
 `Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
 

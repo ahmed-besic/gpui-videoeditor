@@ -171,10 +171,13 @@ type LineChartData =
       /** Circle one point with a labelled `<Callout>` once the line is drawn. */
       callout?: { index: number; label: string; color?: string };
       series?: never;
+      labels?: never;
     }
   | {
       /** Several lines on one axis. Points with the same label share a column, so a series may start late or end early; one without points is left out. */
       series: readonly LineSeries[];
+      /** Every axis label, in order. Needed only when no series has them all. Default: the longest series' labels. */
+      labels?: readonly string[];
       data?: never;
       color?: never;
       area?: never;
@@ -252,7 +255,7 @@ export function LineChart({
   const endWidth = single ? 0 : (widestText.length * 0.65 + 0.5) * fontSize;
   const plotWidth = single ? width : width - endWidth - 24;
   // Points sit in the middle of equal columns, so labels have room at both ends.
-  const { labels, columns } = alignLabels(series.map((s) => s.data.map((d) => d.label)));
+  const { labels, columns } = alignLabels(series.map((s) => s.data.map((d) => d.label)), content.labels);
   const x = (column: number): number => ((column + 0.5) / Math.max(1, labels.length)) * plotWidth;
   const [left, right] = [x(0), x(labels.length - 1)];
   // The head sweeps left to right; the drawn chart is revealed by a clip box up to it. The SVG
@@ -268,7 +271,7 @@ export function LineChart({
       last: points[points.length - 1]!,
       lastText: print(data[data.length - 1]!.value),
       path: points.map(([px, py], i) => `${i === 0 ? "M" : "L"}${px} ${py}`).join(""),
-      begun: started && hx >= xs[0]!,
+      begun: started && hx >= xs[0]! - 1e-6, // `hx` can round to just below the last column.
       head: { left: Math.min(hx, xs[xs.length - 1]!), top: along(hx, xs, ys) },
       value: along(hx, xs, data.map((d) => d.value)),
     };

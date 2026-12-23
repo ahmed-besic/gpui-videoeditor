@@ -62,14 +62,21 @@ test("spreadLabels moves labels only as far as they need, inside the range", () 
   for (const [name, wanted, expected] of cases) assert.deepEqual(spreadLabels(wanted, 40, [0, 400]), expected, name);
 });
 
-test("alignLabels puts the same label of every series in one column", () => {
-  const cases: [string, string[][], ReturnType<typeof alignLabels>][] = [
-    ["one starts late, one ends early", [["22", "23"], ["20", "21"], ["20", "21", "22", "23"]], { labels: ["20", "21", "22", "23"], columns: [[2, 3], [0, 1], [0, 1, 2, 3]] }],
-    ["none has every label", [["21", "22", "23"], ["20", "21"], ["23", "24"]], { labels: ["20", "21", "22", "23", "24"], columns: [[1, 2, 3], [0, 1], [3, 4]] }],
-    ["repeated labels", [["J", "F", "M", "A", "M"], ["J", "F", "M"]], { labels: ["J", "F", "M", "A", "M"], columns: [[0, 1, 2, 3, 4], [0, 1, 2]] }],
+test("alignLabels puts each point in the column of its label", () => {
+  const years = ["20", "21", "22", "23"];
+  assert.deepEqual(alignLabels([["22", "23"], ["20", "21"], years]), { labels: years, columns: [[2, 3], [0, 1], [0, 1, 2, 3]] });
+  assert.deepEqual(alignLabels([["20", "22"], ["21", "23"]], years), { labels: years, columns: [[0, 2], [1, 3]] });
+  const repeated = ["J", "F", "M", "A", "M"];
+  assert.deepEqual(alignLabels([repeated, repeated]).columns, [[0, 1, 2, 3, 4], [0, 1, 2, 3, 4]]);
+});
+
+test("alignLabels refuses to guess where a point goes", () => {
+  const cases: [string[][], RegExp][] = [
+    [[["20", "21", "22", "23"], ["20", "22", "24"]], /"24" isn't one of the axis labels .* `labels`/],
+    [[["J", "F", "M", "A", "M", "J", "J"], ["J", "A"]], /"J" repeats/],
+    [[["a", "b"], ["b", "a"]], /"a" is out of order/],
   ];
-  for (const [name, series, expected] of cases) assert.deepEqual(alignLabels(series), expected, name);
-  assert.throws(() => alignLabels([["a", "b"], ["b", "a"]]), /"a" in a different order/);
+  for (const [series, message] of cases) assert.throws(() => alignLabels(series), message);
 });
 
 test("rollPieces carries each digit only while the one below rolls from 9 to 0", () => {

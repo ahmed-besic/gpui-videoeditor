@@ -139,39 +139,28 @@ export function spreadLabels(wanted: readonly number[], gap: number, [min, max]:
 }
 
 /**
- * @internal One shared row of labels for several series, and the column of each of their points. Points with
- * the same label share a column; a label repeated within a series (J F M A M J J) matches by occurrence.
- * @example alignLabels([["2023", "2024"], ["2022", "2023"]]) // labels 2022 2023 2024, columns [[1, 2], [0, 1]]
+ * @internal The column in the row `labels` (default: the longest series' labels) of each series' points.
+ * The order can't be guessed from partial series, so a label that isn't in the row, or repeats in it, is an error.
+ * @example alignLabels([["2022", "2023", "2024"], ["2023", "2024"]]) // columns [[0, 1, 2], [1, 2]]
  */
-export function alignLabels(series: readonly (readonly string[])[]): { labels: string[]; columns: number[][] } {
-  const keyed = series.map((labels) => {
-    const seen = new Map<string, number>();
-    return labels.map((label) => {
-      const nth = seen.get(label) ?? 0;
-      seen.set(label, nth + 1);
-      return `${nth} ${label}`;
+export function alignLabels(
+  series: readonly (readonly string[])[],
+  labels: readonly string[] = series.reduce((a, b) => (b.length > a.length ? b : a), []),
+): { labels: readonly string[]; columns: number[][] } {
+  const columns = series.map((own) => {
+    // A series with the whole row may repeat labels (J F M A M J J).
+    if (own.length === labels.length && own.every((label, i) => label === labels[i])) return own.map((_, i) => i);
+    let previous = -1;
+    return own.map((label) => {
+      const column = labels.indexOf(label);
+      if (column === -1) throw new Error(`LineChart: "${label}" isn't one of the axis labels (${labels.join(", ")}): pass every label in order as \`labels\``);
+      if (labels.lastIndexOf(label) !== column) throw new Error(`LineChart: the axis label "${label}" repeats, so a series without every label can't be placed: make the labels unique`);
+      if (column <= previous) throw new Error(`LineChart: "${label}" is out of order: list each series' points in the order of the axis labels (${labels.join(", ")})`);
+      previous = column;
+      return column;
     });
   });
-  let row: string[] = [];
-  let columnOf = new Map<string, number>();
-  // The longest series sets the order; the others add what it lacks next to the labels they share.
-  for (const keys of [...keyed].sort((a, b) => b.length - a.length)) {
-    const shared = keys.find((key) => columnOf.has(key));
-    let copied = shared === undefined ? row.length : columnOf.get(shared)!;
-    const merged = row.slice(0, copied);
-    for (const key of keys) {
-      const column = columnOf.get(key);
-      if (column === undefined) merged.push(key);
-      else if (column < copied) throw new Error(`alignLabels: two series have "${key.slice(key.indexOf(" ") + 1)}" in a different order`);
-      else {
-        merged.push(...row.slice(copied, column + 1));
-        copied = column + 1;
-      }
-    }
-    row = [...merged, ...row.slice(copied)];
-    columnOf = new Map(row.map((key, i) => [key, i]));
-  }
-  return { labels: row.map((key) => key.slice(key.indexOf(" ") + 1)), columns: keyed.map((keys) => keys.map((key) => columnOf.get(key)!)) };
+  return { labels, columns };
 }
 
 /** @internal One piece of a rolling counter: a digit column at a continuous `digit` position (0–10, where 10 is 0 again), or static text. */
