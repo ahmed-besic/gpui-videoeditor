@@ -149,6 +149,43 @@ fn check_reports_each_mistake_once_and_nothing_else() {
             Some(("overlap", "warning", "div[0] > div[0] > text[0]", "overlaps div[0] > div[1] > text[0]")),
         ),
         (
+            "a toast marked overlap-ok over a phone header",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 540, height: 960, fps: 30, duration: 3 }
+               export default () => (
+                 <div class="size-full bg-white">
+                   <h1 class="px-8 pt-12 text-5xl">Messages</h1>
+                   <Sequence name="Toast" from={1} class="overlap-ok">
+                     <div class="m-6 rounded-2xl bg-slate-900 p-6 text-2xl text-white">New message from Ada</div>
+                   </Sequence>
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "an overlap beside one marked overlap-ok",
+            r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full">
+                   <h1 class="absolute left-20 top-20 text-7xl">Quarterly results</h1>
+                   <h2 class="absolute left-40 top-28 text-5xl">Revenue up 40%</h2>
+                   <div class="overlap-ok absolute left-20 top-20 bg-white text-5xl">New sale</div>
+                 </div>
+               )"#
+            .into(),
+            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "overlaps div[0] > div[1] > text[0]")),
+        ),
+        (
+            "low contrast text marked overlap-ok",
+            r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full bg-slate-900"><p class="overlap-ok text-slate-700 text-5xl">Hard to read</p></div>
+               )"#
+            .into(),
+            Some(("contrast", "warning", "div[0] > div[0] > text[0]", "hard to read")),
+        ),
+        (
             "low contrast text",
             r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
                export default () => (

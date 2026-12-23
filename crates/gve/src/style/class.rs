@@ -355,6 +355,7 @@ const STATICS: &[(&str, fn(&mut Parsed))] = &[
     ("mix-blend-normal", |p| p.refinement.blend_mode = Some(BlendMode::Normal)),
     ("mix-blend-screen", |p| p.refinement.blend_mode = Some(BlendMode::Screen)),
     ("mix-blend-multiply", |p| p.refinement.blend_mode = Some(BlendMode::Multiply)),
+    ("overlap-ok", |p| p.overlap_ok = true),
 ];
 
 /// CSS `white-space`: wrapping (GPUI) and collapsing (the bridge) together. Like CSS, it
