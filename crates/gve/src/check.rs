@@ -134,7 +134,8 @@ impl Problem {
             }
             Problem::Overlap => {
                 "move one of them, or lay them out in a flex column/row with a gap instead of \
-                 placing both absolutely"
+                 placing both absolutely; if it's intended (a toast over a header), put the \
+                 class overlap-ok on the one on top"
             }
             Problem::Contrast => {
                 "make the text lighter on a dark backing (or darker on a light one), or put it on \
@@ -590,6 +591,9 @@ impl Pass<'_> {
         if !transition {
             for (n, &(i, a)) in texts.iter().enumerate() {
                 for &(j, b) in &texts[n + 1..] {
+                    if boxes[i].overlap_ok || boxes[j].overlap_ok {
+                        continue;
+                    }
                     let both = a.intersect(&b);
                     let area =
                         |r: Bounds<Pixels>| f32::from(r.size.width) * f32::from(r.size.height);

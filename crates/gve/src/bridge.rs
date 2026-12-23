@@ -107,6 +107,8 @@ pub struct Measured {
     pub missing: Vec<String>,
     /// Text: spans give parts of it their own background.
     pub spans_paint: bool,
+    /// It or an ancestor is marked `overlap-ok`.
+    pub overlap_ok: bool,
 }
 
 /// Why a box under a 3D transform isn't checked: checks treat it as not drawn.
@@ -146,6 +148,7 @@ struct Probe {
     /// An element's style (transform, opacity, overflow); `None` for text.
     style: Option<Box<Style>>,
     paint: Option<Paint>,
+    overlap_ok: bool,
 }
 
 impl Probe {
@@ -246,6 +249,7 @@ impl Probe {
             paint: self.paint,
             color: lines.as_ref().map(|l| l.color),
             spans_paint: lines.as_ref().is_some_and(|l| l.spans_paint),
+            overlap_ok: self.overlap_ok || above.is_some_and(|a| a.overlap_ok),
             missing: lines.map_or(Vec::new(), |l| l.missing),
         };
         log.boxes.push(measured);
@@ -423,6 +427,7 @@ impl<'a> Bridge<'a> {
             text: None,
             style: None,
             paint: None,
+            overlap_ok: false,
         })
     }
 
@@ -651,6 +656,7 @@ impl<'a> Bridge<'a> {
                         text_transform,
                         white_space_collapse,
                         z_index,
+                        overlap_ok,
                         ..
                     } = self.parse(e, &trail);
                     if refinement.display == Some(Display::None) {
@@ -689,6 +695,7 @@ impl<'a> Bridge<'a> {
                         || transform != Transform::default()
                         || letter_spacing.is_some()
                         || z_index != 0
+                        || overlap_ok
                     {
                         self.warn(
                             &trail,
@@ -754,6 +761,7 @@ impl<'a> Bridge<'a> {
             gradient,
             inline,
             z_index,
+            overlap_ok,
             ..
         } = self.parse(element, trail);
 
@@ -919,6 +927,7 @@ impl<'a> Bridge<'a> {
                 text: None,
                 style: Some(Box::new(full)),
                 paint,
+                overlap_ok,
             })
         });
         let mut div = div();

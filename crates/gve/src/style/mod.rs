@@ -45,6 +45,8 @@ pub struct Parsed {
     pub inline: bool,
     /// Paint order among siblings; ties paint in document order.
     pub z_index: i32,
+    /// `overlap-ok`: `gve check` accepts text here overlapping other text. Draws nothing.
+    pub overlap_ok: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
