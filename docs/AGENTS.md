@@ -37,7 +37,7 @@ my-video/
 | `gve frame <scene> --t T [--scale 0.5]` | One frame as a PNG. |
 | `gve inspect <scene> --t T` | The laid-out boxes at a time: `x,y w×h` in video px, and what's wrong. |
 | `gve render <scene> [-o out.mp4] [--quality draft]` | The video (also ProRes/WebM with alpha, PNG sequence, GIF). |
-| `gve studio <scene>` | A live-reloading preview window with a timeline, for a person: it runs until closed and prints nothing about the scene. Look for yourself with `sheet` and `frame`. |
+| `gve studio <scene>` | A live-reloading preview window with a timeline, for a person: it runs until closed and shows errors in its window. Look for yourself with `check`, `sheet` and `frame`. |
 | `gve probe <media>` | A media file's duration, size, fps and audio: for timing cuts. |
 | `gve types [-o gve.d.ts]` | Writes the declarations again (after updating `gve`). |
 

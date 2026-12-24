@@ -33,7 +33,7 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 - `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0): for a person to watch the video while you edit it. Every save in the project reloads it.
   - Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop. Click or drag on the timeline's ruler to seek; click a sequence to go to its start.
   - To quit: Ctrl+Q (Cmd+Q on macOS), close the window, or Ctrl+C in the terminal. The command runs until then, so start it in the background if you have more to do.
-  - The terminal says nothing about the scene: one that fails to load, or doesn't exist, shows its error in the window (over the last good frame, if there is one). Run `check` to read errors.
+  - The terminal gets style and asset warnings and `console.log`, but a scene that fails to load, or doesn't exist, shows its error only in the window (over the last good frame, if there is one). Run `check` to read errors.
   - It needs a display. On a machine without one it keeps running with no window and no message: use `sheet` and `frame` there.
 
 ```
