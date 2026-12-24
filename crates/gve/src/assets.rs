@@ -28,6 +28,15 @@ use crate::{
 pub const SANS: &str = "IBM Plex Sans";
 pub const SERIF: &str = "IBM Plex Serif";
 pub const MONO: &str = "Lilex";
+/// `font-sans`, as elements inherit it: which family draws it depends on the weight
+/// (`Assets::drawn_family`).
+pub const SANS_SERIF: &str = "sans-serif";
+/// Draws `font-sans` at the weights Plex Sans lacks, 800 and up.
+pub const INTER: &str = "Inter";
+/// Inter's variable upright (weights 100 to 900), from Google Fonts, under the SIL Open Font
+/// License. Its character map leaves out the emoji Plex Sans lacks (⏏Ⓜ▪▶◀☀♥⚠❤⬆⬜), so a project's
+/// emoji font draws them in heavy text too.
+const INTER_FONT: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Variable.ttf");
 
 /// IBM Plex Sans and Lilex ship with GPUI; IBM Plex Serif and Plex Sans Light, Medium and Bold are
 /// in `assets/fonts` (Light and Medium without italics; italic text there uses another weight).
@@ -107,6 +116,15 @@ fn sfnt(file: Vec<u8>) -> Result<Vec<u8>, String> {
 /// A file that isn't a font is skipped with a warning (GPUI would ignore it silently).
 pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
     Ok(fonts_with_paths(project)?.0)
+}
+
+/// Adds the bundled Inter, which is upright, unless the project has its own; true if added.
+pub fn add_inter(fonts: &mut Vec<Cow<'static, [u8]>>) -> bool {
+    let own = faces(fonts).iter().any(|f| f.family == INTER && !f.italic);
+    if !own {
+        fonts.push(Cow::Borrowed(INTER_FONT));
+    }
+    !own
 }
 
 /// A decoded image or a parsed SVG, ready to paint.
@@ -434,9 +452,9 @@ impl Assets {
         };
         // Each face's weight nearest the one asked for.
         let weights = || styled.iter().map(|f| weight.clamp(*f.weights.start(), *f.weights.end()));
-        let lighter = weights().filter(|&w| w < weight).max();
-        let heavier = weights().filter(|&w| w > weight).min();
-        let up_to_500 = weights().filter(|&w| w > weight && w <= 500).min();
+        let lighter = weights().filter(|&w| w <= weight).max();
+        let heavier = weights().filter(|&w| w >= weight).min();
+        let up_to_500 = weights().filter(|&w| w >= weight && w <= 500).min();
         let chosen = match weight {
             400..=500 => up_to_500.or(lighter).or(heavier),
             ..400 => lighter.or(heavier),
@@ -445,10 +463,24 @@ impl Assets {
         Some((chosen, styled.iter().any(|f| f.italic)))
     }
 
-    /// The registered family for a CSS family name; the generic names map to the bundled fonts.
+    /// The registered family that draws text in `family` (from `Assets::family`): for `font-sans`,
+    /// IBM Plex Sans, or Inter from 800 up if it has the face and Plex Sans doesn't.
+    pub fn drawn_family(&self, family: &SharedString, weight: u16, italic: bool) -> SharedString {
+        if family != SANS_SERIF {
+            return family.clone();
+        }
+        let lacks = |family| self.substitute_face(family, weight, italic).is_some();
+        match weight >= 800 && lacks(SANS) && !lacks(INTER) {
+            true => INTER.into(),
+            false => SANS.into(),
+        }
+    }
+
+    /// The registered family for a CSS family name; the generic names map to the bundled fonts,
+    /// `sans-serif` through `drawn_family`.
     pub fn family(&self, name: &str) -> Result<SharedString, String> {
         match name {
-            "sans-serif" => return Ok(SANS.into()),
+            SANS_SERIF => return Ok(SANS_SERIF.into()),
             "serif" => return Ok(SERIF.into()),
             "monospace" => return Ok(MONO.into()),
             _ => {}

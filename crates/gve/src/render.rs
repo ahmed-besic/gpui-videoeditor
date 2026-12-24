@@ -430,7 +430,18 @@ impl Renderer {
 
     fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
-        let text_system = Arc::new(CosmicTextSystem::new_without_system_fonts(assets::SANS));
+        let (mut fonts, font_paths) = assets::fonts_with_paths(project)?;
+        // The bundled Inter doesn't fill in for characters other fonts lack, so text that doesn't
+        // ask for it draws as it did without it.
+        let named_only: &[_] = match assets::add_inter(&mut fonts) {
+            true => &[assets::INTER],
+            false => &[],
+        };
+        let faces = assets::faces(&fonts);
+        let text_system = Arc::new(CosmicTextSystem::new_with_named_only_fonts(
+            assets::SANS,
+            named_only,
+        ));
         // Set when the window opens and its renderer is made: its name, and whether it's software.
         let adapter = Rc::new(OnceCell::new());
         let mut cx = if gpu {
@@ -449,8 +460,6 @@ impl Renderer {
         } else {
             HeadlessAppContext::new(text_system)
         };
-        let (fonts, font_paths) = assets::fonts_with_paths(project)?;
-        let faces = assets::faces(&fonts);
         // The app's text system is the one windows use; register before the first draw.
         let families = cx.update(|cx| -> Result<_> {
             cx.text_system().add_fonts(fonts)?;

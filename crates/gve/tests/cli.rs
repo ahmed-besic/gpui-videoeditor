@@ -336,6 +336,22 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             Some(("missing-glyph", "warning", "div[0] > div[1] > text[0]", "font has ⏰ (U+23F0), 📵 (U+1F4F5)")),
         ),
         (
+            "a star only the bundled Inter has, in Plex Sans and in Inter",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               export default () => (
+                 <div class="size-full text-6xl"><p>★</p><p class="font-black">★</p></div>
+               )"#
+            .into(),
+            Some(("missing-glyph", "warning", "div[0] > div[0] > text[0]", "font has ★ (U+2605)")),
+        ),
+        (
+            "an emoji Inter leaves to an emoji font in heavy text",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               export default () => <div class="size-full text-6xl font-black">❤</div>"#
+                .into(),
+            Some(("missing-glyph", "warning", "div[0] > text[0]", "font has ❤ (U+2764)")),
+        ),
+        (
             "emoji typed out word by word",
             r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
                const words = ["Go", "👨\u200d👩\u200d👧", "now", "日"]
