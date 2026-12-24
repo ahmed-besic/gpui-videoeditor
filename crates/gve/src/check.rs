@@ -23,7 +23,7 @@ use crate::{
     bridge::{Measured, Paint},
     inspect::{self, Flag},
     js::{Meta, Scene},
-    media, notes,
+    notes,
     render::{self, Renderer},
     tree::{Element, Kind, Node},
 };
@@ -261,7 +261,6 @@ pub fn check(scene_path: &str) -> Report {
     renderer.collect_warnings();
     let mut pass = Pass {
         meta,
-        project,
         items,
         trees: Vec::new(),
         sightings: HashMap::new(),
@@ -373,9 +372,8 @@ struct Missing {
     characters: Vec<(String, f64)>,
 }
 
-struct Pass<'a> {
+struct Pass {
     meta: Meta,
-    project: &'a Path,
     items: Items,
     trees: Vec<(u32, Node)>,
     sightings: HashMap<(String, Problem), Vec<Sighting>>,
@@ -386,7 +384,7 @@ struct Pass<'a> {
     slowest: Option<(Duration, f64, Duration, Duration)>,
 }
 
-impl Pass<'_> {
+impl Pass {
     /// Evaluates and lays out one frame, noting what's wrong with it. The tree, if it evaluated.
     fn sample(&mut self, scene: &Scene, renderer: &mut Renderer, frame: u32) -> Option<Node> {
         let t = f64::from(frame) / self.meta.fps;
@@ -411,7 +409,8 @@ impl Pass<'_> {
             self.items.push(Problem::Style, Some(t), Some(at), message);
         }
         self.sequences(&tree, t);
-        self.media(&tree, t, frame + 1 == self.meta.total_frames());
+        // Also probes the frame's media files, so that isn't timed as layout.
+        self.media(&tree, renderer, t, frame + 1 == self.meta.total_frames());
 
         let start = Instant::now();
         let drawn = renderer.inspect(tree);
@@ -723,7 +722,7 @@ impl Pass<'_> {
     }
 
     /// Media keys whose rate changes, and audio still playing at the last frame.
-    fn media(&mut self, tree: &Node, t: f64, last: bool) {
+    fn media(&mut self, tree: &Node, renderer: &mut Renderer, t: f64, last: bool) {
         let mut found = Vec::new();
         visit(tree, &mut |e| match &e.kind {
             Kind::Video {
@@ -751,6 +750,7 @@ impl Pass<'_> {
             _ => {}
         });
         for (tag, src, key, time, rate, volume) in found {
+            let info = renderer.probe(&src);
             let (first, since) = *self.rates.entry(key.clone()).or_insert((rate, t));
             if (rate - first).abs() > 1e-9 {
                 self.items.push(
@@ -766,7 +766,7 @@ impl Pass<'_> {
             if !last || volume < 0.05 {
                 continue;
             }
-            let Some(length) = media::probe(&self.project.join(&src))
+            let Some(length) = info
                 .ok()
                 .filter(|info| info.audio.is_some())
                 .and_then(|info| info.duration)
