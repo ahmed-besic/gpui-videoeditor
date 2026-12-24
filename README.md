@@ -237,4 +237,4 @@ GVE is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LI
 Third-party code and assets keep their own licenses:
 
 - `vendor/gpui`: GPUI by Zed Industries, Apache-2.0 ([vendor/gpui/LICENSE-APACHE](vendor/gpui/LICENSE-APACHE)), with the changes listed in [vendor/gpui/PATCHES.md](vendor/gpui/PATCHES.md).
-- Fonts: IBM Plex Sans and Serif, and Lilex, under the SIL Open Font License 1.1 (license files next to the fonts in `assets/fonts` and `vendor/gpui/assets/fonts`).
+- Fonts: IBM Plex Sans and Serif, Inter, and Lilex, under the SIL Open Font License 1.1 (license files next to the fonts in `assets/fonts` and `vendor/gpui/assets/fonts`).

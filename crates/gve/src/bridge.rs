@@ -317,6 +317,7 @@ impl gpui::Element for Probed {
 /// What descendants inherit, as in CSS.
 #[derive(Clone)]
 struct Inherited {
+    /// From `Assets::family`; `Assets::drawn_family` gives the one that draws it.
     family: SharedString,
     /// The text color: inline SVG's `currentColor`.
     color: Hsla,
@@ -434,7 +435,7 @@ impl<'a> Bridge<'a> {
     /// The scene's root node, placed in a block.
     pub fn root(&mut self, node: &Node) -> Vec<AnyElement> {
         let inherited = Inherited {
-            family: assets::SANS.into(),
+            family: assets::SANS_SERIF.into(),
             color: black(),
             text_transform: TextTransform::None,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
@@ -486,12 +487,19 @@ impl<'a> Bridge<'a> {
         }
     }
 
-    /// Warns once per face when `family` has no face at this weight and style, naming the one
-    /// text is drawn with instead.
-    fn check_face(&mut self, trail: &Trail, family: &str, weight: FontWeight, style: FontStyle) {
+    /// The registered family that draws `family` at this weight and style. Warns once per face it
+    /// lacks, naming the one text is drawn with instead.
+    fn drawn_family(
+        &mut self,
+        trail: &Trail,
+        family: &SharedString,
+        weight: FontWeight,
+        style: FontStyle,
+    ) -> SharedString {
         let (weight, italic) = (weight.0.round() as u16, style != FontStyle::Normal);
-        let Some((used, used_italic)) = self.assets.substitute_face(family, weight, italic) else {
-            return;
+        let family = self.assets.drawn_family(family, weight, italic);
+        let Some((used, used_italic)) = self.assets.substitute_face(&family, weight, italic) else {
+            return family;
         };
         let face = |weight, italic| format!("{weight}{}", if italic { " italic" } else { "" });
         self.assets.report(
@@ -506,6 +514,7 @@ impl<'a> Bridge<'a> {
                 )
             },
         );
+        family
     }
 
     /// A `<video>` or `<audio>`'s media key must be its own, and an audible one's file must be
@@ -706,6 +715,7 @@ impl<'a> Bridge<'a> {
                         );
                     }
                     let inherited = Inherited {
+                        family: span.font_family.clone().unwrap_or(inherited.family.clone()),
                         text_transform: text_transform.unwrap_or(inherited.text_transform),
                         white_space_collapse: white_space_collapse
                             .unwrap_or(inherited.white_space_collapse),
@@ -718,12 +728,12 @@ impl<'a> Bridge<'a> {
                     let face_changed = span.font_family.is_some()
                         || span.font_weight.is_some()
                         || span.font_style.is_some();
-                    let run = run.clone().refined(span);
+                    let mut run = run.clone().refined(span);
                     if face_changed {
-                        let family = run.font_family.clone().unwrap_or(inherited.family.clone());
                         let weight = run.font_weight.unwrap_or(inherited.font_weight);
                         let style = run.font_style.unwrap_or(inherited.font_style);
-                        self.check_face(&trail, &family, weight, style);
+                        run.font_family =
+                            Some(self.drawn_family(&trail, &inherited.family, weight, style));
                     }
                     self.inline(&e.children, &run, &inherited, text, &trail);
                 }
@@ -800,12 +810,12 @@ impl<'a> Bridge<'a> {
             inherited.family = self.family(&family, trail);
             style.text.font_family = Some(inherited.family.clone());
         }
-        let text = &style.text;
+        let text = &mut style.text;
         if text.font_family.is_some() || text.font_weight.is_some() || text.font_style.is_some() {
             inherited.font_weight = text.font_weight.unwrap_or(inherited.font_weight);
             inherited.font_style = text.font_style.unwrap_or(inherited.font_style);
-            let family = inherited.family.clone();
-            self.check_face(trail, &family, inherited.font_weight, inherited.font_style);
+            let (weight, style) = (inherited.font_weight, inherited.font_style);
+            text.font_family = Some(self.drawn_family(trail, &inherited.family, weight, style));
         }
         if let Some(own) = &mut style.text.font_features {
             *own = inherit_features(&inherited.font_features, own);
@@ -861,10 +871,9 @@ impl<'a> Bridge<'a> {
                 }
             },
             Kind::Svg { markup } => {
-                match self
-                    .assets
-                    .svg(markup, &inherited.family, inherited.color, &self.svg)
-                {
+                // SVG text sets its own weight, so it gets the regular text's family.
+                let family = self.assets.drawn_family(&inherited.family, 400, false);
+                match self.assets.svg(markup, &family, inherited.color, &self.svg) {
                     Ok(vector) => {
                         // Inline SVG without width/height fills its container's width (CSS).
                         if vector.fills_width && style.size.width.is_none() {

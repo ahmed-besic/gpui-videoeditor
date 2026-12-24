@@ -378,6 +378,8 @@ fn a_missing_font_weight_warns_once_naming_the_face_used() {
                <p class="font-serif font-semibold">b</p>
                <p class="font-light italic">c <b>d</b></p>
                <p class="font-light">e <span class="font-medium">f</span></p>
+               <p class="font-extrabold italic">g</p>
+               <p class="font-[Inter] font-extrabold italic">h</p>
              </div>
            );"#,
     )
@@ -400,11 +402,41 @@ fn a_missing_font_weight_warns_once_naming_the_face_used() {
     for expected in [
         "IBM Plex Serif has no 600 face (bundled or in fonts/); its text uses 700",
         "IBM Plex Sans has no 300 italic face (bundled or in fonts/); its text uses 400 italic",
+        "IBM Plex Sans has no 800 italic face (bundled or in fonts/); its text uses 700 italic",
+        "Inter has no 800 italic face (bundled or in fonts/); its text uses 800",
     ] {
         let count = warnings.iter().filter(|w| w.ends_with(expected)).count();
         assert_eq!(count, 1, "{expected}\n{stderr}");
     }
-    assert_eq!(warnings.len(), 2, "{stderr}");
+    assert_eq!(warnings.len(), 4, "{stderr}");
+}
+
+#[test]
+fn default_text_draws_real_800_and_900_weights() {
+    // Given a project without fonts of its own,
+    let dir = TempDir::new("heavy");
+    let frame = |body: &str| {
+        let (frame, stderr) = text_frame(&dir, body);
+        assert!(!stderr.contains("warning:"), "{body}: {stderr}");
+        frame
+    };
+
+    // when default text is drawn at 700, 800 and 900,
+    let inks = ["font-bold", "font-extrabold", "font-black"].map(|weight| {
+        let frame = frame(&format!(r#"<p class="{weight}">Habm 12</p>"#));
+        frame.pixels().map(|p| u64::from(255 - p.0[0])).sum::<u64>()
+    });
+
+    // then each is heavier than the one before, without a warning,
+    assert!(inks.is_sorted_by(|a, b| a < b), "{inks:?}");
+    // and regular text inside heavy text looks as it does anywhere else.
+    let regular = frame("<p>Habm 12</p>");
+    for nested in [
+        r#"<div class="font-black"><p class="font-normal">Habm 12</p></div>"#,
+        r#"<p><span class="font-black"><span class="font-normal">Habm 12</span></span></p>"#,
+    ] {
+        assert!(frame(nested) == regular, "{nested}");
+    }
 }
 
 /// A project in `dir` with the test fonts (a subset of Inter's variable font, as WOFF2) in its
@@ -439,16 +471,26 @@ fn text_frame(dir: &TempDir, body: &str) -> (image::RgbaImage, String) {
 }
 
 #[test]
-fn a_woff2_font_in_fonts_draws_its_family() {
-    // Given a project whose Inter is a WOFF2 file,
-    let dir = font_project("woff2");
+fn a_woff2_font_in_fonts_draws_its_family_instead_of_the_bundled_one() {
+    // Given a project whose Inter is a WOFF2 file without a Q, and one with the bundled Inter,
+    let own = font_project("woff2");
+    let bundled = TempDir::new("no-fonts");
 
-    // when text is drawn in Inter and in the bundled sans,
-    let (inter, stderr) = text_frame(&dir, r#"<p class="font-[Inter]">Habm 12</p>"#);
-    let (sans, _) = text_frame(&dir, r#"<p class="font-sans">Habm 12</p>"#);
+    for class in ["font-[Inter]", "font-sans font-black"] {
+        // when text is drawn in Inter in both,
+        let frame = |dir, text| {
+            let (frame, stderr) = text_frame(dir, &format!(r#"<p class="{class}">{text}</p>"#));
+            assert!(!stderr.contains("warning:"), "{class}: {stderr}");
+            frame
+        };
 
-    // then Inter is found (no warning) and draws its own glyphs.
-    assert!(!stderr.contains("warning:"), "{stderr}");
+        // then the project's own draws it: its Q comes from another font.
+        assert!(frame(&own, "Q") != frame(&bundled, "Q"), "{class}");
+    }
+
+    // and the glyphs it has are its own.
+    let (inter, _) = text_frame(&own, r#"<p class="font-[Inter]">Habm 12</p>"#);
+    let (sans, _) = text_frame(&own, r#"<p class="font-sans">Habm 12</p>"#);
     assert_ne!(inter, sans);
 }
 
