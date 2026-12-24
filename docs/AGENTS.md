@@ -24,7 +24,7 @@ my-video/
 ## The work loop
 
 1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`).
-2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls).
+2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls). Give rows of an animated list a stable `id`: `check` then reports a row's problem once, not again at every place it moves to.
 3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`.
 4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags.
 5. Repeat 2–4 until `check` is clean and the sheet looks right, then `gve render scene.tsx -o out.mp4`.
@@ -37,7 +37,7 @@ my-video/
 | `gve frame <scene> --t T [--scale 0.5]` | One frame as a PNG. |
 | `gve inspect <scene> --t T` | The laid-out boxes at a time: `x,y w×h` in video px, and what's wrong. |
 | `gve render <scene> [-o out.mp4] [--quality draft]` | The video (also ProRes/WebM with alpha, PNG sequence, GIF). |
-| `gve studio <scene>` | A live-reloading preview window with a timeline. |
+| `gve studio <scene>` | A live-reloading preview window with a timeline, for a person: it runs until closed and shows errors in its window. Look for yourself with `check`, `sheet` and `frame`. |
 | `gve probe <media>` | A media file's duration, size, fps and audio: for timing cuts. |
 | `gve types [-o gve.d.ts]` | Writes the declarations again (after updating `gve`). |
 
@@ -94,7 +94,7 @@ export default function Video() {
 
 From `"gve"` (signatures and examples in `gve.d.ts`):
 - **Time**: `useTime()` (seconds since the enclosing sequence started). `<Sequence from={2} duration={3}>` shows its children from 2 s to 5 s as a full-frame layer (`absolute inset-0`). `<Series>` + `<Series.Sequence duration offset>` play back to back; `<Loop duration times>` repeats.
-- **Transitions**: `<TransitionSeries>` with `<TransitionSeries.Transition presentation timing />` between sequences (each one overlaps its neighbours and shortens the total by its length). `<Transition in out>` animates one element in and out with its sequence. Presentations: `fade`, `slide` (pushes), `wipe`, `zoom`, `flip`, `cube`; timings: `linearTiming`, `springTiming`. Over a shared background use `fade({ shouldFadeOutExitingScene: true })` or `slide` in push mode.
+- **Transitions**: `<TransitionSeries>` with `<TransitionSeries.Transition presentation timing />` between sequences (each one overlaps its neighbours and shortens the total by its length, so `meta.duration` = sequences − transitions; `check` doesn't notice a cut-off or empty ending). `<Transition in out>` animates one element in and out with its sequence. Presentations: `fade`, `slide` (pushes), `wipe`, `zoom`, `flip`, `cube`; timings: `linearTiming`, `springTiming`. Over a shared background use `fade({ shouldFadeOutExitingScene: true })` or `slide` in push mode.
 - **Animation**: `interpolate(t, [0, 1], [0, 100], { easing, extrapolateRight: "clamp" })` (it extends by default: **clamp** when a value must stop), `interpolateColors`, `spring({ t, delay, config })`, `Easing.out(Easing.cubic)` and friends, `stagger(i, each, start)`, `random(seed)`, `noise2D/3D`.
 - **Text**: `splitWords`/`splitChars` (one span per piece, in a `flex flex-wrap` parent), `typewriter`, `<Captions words look>` (karaoke, pop, line, box, typewriter), `parseSRT`/`parseVTT`/`cuesToWords`, `parseCSV`.
 
@@ -126,6 +126,7 @@ What `gve check` reports, and the fix:
 Not reported, but they bite:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` or `grid` on the same element.
 - **Paint order is document order**: later siblings paint on top, so put backgrounds first. `z-10`, `-z-10` or `style={{ zIndex }}` reorders an element among its siblings only: to lift something above another `<Sequence>` or container, put the `z-*` on the ancestor that's its sibling. `<TransitionSeries.Sequence>` scenes always stack in order (later on top).
+- **Centring an absolute child**: `left-1/2` plus `style={{ x: "-50%" }}`. Text in it wraps at half the parent's width: for a long line use `absolute inset-x-0 flex justify-center`.
 - **No variants** (`hover:`, `md:`), CSS transitions or `animate-*`: animate with `t`.
 - **Animated numbers** jiggle unless digits are tabular with a fixed decimal count: use `<Counter>`, or `tabular-nums` with `formatAs`.
 - **Spaces collapse** like HTML; a span inside a line of text only takes text styles (to move words, make each one a flex item: `splitWords`, `KineticText`).
@@ -137,7 +138,7 @@ Not reported, but they bite:
 - **Commands**: every flag, what `check` samples, `inspect` flags, render formats and the timing line.
 - **Elements and the style prop**: tags, attributes, every `style` key.
 - **Styling**: the full Tailwind subset (layout, sizing, borders and radius, color and gradients, text and fonts, shadows, blur, transforms) and what's unsupported.
-- **3D**: perspective, `transform-3d`, `backface-hidden`, flips and cubes.
+- **3D**: perspective, `transform-3d`, `backface-hidden`, a flip, a cube and a fan of cards.
 - **Time and transitions**, **Animation helpers**, **Motion blur**, **Captions**, **Media**.
 - **The kit**: notes and helpers beyond `gve.d.ts`. **Templates.**
 - **npm packages**: what loads and what fails. **Performance.** **Errors and warnings.** **Notes file.** **Coming from Remotion.**

@@ -151,6 +151,10 @@ const HINTS: &[(&str, &str)] = &[
         "use bg-linear-*/bg-radial-* classes, or an absolute <img>",
     ),
     (
+        "textAlign",
+        "use the text-left, text-center or text-right class",
+    ),
+    (
         "transition",
         "CSS transitions don't run in video; animate with t",
     ),
