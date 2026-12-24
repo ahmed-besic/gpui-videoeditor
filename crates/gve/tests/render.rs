@@ -439,6 +439,25 @@ fn default_text_draws_real_800_and_900_weights() {
     }
 }
 
+#[test]
+fn an_italic_inter_in_fonts_adds_to_the_bundled_upright() {
+    // Given a project whose only font is an italic Inter, and one without fonts,
+    let italic = TempDir::new("italic");
+    let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Inter-Italic-subset.woff2");
+    fs::create_dir(italic.0.join("fonts")).unwrap();
+    fs::copy(font, italic.0.join("fonts/Inter-Italic.woff2")).unwrap();
+    let bundled = TempDir::new("no-italic");
+
+    // when heavy text is drawn upright in both,
+    let upright = r#"<p class="font-black">Habm 12</p>"#;
+    let (own, stderr) = text_frame(&italic, upright);
+
+    // then it's the bundled Inter, and italics are the project's, without a warning.
+    assert!(own == text_frame(&bundled, upright).0, "{stderr}");
+    let (_, stderr) = text_frame(&italic, r#"<p class="font-black italic">Habm 12</p>"#);
+    assert!(!stderr.contains("warning:"), "{stderr}");
+}
+
 /// A project in `dir` with the test fonts (a subset of Inter's variable font, as WOFF2) in its
 /// `fonts/` folder.
 fn font_project(name: &str) -> TempDir {

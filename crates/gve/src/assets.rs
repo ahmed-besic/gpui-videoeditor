@@ -34,7 +34,8 @@ pub const SANS_SERIF: &str = "sans-serif";
 /// Draws `font-sans` at the weights Plex Sans lacks, 800 and up.
 pub const INTER: &str = "Inter";
 /// Inter's variable upright (weights 100 to 900), from Google Fonts, under the SIL Open Font
-/// License.
+/// License. Its character map leaves out the emoji Plex Sans lacks (⏏Ⓜ▪▶◀☀♥⚠❤⬆⬜), so a project's
+/// emoji font draws them in heavy text too.
 const INTER_FONT: &[u8] = include_bytes!("../../../assets/fonts/inter/Inter-Variable.ttf");
 
 /// IBM Plex Sans and Lilex ship with GPUI; IBM Plex Serif and Plex Sans Light, Medium and Bold are
@@ -117,9 +118,9 @@ pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
     Ok(fonts_with_paths(project)?.0)
 }
 
-/// Adds the bundled Inter unless the project has its own; true if added.
+/// Adds the bundled Inter, which is upright, unless the project has its own; true if added.
 pub fn add_inter(fonts: &mut Vec<Cow<'static, [u8]>>) -> bool {
-    let own = faces(fonts).iter().any(|f| f.family == INTER);
+    let own = faces(fonts).iter().any(|f| f.family == INTER && !f.italic);
     if !own {
         fonts.push(Cow::Borrowed(INTER_FONT));
     }
