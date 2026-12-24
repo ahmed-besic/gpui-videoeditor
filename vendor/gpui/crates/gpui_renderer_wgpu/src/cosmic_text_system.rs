@@ -1,7 +1,8 @@
 use anyhow::{Context as _, Ok, Result};
 use cosmic_text::{
-    Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
-    FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
+    Attrs, AttrsList, Ellipsize, Fallback, Family, Font as CosmicTextFont,
+    FontFeatures as CosmicFontFeatures, FontSystem, PlatformFallback, ShapeBuffer, ShapeLine,
+    Stretch, Style, Weight,
     fallback::FontFallbackIter,
     skrifa::raw::{FontRef, TableProvider as _, tables::cmap::PlatformId},
 };
@@ -254,9 +255,19 @@ impl CosmicTextSystem {
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new_with_locale_and_db(
+        Self::new_with_named_only_fonts(system_font_fallback, &[])
+    }
+
+    /// Without system fonts; the `named_only` families draw text set in them, but never fill in
+    /// for characters another font lacks.
+    pub fn new_with_named_only_fonts(
+        system_font_fallback: &str,
+        named_only: &'static [&'static str],
+    ) -> Self {
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
             "en-US".to_string(),
             cosmic_text::fontdb::Database::new(),
+            NamedOnlyFonts(named_only),
         );
 
         Self(RwLock::new(CosmicTextSystemState {
@@ -281,6 +292,23 @@ impl CosmicTextSystem {
     pub fn set_system_rendering_mode(&self, mode: SystemTextRenderingMode) -> bool {
         let mut state = self.0.write();
         std::mem::replace(&mut state.system_rendering_mode, mode) != mode
+    }
+}
+
+/// The platform's fallback lists, with these families never used as a fallback.
+struct NamedOnlyFonts(&'static [&'static str]);
+
+impl Fallback for NamedOnlyFonts {
+    fn common_fallback(&self) -> &[&'static str] {
+        PlatformFallback.common_fallback()
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        self.0
+    }
+
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        PlatformFallback.script_fallback(script, locale)
     }
 }
 

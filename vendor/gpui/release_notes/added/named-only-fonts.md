@@ -1,0 +1,1 @@
+- Added `CosmicTextSystem::new_with_named_only_fonts`: font families that draw text set in them but are never a fallback for characters another font lacks.
