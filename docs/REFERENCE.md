@@ -13,6 +13,15 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
   - `overflow` counts text that sticks out of its box, anything laid out in flow that sticks out of the nearest ancestor with a set size (`w-*`, `h-*`, `size-*`) along that axis, and a full-frame box with more content than room. Absolutely positioned boxes are placed on purpose and don't count.
   - `offscreen` covers text and unrotated, unscaled boxes cut by the canvas edge (a background that bleeds past every edge is fine). `contrast` is WCAG, against an opaque ancestor background with translucent ones composited over it; skipped over gradients, images and video.
   - Only the outermost box with a problem is reported. Offscreen, clipped, overlap and contrast problems must hold still (the same in two samples about 0.5 s apart), so text sliding in or out, rolling digits, reveals and fades aren't reported. Overflow and truncation are relative to their box, so they're reported at once, even under a camera move.
+  - An element without an `id` is known by its path, so a row that shifts when a sibling appears before it is reported again at its new path. An `id` (``id={`row-${row.name}`}``; a `key` doesn't count) keeps it one warning:
+
+    ```
+    # no id
+    warning[contrast] t=0.00s div[0] > div[0] > div[0] > text[0] "M"
+    warning[contrast] t=1.00s div[0] > div[0] > div[1] > text[0] "M"
+    # id="row-m"
+    warning[contrast] t=0.00s #row-m > text[0] "M"
+    ```
 - `gve inspect <scene> --t T` prints the laid-out tree: path, `x,y w×h` in video px of the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners), text, and flags: `offscreen`, `partly-offscreen`, `clipped`, `hidden` (entirely hidden by an `overflow-hidden` ancestor), `truncated`, `overflow`, `zero-size`, `transparent` (opacity 0, or its back faces the viewer under `backface-hidden`), `rotated-clip`. The JSON always has every key: `name`, `text` (`null` when absent), `flags`, `children` (`[]`); siblings are in paint order.
 - `gve sheet <scene> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]`: by default about 12 frames spread over the video plus each top-level sequence's start; tiles 480 px on their long side. `--at` times must be inside the video. A frame that throws or can't be drawn is an error tile; the sheet is still written, the tile's JSON has an `error` (`message`, `at` as in `check`) and the command exits 1.
 - `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent] [--motion-blur [S]] [--shutter DEG]`.
@@ -21,7 +30,11 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
   - `--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw`. All but mp4 and raw keep alpha (what the scene doesn't paint is transparent); each writes its own extension, and `png-seq`'s `-o` is a pattern (`out-%05d.png`). `raw` is BGRA bytes. `gve frame --transparent` gives a transparent PNG.
   - It ends with one line of per-frame timings: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend (`llvmpipe` means software). `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms together at 1080p.
   - `--json` also gives the frame size, gve's peak memory (`peak_rss_mb`, not ffmpeg's), what SVGs cost inside `layout_paint` (`svg_parse`, `svg_rasterize`, `svg_convert`, `svg_upload`) and how often their caches hit (`svg`: `lookups` vs `parses`, `raster_lookups` vs `rasters`), and how SVGs drew (`svg_route`; `svg.gpu_draws` SVGs as GPU paths, with `svg_build` and `svg_paint`). SVG markup that changes every frame is parsed and rasterized every frame; static markup moved by `style` transforms is drawn once.
-- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0). Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop, Ctrl+Q (Cmd+Q on macOS) or closing the window quits.
+- `gve studio <scene> [--at T]` opens a live-reloading preview window, paused at `T` seconds (default 0): for a person to watch the video while you edit it. Every save in the project reloads it.
+  - Keys: Space play/pause, ←/→ step a frame, Home/End jump, L loop. Click or drag on the timeline's ruler to seek; click a sequence to go to its start.
+  - To quit: Ctrl+Q (Cmd+Q on macOS), close the window, or Ctrl+C in the terminal. The command runs until then, so start it in the background if you have more to do.
+  - The terminal gets style and asset warnings and `console.log`, but a scene that fails to load, or doesn't exist, shows its error only in the window (over the last good frame, if there is one). Run `check` to read errors.
+  - It needs a display. On a machine without one it keeps running with no window and no message: use `sheet` and `frame` there.
 
 ```
 $ gve check scene.tsx
@@ -63,6 +76,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 
 - **Layout**: `flex`, `inline-flex`, `grid`, `inline-grid`, `block`, `hidden`, `invisible`; `flex-row|col(-reverse)`, `flex-wrap`, `flex-1|auto|initial|none`, `grow`, `shrink`, `basis-*`; `items-*`, `self-*`, `justify-*`, `content-*`; `gap-*`, `gap-x-*`, `gap-y-*`; `grid-cols-N`, `grid-rows-N`, track lists of px, %, `fr` and `auto` (`grid-cols-[320px_1fr]`, `grid-rows-[auto_1fr]`; not `repeat()` or `minmax()`), `col-span-N|full`, `row-span-N|full`; `relative`, `absolute` with `inset-*`, `inset-x/y-*`, `top/right/bottom/left/start/end-*`; `overflow-hidden|clip|visible` (also `-x-`/`-y-`); `z-*` (`z-10`, `-z-10`, `z-[5]`; see **Paint order** below).
 - **`overlap-ok`**: draws nothing; `check` then accepts text in the element (and everything inside it) overlapping any other text. Every other warning still applies. On a component that takes `class`, pass it there.
+- **Centring an absolute child**: `<div class="absolute left-1/2 top-1/2" style={{ x: "-50%", y: "-50%" }}>` (percentages in `x`/`y` are of the element's own size), or the classes `-translate-x-1/2 -translate-y-1/2`. `style`'s `x` replaces `translate-x-*` rather than adding to it, so to move a centred element, animate a child of it. As in CSS, `left-1/2` leaves it half the parent's width, where longer text wraps: use `absolute inset-x-0 flex justify-center`, or `whitespace-nowrap`.
 - **Size and spacing**: `w-*`, `h-*`, `size-*`, `min-w/h-*`, `max-w/h-*` (spacing numbers, fractions `w-1/2`, `full`, `screen`, `px`, container sizes `max-w-3xl`), `aspect-square|video|4/3`; `p*-*`, `m*-*` (negative margins too, logical `ps`/`pe`/`ms`/`me`).
 - **Borders and radius**: `border`, `border-2`, `border-x/y/t/r/b/l-*`, `border-dashed`; a border needs a color class (`border-sky-400`, one color for all sides); `rounded-*` (`xs`…`4xl`, `full`, `[12px]`) per side or corner (`rounded-t-*`, `rounded-tl-*`) and logical (`rounded-s-*`, `rounded-ee-*`).
 - **Color and gradients**: `bg-*`, `text-*`, `border-*` with the Tailwind palette, hex, `rgb()`, `hsl()`, `oklch()`. Linear: `bg-linear-to-r` (any side or corner) or an angle (`bg-linear-45`, `-bg-linear-45`, `bg-linear-[135deg]`) with `from-*`, `via-*`, `to-*` and positions (`from-10%`, `via-30%`); or listed stops, 2 to 4 (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, `bg-[linear-gradient(to_right,…)]`). Radial: `bg-radial` or `bg-radial-[at_25%_25%]` with the same stops (a glow: `bg-radial from-sky-400/60 to-transparent`), or `bg-[radial-gradient(…)]`. `/srgb` or `/oklab` picks the interpolation (`bg-linear-to-r/srgb`); v3's `bg-gradient-to-*` works too.
@@ -72,6 +86,16 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 
 Limits:
 - Gradients have at most 4 stops; radial ones are CSS's default ellipse (no `circle` or sizes); no conic gradients or background images (use an absolute `<img>` with `object-cover`).
+- No gradient text: `bg-clip-text` warns and the gradient fills the box. Use a solid color, or `<text>` in an inline `<svg>`:
+
+  ```tsx
+  <svg viewBox="0 0 900 160" class="w-[900px]">
+    <defs>
+      <linearGradient id="g"><stop offset="0" stopColor="#38bdf8" /><stop offset="1" stopColor="#d946ef" /></linearGradient>
+    </defs>
+    <text x="450" y="120" textAnchor="middle" fontFamily="IBM Plex Sans" fontSize="120" fontWeight="700" fill="url(#g)">Gradient text</text>
+  </svg>
+  ```
 - **Glows:** a radial gradient reaches its last stop at the box's corners, so `bg-radial from-sky-400 to-transparent` still shows the box's edges (as in CSS). End it early for a soft glow: `bg-radial from-sky-400 to-transparent to-70%`.
 - Clips are rectangles: `overflow-hidden` ignores rounded corners, and on a rotated or 3D-turned element clips to its bounding box (`rotated-clip`).
 - No filters besides blur, brightness, contrast, grayscale and saturate (no `hue-rotate`, `invert`, `sepia`, `drop-shadow`, or backdrop filters besides `backdrop-blur`), no blend modes besides screen and multiply (no `bg-blend-*`), masks, `space-*`, `divide-*`, `ring`, `outline`, `skew`, `fixed`/`sticky`, floats, columns, `text-justify`, CSS variables, variants or `animate-*`.
@@ -111,11 +135,67 @@ Like CSS: the **parent** sets the viewer with `perspective-*` (`dramatic` 100px,
 - `transform-3d` keeps children in the element's 3D space (cards with two faces, cubes); without it (`transform-flat`, the default) they're drawn flat on its plane.
 - `backface-hidden` hides an element while its back faces the viewer.
 - **No depth sorting**: later siblings paint on top. Hide back faces or order the faces yourself (`zIndex` can change every frame).
+- `opacity` on a `transform-3d` element keeps its children in 3D (CSS would flatten them), so a whole cube can fade. Each child fades on its own: without `backface-hidden` the far sides show through.
 - What's behind the viewer (tipped through the camera, or `translate-z` past the perspective distance) isn't drawn.
+
+**A cube**: each side is a wrapper that turns, around a face that moves out by half the cube's size (`size-80` is 320px, `translate-z-40` 160px). Both on one element would move first and turn in place, so the sides would cross in the middle. `backface-hidden` hides the far sides, so their order doesn't matter.
+
+```tsx
+const sides = [
+  { name: "Front", rotateX: 0, rotateY: 0, color: "bg-sky-700" },
+  { name: "Right", rotateX: 0, rotateY: 90, color: "bg-indigo-700" },
+  { name: "Back", rotateX: 0, rotateY: 180, color: "bg-rose-700" },
+  { name: "Left", rotateX: 0, rotateY: -90, color: "bg-emerald-700" },
+  { name: "Top", rotateX: 90, rotateY: 0, color: "bg-amber-700" },
+  { name: "Bottom", rotateX: -90, rotateY: 0, color: "bg-slate-700" },
+]
+
+function Cube() {
+  const t = useTime()
+  return (
+    <div class="perspective-[1200px]">
+      <div class="relative size-80 transform-3d" style={{ rotateX: -20, rotateY: t * 45 }}>
+        {sides.map(({ name, rotateX, rotateY, color }) => (
+          <div class="absolute inset-0 transform-3d" style={{ rotateX, rotateY }}>
+            <div class={`size-full flex items-center justify-center translate-z-40 backface-hidden text-5xl text-white ${color}`}>{name}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+```
+
+**A fan of cards** is flat: every card turns about one point below it. An origin may lie outside the box: `originY: 1.5` (or `origin-[50%_150%]`) is half a card's height under its bottom edge.
+
+```tsx
+const cards = ["Plan", "Draw", "Build", "Test", "Ship"]
+
+function Fan() {
+  const t = useTime()
+  return (
+    <div class="relative w-60 h-80 overlap-ok">
+      {cards.map((name, i) => {
+        const open = spring({ t, delay: stagger(i, 0.06, 0.3), config: { damping: 14 } })
+        return (
+          <div
+            class="absolute inset-0 p-5 rounded-2xl bg-white border-2 border-slate-300 text-3xl font-bold text-slate-900"
+            style={{ originY: 1.5, rotate: (i - 2) * 14 * open }}
+          >
+            {name}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+```
 
 ## Time and transitions
 
 Signatures in `gve.d.ts`. Inside any sequence, `useTime()` restarts at 0. A `<Sequence>`'s children may be a function `(t) => …`; `name` labels it on the sheet and in Studio. `<AbsoluteFill>` is `absolute inset-0 flex flex-col` plus your classes.
+
+**`meta.duration` is yours to add up**; nothing derives it from the sequences. A `<Series>` lasts the sum of its sequences (plus offsets), a `<TransitionSeries>` the sum of its sequences minus its transitions: 3 s + 4 s with a 0.5 s transition is `duration: 6.5`. Too short cuts the ending off, too long ends on whatever is outside the sequences (often an empty background). `check` reports neither; it only catches a sequence that starts after the end (`sequence`) and audio still playing there (`audio-cut`). The last tile of `gve sheet` shows how it ends.
 
 Presentations match Remotion: `fade()` only fades the entering scene in (a crossfade only when scenes paint their own opaque background); `slide()` pushes the exiting scene out (`mode: "cover"` slides over it); `wipe` is a straight edge; `zoom` moves through the cut; `flip` turns the scene over like a card; `cube` turns the scenes like a cube's sides. Write your own as `(progress, phase) => ({ style })`. **Over a shared background** (transparent scenes on one `<Background>`), `fade()` and `slide({ mode: "cover" })` show both scenes, then cut: use `fade({ shouldFadeOutExitingScene: true })` or push mode.
 
@@ -135,6 +215,39 @@ Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan)
 ## Captions
 
 `<Captions words={words} look="karaoke" />`: `words` is `{ text, start, end }[]` in seconds relative to the enclosing sequence (a transcriber's word timestamps, or `cuesToWords(parseSRT(srt))`). Pages split at `maxChars` (default 32), `maxWords` and pauses over `maxGap` (default 0.6 s); `paginate` gives the pages themselves. Defaults: `text-7xl` bold white, centered at `bottom-[12%]`; override with `class` (`bottom-[20%] text-5xl gap-x-3`) and `highlightClass`. Keep `words` a module-level constant (pages are cached per array).
+
+`cuesToWords` estimates: it shares each cue's time among its words by their number of characters, so a highlight can run ahead of or behind the voice inside a cue (never past its ends). Short cues keep it close; a transcriber's word timestamps are exact.
+
+**Narration**: make one voiceover clip per scene, not one for the whole video. `gve probe intro.wav` gives a clip's length, which is that scene's `duration`, so the cuts land exactly between clips and each clip's captions start at 0:
+
+```tsx
+import intro from "./intro.srt"
+import demo from "./demo.srt"
+
+export const meta = { width: 1280, height: 720, fps: 30, duration: 5.5 } // 2.4 + 3.1
+
+const scenes = [
+  { name: "Intro", clip: "intro.wav", length: 2.4, words: cuesToWords(parseSRT(intro)) },
+  { name: "Demo", clip: "demo.wav", length: 3.1, words: cuesToWords(parseSRT(demo)) },
+]
+
+export default function Video() {
+  return (
+    <div class="size-full bg-slate-950">
+      <Series>
+        {scenes.map(({ name, clip, length, words }) => (
+          <Series.Sequence name={name} duration={length}>
+            <audio src={clip} />
+            <Captions words={words} />
+          </Series.Sequence>
+        ))}
+      </Series>
+    </div>
+  )
+}
+```
+
+In a `<TransitionSeries>`, add the length of the transition after it to each scene's `duration`, or the next clip starts before this one ends.
 
 ## Media
 
@@ -162,6 +275,33 @@ Props and defaults for every component are in `gve.d.ts`. Each reads time from i
 The series share one axis, with a legend above it and each line's last value at the right, inside `width`, moved apart where lines end close together. Points with the same `label` share a column, so a series may start late or end early. When no series has every label, pass them all in order: `labels={["2022", "2023", "2024"]}`. `light` gives both charts dark text, gridlines and tags for a light background; pick darker line and bar colors yourself (`text-*` in `class` changes only the main text).
 
 `Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
+
+For a chart the kit doesn't have, three of them make the axes. `ticks(min, max, count = 5)` gives about `count` round values that cover the range, so its first and last are the axis' ends. `scaleLinear(domain, range)` returns a function from values to px (it doesn't clamp). `axisLabels(ticks, format)` prints the ticks with one unit and enough decimals to tell them apart.
+
+```tsx
+const data = [{ x: 1, y: 420 }, { x: 2.5, y: 910 }, { x: 4, y: 1340 }, { x: 6, y: 2280 }]
+const [width, height] = [900, 480]
+const values = ticks(0, Math.max(...data.map((d) => d.y))) // [0, 500, 1000, 1500, 2000, 2500]
+const labels = axisLabels(values, { compact: true, prefix: "$" }) // ["$0.0K", "$0.5K", … "$2.5K"]
+const x = scaleLinear([0, 6], [0, width])
+const y = scaleLinear([0, values[values.length - 1]], [height, 0]) // flipped: px count from the top
+
+function Scatter() {
+  const p = interpolate(useTime(), [0, 1], [0, 1], { easing: Easing.out(Easing.cubic), extrapolateRight: "clamp" })
+  return (
+    <div class="relative text-2xl text-white/70 tabular-nums" style={{ width, height }}>
+      {values.map((value, i) => (
+        <div class="absolute inset-x-0 h-px bg-white/15" style={{ top: y(value) }}>
+          <div class="absolute right-full mr-4 -top-4 whitespace-nowrap">{labels[i]}</div>
+        </div>
+      ))}
+      {data.map((d) => (
+        <div class="absolute size-6 -ml-3 -mt-3 rounded-full bg-sky-400" style={{ left: x(d.x), top: y(d.y), scale: p }} />
+      ))}
+    </div>
+  )
+}
+```
 
 ## Templates
 

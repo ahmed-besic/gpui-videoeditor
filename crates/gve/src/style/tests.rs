@@ -750,6 +750,12 @@ fn unsupported_input_explains_itself() {
         ),
         (
             "",
+            json!({ "textAlign": "center" }),
+            "style.textAlign: \"center\"",
+            "text-center",
+        ),
+        (
+            "",
             json!({ "textShadow": "0 0 2px 4px #f00" }),
             "style.textShadow: \"0 0 2px 4px #f00\"",
             "spread",

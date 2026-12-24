@@ -31,7 +31,7 @@ use crate::{
     assets::{self, Assets, SvgStats, Warning},
     bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
-    media::{self, Format},
+    media::{self, Format, MediaInfo},
     tree::{Element, Kind, Node},
 };
 
@@ -559,6 +559,11 @@ impl Renderer {
     pub fn insert_raster(&mut self, key: String, image: Arc<gpui::RenderImage>) {
         self.cx
             .update(|cx| cx.global_mut::<Assets>().insert_raster(key, image));
+    }
+
+    /// A project media file's streams, kept for the next frame drawn.
+    pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
+        self.cx.update(|cx| cx.global_mut::<Assets>().probe(src))
     }
 
     /// Project files (fonts, images, SVGs, media) this renderer has read.

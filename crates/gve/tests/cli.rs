@@ -395,6 +395,16 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
                 .into(),
             None,
         ),
+        (
+            "sounds that start later",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 1 }
+               export default () => (
+                 <Sequence from={0.5}>{[0, 1, 2, 3, 4].map((i) => <audio src={`beep${i}.wav`} />)}</Sequence>
+               )"#
+            .into(),
+            None,
+        ),
     ];
     for (name, source, expect) in cases {
         let dir = TempDir::new(&name.replace(' ', "-"));
@@ -411,6 +421,15 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
                     "color=red:s=64x64:r=30:d=3",
                 ])
                 .args(["-c:v", "libx264", clip.to_str().unwrap()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        if source.contains("beep") {
+            // Several files: probing them all takes far longer than a slow frame.
+            let status = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=d=0.2"])
+                .args((0..5).map(|i| dir.0.join(format!("beep{i}.wav"))))
                 .status()
                 .unwrap();
             assert!(status.success());
