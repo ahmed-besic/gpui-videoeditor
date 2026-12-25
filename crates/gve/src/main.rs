@@ -323,6 +323,7 @@ fn main() -> Result<()> {
                 "--scale must be in (0, 4]"
             );
             let scene = Scene::load(scene_path)?;
+            scene.meta.ensure_inside("--t", t)?;
             let blur = MotionBlur::choose(scene.meta.motion_blur, args.blur_flags()?)?;
             let project = render::project_dir(scene_path);
             let mut renderer = Renderer::new(scene.meta, project, args.switch("--transparent"))?;
@@ -386,6 +387,7 @@ fn main() -> Result<()> {
             let t = args.seconds("--t")?;
             let scene = Scene::load(scene_path)?;
             let meta = scene.meta;
+            meta.ensure_inside("--t", t)?;
             let mut renderer = Renderer::new_layout_only(meta, render::project_dir(scene_path))?;
             let boxes = renderer.inspect(scene.frame(t)?)?;
             let canvas = gpui::size(meta.width as f32, meta.height as f32);

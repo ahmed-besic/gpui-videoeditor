@@ -56,6 +56,16 @@ impl Meta {
         (self.duration * self.fps - 1e-6).ceil() as u32
     }
 
+    /// Fails if `t`, given as the option `flag`, isn't inside the video.
+    pub fn ensure_inside(&self, flag: &str, t: f64) -> Result<()> {
+        ensure!(
+            t < self.duration,
+            "{flag} {t}s is past the end: the video is {}s long (meta.duration)",
+            self.duration
+        );
+        Ok(())
+    }
+
     fn validate(self) -> Result<Self> {
         ensure!(
             self.width > 0 && self.height > 0,
