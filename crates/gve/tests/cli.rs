@@ -476,6 +476,30 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
 }
 
 #[test]
+fn check_names_the_missing_import_of_a_gve_export() {
+    let dir = TempDir::new("missing-import");
+    let generic = "fix the line it points at";
+    for (code, fix) in [
+        (
+            "export default () => <Sequence duration={1}><div /></Sequence>",
+            r#"if you mean gve's, import it: import { Sequence } from "gve""#,
+        ),
+        (
+            "const v = spring({ t: 1 }); export default () => <div />",
+            r#"if you mean gve's, import it: import { spring } from "gve""#,
+        ),
+        ("export default () => <Missing />", generic),
+        // Exported by `gve`, but only as a type.
+        ("export default () => <SequenceProps />", generic),
+    ] {
+        let (report, _) = check(&dir.scene(&format!(
+            "export const meta = {{ width: 320, height: 180, fps: 30, duration: 1 }}\n{code}"
+        )));
+        assert_eq!(report["items"][0]["fix"], fix, "{code}: {report:#}");
+    }
+}
+
+#[test]
 fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
     let dir = TempDir::new("sheet");
     let scene = dir.scene(

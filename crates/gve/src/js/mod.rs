@@ -28,10 +28,10 @@ use rquickjs::{
 use serde::Deserialize;
 
 use packages::{Cache, Kind};
-pub use transpile::declarations;
 use transpile::{
     CommonJsExports, Transpiled, code_frame, is_module, library_contains, library_get, transpile,
 };
+pub use transpile::{declarations, library_exports};
 
 use crate::tree::{Element, Kind as ElementKind, Node};
 
