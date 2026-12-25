@@ -482,11 +482,11 @@ fn check_names_the_missing_import_of_a_gve_export() {
     for (code, fix) in [
         (
             "export default () => <Sequence duration={1}><div /></Sequence>",
-            r#"add it to the import: import { Sequence } from "gve""#,
+            r#"if you mean gve's, import it: import { Sequence } from "gve""#,
         ),
         (
             "const v = spring({ t: 1 }); export default () => <div />",
-            r#"add it to the import: import { spring } from "gve""#,
+            r#"if you mean gve's, import it: import { spring } from "gve""#,
         ),
         ("export default () => <Missing />", generic),
         // Exported by `gve`, but only as a type.

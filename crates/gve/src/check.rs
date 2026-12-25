@@ -1016,11 +1016,12 @@ pub(crate) fn location(message: &str) -> Option<String> {
 }
 
 /// The fix when an error's first line says a `gve` export isn't defined.
+/// Conditional: `fade` or `zoom` may be the scene's own variable.
 fn missing_import(error: &str) -> Option<String> {
     let (_, error) = error.split_once("ReferenceError: ")?;
     let name = error.strip_suffix(" is not defined")?;
     js::library_exports(name)
-        .then(|| format!("add it to the import: import {{ {name} }} from \"gve\""))
+        .then(|| format!("if you mean gve's, import it: import {{ {name} }} from \"gve\""))
 }
 
 /// Items in the order found, each reported once.
