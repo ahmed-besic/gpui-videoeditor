@@ -543,6 +543,30 @@ fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
 }
 
 #[test]
+fn frame_and_inspect_reject_a_time_past_the_end() {
+    let dir = TempDir::new("past-the-end");
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 180, fps: 30, duration: 1 }
+           export default () => <div class="size-full" />"#,
+    );
+    let out = dir.0.join("past.png");
+    // The end itself is already outside: the last frame is just before it.
+    for args in [
+        &["frame", &scene, "--t", "1", "-o", out.to_str().unwrap()][..],
+        &["inspect", &scene, "--t", "1"],
+    ] {
+        let output = gve(args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--t 1s is past the end: the video is 1s long"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!out.exists());
+}
+
+#[test]
 fn inspect_reports_boxes_after_transforms() {
     // A 100×100 box at (100, 100), moved 50 px right and turned 45°: its painted bounds are a
     // 141×141 square around the moved center (200, 150).
