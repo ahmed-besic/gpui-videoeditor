@@ -476,6 +476,30 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
 }
 
 #[test]
+fn check_names_the_missing_import_of_a_gve_export() {
+    let dir = TempDir::new("missing-import");
+    let generic = "fix the line it points at";
+    for (code, fix) in [
+        (
+            "export default () => <Sequence duration={1}><div /></Sequence>",
+            r#"if you mean gve's, import it: import { Sequence } from "gve""#,
+        ),
+        (
+            "const v = spring({ t: 1 }); export default () => <div />",
+            r#"if you mean gve's, import it: import { spring } from "gve""#,
+        ),
+        ("export default () => <Missing />", generic),
+        // Exported by `gve`, but only as a type.
+        ("export default () => <SequenceProps />", generic),
+    ] {
+        let (report, _) = check(&dir.scene(&format!(
+            "export const meta = {{ width: 320, height: 180, fps: 30, duration: 1 }}\n{code}"
+        )));
+        assert_eq!(report["items"][0]["fix"], fix, "{code}: {report:#}");
+    }
+}
+
+#[test]
 fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
     let dir = TempDir::new("sheet");
     let scene = dir.scene(
@@ -540,6 +564,30 @@ fn sheet_labels_tiles_with_their_sequences_and_rejects_times_past_the_end() {
     assert!(error(1, "at").contains("scene.tsx:5:"), "{sheet}");
     assert!(error(1, "message").contains("TypeError"), "{sheet}");
     assert!(error(2, "message").contains("missing.mp4"), "{sheet}");
+}
+
+#[test]
+fn frame_and_inspect_reject_a_time_past_the_end() {
+    let dir = TempDir::new("past-the-end");
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 180, fps: 30, duration: 1 }
+           export default () => <div class="size-full" />"#,
+    );
+    let out = dir.0.join("past.png");
+    // The end itself is already outside: the last frame is just before it.
+    for args in [
+        &["frame", &scene, "--t", "1", "-o", out.to_str().unwrap()][..],
+        &["inspect", &scene, "--t", "1"],
+    ] {
+        let output = gve(args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--t 1s is past the end: the video is 1s long"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!out.exists());
 }
 
 #[test]

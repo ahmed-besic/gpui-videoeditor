@@ -22,7 +22,7 @@ use crate::{
     assets::{About, Warning},
     bridge::{Measured, Paint},
     inspect::{self, Flag},
-    js::{Meta, Scene},
+    js::{self, Meta, Scene},
     notes,
     render::{self, Renderer},
     tree::{Element, Kind, Node},
@@ -207,7 +207,7 @@ pub struct Item {
     pub at: Option<String>,
     pub text: Option<String>,
     pub message: String,
-    pub fix: Option<&'static str>,
+    pub fix: Option<String>,
     /// A note's id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -317,7 +317,7 @@ fn open_notes(scene_path: &str, items: &mut Items) {
         at: n.element,
         text: n.text,
         message: n.note,
-        fix: Problem::Note.fix(),
+        fix: Problem::Note.fix().map(str::to_owned),
         id: Some(n.id),
     }));
 }
@@ -1015,6 +1015,15 @@ pub(crate) fn location(message: &str) -> Option<String> {
     })
 }
 
+/// The fix when an error's first line says a `gve` export isn't defined.
+/// Conditional: `fade` or `zoom` may be the scene's own variable.
+fn missing_import(error: &str) -> Option<String> {
+    let (_, error) = error.split_once("ReferenceError: ")?;
+    let name = error.strip_suffix(" is not defined")?;
+    js::library_exports(name)
+        .then(|| format!("if you mean gve's, import it: import {{ {name} }} from \"gve\""))
+}
+
 /// Items in the order found, each reported once.
 #[derive(Default)]
 struct Items {
@@ -1045,6 +1054,11 @@ impl Items {
         if !self.seen.insert(key) {
             return;
         }
+        let fix = match kind {
+            Problem::Load | Problem::Runtime => missing_import(first_line),
+            _ => None,
+        }
+        .or_else(|| kind.fix().map(str::to_owned));
         self.items.push(Item {
             severity: kind.severity(),
             kind,
@@ -1052,7 +1066,7 @@ impl Items {
             at,
             text,
             message,
-            fix: kind.fix(),
+            fix,
             id: None,
         });
     }
@@ -1110,7 +1124,7 @@ impl Report {
             for line in item.message.lines() {
                 out.push_str(&format!("  {line}\n"));
             }
-            if let Some(fix) = item.fix {
+            if let Some(fix) = &item.fix {
                 out.push_str(&format!("  fix: {fix}\n"));
             }
         }

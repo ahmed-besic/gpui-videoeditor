@@ -28,10 +28,10 @@ use rquickjs::{
 use serde::Deserialize;
 
 use packages::{Cache, Kind};
-pub use transpile::declarations;
 use transpile::{
     CommonJsExports, Transpiled, code_frame, is_module, library_contains, library_get, transpile,
 };
+pub use transpile::{declarations, library_exports};
 
 use crate::tree::{Element, Kind as ElementKind, Node};
 
@@ -54,6 +54,16 @@ impl Meta {
     /// Number of frames with `t = i / fps < duration`.
     pub fn total_frames(&self) -> u32 {
         (self.duration * self.fps - 1e-6).ceil() as u32
+    }
+
+    /// Fails if `t`, given as the option `flag`, isn't inside the video.
+    pub fn ensure_inside(&self, flag: &str, t: f64) -> Result<()> {
+        ensure!(
+            t < self.duration,
+            "{flag} {t}s is past the end: the video is {}s long (meta.duration)",
+            self.duration
+        );
+        Ok(())
     }
 
     fn validate(self) -> Result<Self> {

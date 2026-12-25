@@ -226,11 +226,8 @@ fn times(scene: &Scene, times: &Times) -> Result<(Vec<f64>, Option<Node>)> {
     let mut first_frame = None;
     let mut out: Vec<f64> = match times {
         Times::At(at) => {
-            if let Some(t) = at.iter().find(|&&t| t >= meta.duration) {
-                anyhow::bail!(
-                    "--at {t}s is past the end: the video is {}s long (meta.duration)",
-                    meta.duration
-                );
+            for &t in at {
+                meta.ensure_inside("--at", t)?;
             }
             at.clone()
         }
