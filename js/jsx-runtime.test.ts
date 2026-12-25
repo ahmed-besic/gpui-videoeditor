@@ -125,6 +125,20 @@ test("svg subtrees serialize to markup with SVG attribute names", () => {
   });
 });
 
+test("svg attributes and text escape each markup character", () => {
+  for (const [char, inAttr, inText] of [
+    ["&", "&amp;", "&amp;"],
+    ["<", "&lt;", "&lt;"],
+    [">", "&gt;", "&gt;"],
+    ['"', "&quot;", '"'],
+  ]) {
+    const tree = frameAt(0, jsx("svg", { children: jsx("text", { fontFamily: `${char}a${char}`, children: `${char}b${char}` }) }));
+    assert.ok(typeof tree !== "string");
+    const text = `<text font-family="${inAttr}a${inAttr}">${inText}b${inText}</text>`;
+    assert.equal(tree.props.markup, `<svg xmlns="http://www.w3.org/2000/svg">${text}</svg>`);
+  }
+});
+
 test("components inside svg render in their time scope, without sequence markers", () => {
   const Dot: Component = () => jsx("circle", { r: useTime() });
   const tree = frameAt(

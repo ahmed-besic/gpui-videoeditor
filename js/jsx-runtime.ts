@@ -288,16 +288,27 @@ const CAMEL_SVG_ATTRS = new Set(
   ),
 );
 
+// Every attribute of every SVG element passes through here on each (sub)frame, and regex replaces
+// are slow in QuickJS: names are converted once, values replaced only when they need it.
+const svgAttrNames = new Map([
+  ["className", "class"],
+  ["xlinkHref", "xlink:href"],
+  ["xmlnsXlink", "xmlns:xlink"],
+]);
+
 function svgAttrName(name: string): string {
-  if (name === "className") return "class";
-  if (name === "xlinkHref") return "xlink:href";
-  if (name === "xmlnsXlink") return "xmlns:xlink";
-  if (CAMEL_SVG_ATTRS.has(name)) return name;
-  return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+  let attr = svgAttrNames.get(name);
+  if (attr === undefined) {
+    attr = CAMEL_SVG_ATTRS.has(name) ? name : name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    svgAttrNames.set(name, attr);
+  }
+  return attr;
 }
 
-const escapeText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;");
+const SPECIAL = /[&<>"]/;
+const escapeText = (s: string): string =>
+  SPECIAL.test(s) ? s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : s;
+const escapeAttr = (s: string): string => (SPECIAL.test(s) ? escapeText(s).replace(/"/g, "&quot;") : s);
 
 function svgStyle(style: unknown): string {
   if (typeof style !== "object" || style === null) return String(style);
@@ -308,7 +319,8 @@ function svgStyle(style: unknown): string {
 
 function svgElement(tag: string, props: Props): string {
   let attrs = "";
-  for (const [name, value] of Object.entries(props)) {
+  for (const name of Object.keys(props)) {
+    const value = props[name];
     if (name === "children" || value == null || value === false) continue;
     const text = name === "style" ? svgStyle(value) : String(value);
     attrs += ` ${svgAttrName(name)}="${escapeAttr(text)}"`;
