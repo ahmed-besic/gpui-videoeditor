@@ -319,7 +319,7 @@ function svgStyle(style: unknown): string {
 
 function svgElement(tag: string, props: Props): string {
   let attrs = "";
-  for (const name in props) {
+  for (const name of Object.keys(props)) {
     const value = props[name];
     if (name === "children" || value == null || value === false) continue;
     const text = name === "style" ? svgStyle(value) : String(value);
