@@ -59,6 +59,11 @@ const TSCONFIG: &str = r#"{
 
 /// Creates `dir` (new or empty) from `template`; returns the files written.
 pub fn new(dir: &Path, template: &str) -> Result<Vec<String>> {
+    // An unset shell variable, usually. `exists` is false for "", but writes land in the current folder.
+    ensure!(
+        !dir.as_os_str().is_empty(),
+        "the folder name is empty: name a folder, or leave it out to use the current one"
+    );
     let Some((_, files)) = TEMPLATES.iter().find(|(name, _)| *name == template) else {
         let names: Vec<_> = TEMPLATES.iter().map(|(name, _)| *name).collect();
         bail!(

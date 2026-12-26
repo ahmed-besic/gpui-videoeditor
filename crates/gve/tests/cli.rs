@@ -851,6 +851,23 @@ fn new_without_a_folder_uses_the_current_one_only_if_empty() {
 }
 
 #[test]
+fn new_rejects_an_empty_folder_name_and_writes_nothing() {
+    let dir = TempDir::new("new-empty-name");
+    let scene = dir.0.join("scene.tsx");
+    fs::write(&scene, "my edits").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .args(["new", ""])
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("the folder name is empty"), "{stderr}");
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "my edits");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
 fn help_prints_usage_and_exits_zero_but_unknown_commands_fail() {
     for (args, shows) in [
         (&["--help"][..], "gve studio"),
