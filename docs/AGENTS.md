@@ -23,9 +23,9 @@ my-video/
 
 ## The work loop
 
-1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`).
+1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`). For a 9:16 video start from `vertical-short`. `gve new .` uses the current folder, which must be empty.
 2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls). Give rows of an animated list a stable `id`: `check` then reports a row's problem once, not again at every place it moves to.
-3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`.
+3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`. `check` only looks every 0.5 s and at each sequence's first and last frame, so look at fast motion yourself: `gve sheet scene.tsx --at 1,1.05,1.1,1.2`.
 4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags.
 5. Repeat 2–4 until `check` is clean and the sheet looks right, then `gve render scene.tsx -o out.mp4`.
 
@@ -97,6 +97,8 @@ From `"gve"` (signatures and examples in `gve.d.ts`):
 - **Transitions**: `<TransitionSeries>` with `<TransitionSeries.Transition presentation timing />` between sequences (each one overlaps its neighbours and shortens the total by its length, so `meta.duration` = sequences − transitions; `check` doesn't notice a cut-off or empty ending). `<Transition in out>` animates one element in and out with its sequence. Presentations: `fade`, `slide` (pushes), `wipe`, `zoom`, `flip`, `cube`; timings: `linearTiming`, `springTiming`. Over a shared background use `fade({ shouldFadeOutExitingScene: true })` or `slide` in push mode.
 - **Animation**: `interpolate(t, [0, 1], [0, 100], { easing, extrapolateRight: "clamp" })` (it extends by default: **clamp** when a value must stop), `interpolateColors`, `spring({ t, delay, config })`, `Easing.out(Easing.cubic)` and friends, `stagger(i, each, start)`, `random(seed)`, `noise2D/3D`.
 - **Text**: `splitWords`/`splitChars` (one span per piece, in a `flex flex-wrap` parent), `typewriter`, `<Captions words look>` (karaoke, pop, line, box, typewriter), `parseSRT`/`parseVTT`/`cuesToWords`, `parseCSV`.
+- **Kinetic type**: place each word by its centre, and it turns and grows in place: `<div class="absolute whitespace-nowrap text-[220px] font-black leading-none" style={{ left: 960, top: 540, x: "-50%", y: "-50%", scale, rotate }}>`. To size and space words, read their widths from `gve inspect` at a time when they're unscaled and unrotated.
+- **Drawing a chart in** from left to right: widen an `overflow-hidden` wrapper around an SVG of fixed size, `<div class="overflow-hidden" style={{ width: 900 * p }}><svg viewBox="0 0 900 480" class="w-[900px] h-[480px]">…</svg></div>`. Without its own size the SVG shrinks to the wrapper.
 
 From `"gve/kit"` (dark, sized for 1080p; `class` overrides; `delay` in seconds): `TitleCard`, `LowerThird`, `KineticText`, `LogoReveal`, `Callout`, `BarChart`, `LineChart` (one line from `data`, or several with a legend from `series={[{ name, color, data }]}`: never overlay two charts; both charts take `light` on a light background), `Counter` (count or odometer roll, never jiggles), `ProgressBar`, `CodeBlock`, `Background` (put it first), plus `formatNumber`/`formatAs`.
 
@@ -139,6 +141,6 @@ Not reported, but they bite:
 - **Elements and the style prop**: tags, attributes, every `style` key.
 - **Styling**: the full Tailwind subset (layout, sizing, borders and radius, color and gradients, text and fonts, shadows, blur, transforms) and what's unsupported.
 - **3D**: perspective, `transform-3d`, `backface-hidden`, a flip, a cube and a fan of cards.
-- **Time and transitions**, **Animation helpers**, **Motion blur**, **Captions**, **Media**.
+- **Time and transitions**, **Animation helpers**, **Motion blur**, **Captions** (SRT cues, narration with music), **Media**.
 - **The kit**: notes and helpers beyond `gve.d.ts`. **Templates.**
-- **npm packages**: what loads and what fails. **Performance.** **Errors and warnings.** **Notes file.** **Coming from Remotion.**
+- **npm packages**: what loads and what fails. **Performance.** **Errors and warnings.** **Notes file.** **Coming from a web page** (CSS keyframes, fonts, line height). **Coming from Remotion.**
