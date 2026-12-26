@@ -86,6 +86,8 @@ pub(super) struct BoundsTree {
     insert_path: Vec<PathStep>,
     /// Internal pages with intersecting children still to visit.
     search_stack: Vec<(usize, u8)>,
+    /// Whether any two bounds inserted since the tree was cleared intersect.
+    has_overlaps: bool,
 }
 
 #[derive(Debug, Default)]
@@ -735,6 +737,12 @@ impl BoundsTree {
         self.max_leaf = None;
         self.insert_path.clear();
         self.search_stack.clear();
+        self.has_overlaps = false;
+    }
+
+    /// Whether any two bounds inserted since the tree was cleared intersect.
+    pub(super) fn has_overlaps(&self) -> bool {
+        self.has_overlaps
     }
 
     /// The union of every bounds inserted since the tree was cleared.
@@ -767,6 +775,7 @@ impl BoundsTree {
     ) -> u32 {
         let new_bounds = NodeBounds::from_bounds(&new_bounds);
         let max_intersecting = self.find_max_key(&new_bounds);
+        self.has_overlaps |= max_intersecting.is_some();
         let ordering = match &max_intersecting {
             None => 1,
             Some((max_key, _)) if *max_key <= Key::new(max_key.ordering(), max_shared_kind) => {

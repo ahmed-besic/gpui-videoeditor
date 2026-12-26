@@ -1,0 +1,1 @@
+gpui: Add the `group_opacity` style property, which makes an element's `opacity` fade it and its children composited as one, like CSS, instead of each on its own. It takes an effect layer, which only the wgpu renderer draws, unless nothing painted overlaps.

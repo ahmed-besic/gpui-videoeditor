@@ -15,8 +15,8 @@ impl crate::Global for DebugBelow {}
 
 impl Style {
     /// Paints the background of an element styled with this style, and calls `continuation`
-    /// to paint its content before the border. With a `blur`, a `color_filter` or a
-    /// `blend_mode`, all of it is filtered and blended together, over its backdrop blur: that
+    /// to paint its content before the border. With a `blur`, a `color_filter`, a `blend_mode`
+    /// or a `group_opacity`, all of it is composited together, over its backdrop blur: that
     /// reads what's behind the element, so it stays out of the element's own layer, which
     /// starts empty.
     pub fn paint(
@@ -33,6 +33,7 @@ impl Style {
             self.blur,
             self.color_filter,
             self.blend_mode,
+            self.group_opacity,
             |window| self.paint_unblurred(bounds, corner_radii, window, cx, continuation),
         )
     }

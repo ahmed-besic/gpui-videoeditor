@@ -5644,7 +5644,8 @@ impl Window {
     /// CSS `filter: blur() brightness() …`, and composited as one at the element opacity with
     /// `blend_mode`. `radius` is the Gaussian's standard deviation, scaled with the element at
     /// `bounds` (at its center, under perspective). Without a blur, a color filter or a blend
-    /// mode, `f` paints as usual.
+    /// mode, `f` paints as usual, unless `group_opacity` is set and the element opacity is
+    /// below 1: then a layer is composited too, if any of what `f` paints overlaps.
     ///
     /// What is painted in the layer is clipped by the content mask after it's filtered, not
     /// before, and its text is drawn without subpixel antialiasing.
@@ -5656,12 +5657,14 @@ impl Window {
         radius: Pixels,
         color_filter: ColorFilter,
         blend_mode: BlendMode,
+        group_opacity: bool,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.invalidator.debug_assert_paint();
         if radius <= Pixels::ZERO
             && color_filter == ColorFilter::default()
             && blend_mode == BlendMode::Normal
+            && !(group_opacity && self.element_opacity < 1.)
         {
             return f(self);
         }

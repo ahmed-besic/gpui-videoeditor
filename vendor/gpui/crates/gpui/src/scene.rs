@@ -235,6 +235,13 @@ impl Scene {
         let mut scene = std::mem::replace(self, parent);
         self.paint_operations
             .push(PaintOperation::EndEffectLayer(effect));
+        if effect.opacity <= 0. {
+            return;
+        }
+        if effect.is_only_opacity() && scene.fades_apart() {
+            self.insert_faded(scene, &effect);
+            return;
+        }
         scene.finish();
 
         let Some(painted) = scene.primitive_bounds.union() else {
@@ -256,6 +263,38 @@ impl Scene {
             effect,
             scene,
         });
+    }
+
+    /// Whether fading each primitive on its own looks the same as fading them all as one,
+    /// because none overlap. Glyphs in one color count as not overlapping, as in browsers.
+    fn fades_apart(&self) -> bool {
+        // Only text layers hold primitives that may overlap without the tree knowing.
+        let text_colors = self.monochrome_sprites.chunk_by(|a, b| a.color == b.color);
+        !self.primitive_bounds.has_overlaps()
+            && text_colors.count() + self.polychrome_sprites.len() <= 1
+            && self.underlines.is_empty()
+            && self.subpixel_sprites.is_empty()
+            && self.surfaces.is_empty()
+            && self.native_views.is_empty()
+            && self.animations.is_empty()
+            && !self.has_effects()
+    }
+
+    /// Inserts what an effect layer that [`Self::fades_apart`] holds, without the layer.
+    fn insert_faded(&mut self, layer: Scene, effect: &LayerEffect) {
+        let mut primitives: Vec<Primitive> = Vec::new();
+        primitives.extend(layer.shadows.into_iter().map(Primitive::Shadow));
+        primitives.extend(layer.quads.into_iter().map(Primitive::Quad));
+        primitives.extend(layer.paths.into_iter().map(Primitive::Path));
+        let glyphs = layer.monochrome_sprites.into_iter();
+        primitives.extend(glyphs.map(Primitive::MonochromeSprite));
+        let images = layer.polychrome_sprites.into_iter();
+        primitives.extend(images.map(Primitive::PolychromeSprite));
+        for primitive in &mut primitives {
+            primitive.fade(effect.opacity, &effect.content_mask);
+        }
+        primitives.retain(|primitive| !primitive.clipped_bounds().is_empty());
+        self.insert_layer_part(&primitives.iter().collect::<Vec<_>>());
     }
 
     fn insert_layer(&mut self, layer: Layer, paint_operations: &[PaintOperation]) {
@@ -778,6 +817,48 @@ impl Primitive {
         clipped_bounds
     }
 
+    /// Multiplies its opacity, if it has one, and clips it to `mask`.
+    fn fade(&mut self, opacity: f32, mask: &ContentMask<ScaledPixels>) {
+        let content_mask = match self {
+            Primitive::Shadow(shadow) => {
+                shadow.color = shadow.color.opacity(opacity);
+                &mut shadow.content_mask
+            }
+            Primitive::Quad(quad) => {
+                quad.background = quad.background.opacity(opacity);
+                quad.border_color = quad.border_color.opacity(opacity);
+                &mut quad.content_mask
+            }
+            Primitive::Path(path) => {
+                path.paint.color = path.paint.color.opacity(opacity);
+                &mut path.paint.content_mask
+            }
+            Primitive::Underline(underline) => {
+                underline.color = underline.color.opacity(opacity);
+                &mut underline.content_mask
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                sprite.color = sprite.color.opacity(opacity);
+                &mut sprite.content_mask
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                sprite.color = sprite.color.opacity(opacity);
+                &mut sprite.content_mask
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.opacity *= opacity;
+                &mut sprite.content_mask
+            }
+            Primitive::BackdropBlur(blur) => {
+                blur.opacity *= opacity;
+                &mut blur.content_mask
+            }
+            Primitive::Surface(surface) => &mut surface.content_mask,
+            Primitive::NativeView(native_view) => &mut native_view.content_mask,
+        };
+        content_mask.bounds = content_mask.bounds.intersect(&mask.bounds);
+    }
+
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -1253,6 +1334,14 @@ pub struct LayerEffect {
     pub content_mask: ContentMask<ScaledPixels>,
 }
 
+impl LayerEffect {
+    fn is_only_opacity(&self) -> bool {
+        self.blur_radius.0 <= 0.
+            && self.color_filter == ColorFilter::default()
+            && self.blend_mode == BlendMode::Normal
+    }
+}
+
 /// Primitives drawn into an offscreen texture, then filtered and composited as one. See
 /// [`Scene::push_effect_layer`].
 pub struct EffectLayer {
@@ -1712,6 +1801,39 @@ mod tests {
         assert_eq!(batch_labels(&mut replayed), labels);
         assert_eq!(replayed.effect_layers[0].bounds, reach);
         assert_eq!(replayed.effect_layers[0].scene.underlines.len(), 1);
+    }
+
+    #[test]
+    fn an_opacity_layer_is_kept_only_if_its_content_overlaps() {
+        let red = |x| Quad {
+            background: crate::red().into(),
+            ..quad(x)
+        };
+        for (second, label) in [(20., "quads (2)"), (5., "effect layers (1)")] {
+            let mut scene = Scene::default();
+            scene.push_effect_layer();
+            scene.insert_primitive(red(0.));
+            scene.insert_primitive(red(second));
+            scene.pop_effect_layer(LayerEffect {
+                blur_radius: ScaledPixels(0.),
+                color_filter: ColorFilter::default(),
+                blend_mode: BlendMode::Normal,
+                opacity: 0.5,
+                content_mask: ContentMask {
+                    bounds: Bounds::from_corners(
+                        point(ScaledPixels(0.), ScaledPixels(0.)),
+                        point(ScaledPixels(100.), ScaledPixels(100.)),
+                    ),
+                },
+            });
+            assert_eq!(batch_labels(&mut scene), [label]);
+            let faded = crate::red().opacity(0.5).into();
+            assert!(scene.quads.iter().all(|quad| quad.background == faded));
+
+            let mut replayed = Scene::default();
+            replayed.replay(0..scene.len(), &scene);
+            assert_eq!(batch_labels(&mut replayed), [label]);
+        }
     }
 
     fn batch_labels(scene: &mut Scene) -> Vec<String> {
