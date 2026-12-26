@@ -23,10 +23,11 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
     warning[contrast] t=0.00s #row-m > text[0] "M"
     ```
 - `gve inspect <scene> --t T` prints the laid-out tree: path, `x,y w×h` in video px of the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners), text, and flags: `offscreen`, `partly-offscreen`, `clipped`, `hidden` (entirely hidden by an `overflow-hidden` ancestor), `truncated`, `overflow`, `zero-size`, `transparent` (opacity 0, or its back faces the viewer under `backface-hidden`), `rotated-clip`. The JSON always has every key: `name`, `text` (`null` when absent), `flags`, `children` (`[]`); siblings are in paint order. `T` must be inside the video.
-- `gve sheet <scene> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]`: by default about 12 frames spread over the video plus each top-level sequence's start; tiles 480 px on their long side. `--at` times must be inside the video. A frame that throws or can't be drawn is an error tile; the sheet is still written, the tile's JSON has an `error` (`message`, `at` as in `check`) and the command exits 1.
+- `gve sheet <scene> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]`: by default about 12 frames spread over the video plus each top-level sequence's start; tiles 480 px on their long side. `--width` is each tile's width, not the sheet's: `--width 400 --cols 4` makes a sheet 1688 px wide. `--at` times must be inside the video. A frame that throws or can't be drawn is an error tile; the sheet is still written, the tile's JSON has an `error` (`message`, `at` as in `check`) and the command exits 1.
 - `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent] [--motion-blur [S]] [--shutter DEG]`: one frame as a PNG. `T` must be inside the video.
 - `gve render <scene> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless] [--preset slow] [--format …] [--motion-blur [S]] [--shutter DEG]`.
-  - `--preset` is any x264 preset (`ultrafast`…`veryslow`, `placebo`): slower gives a smaller mp4 at the same quality.
+  - `--quality` sets x264's constant quality (CRF, lower is better) and preset, the same on Linux and macOS: `draft` CRF 23 `ultrafast`, `standard` (the default) CRF 21 `superfast`, `high` CRF 18 `fast`, `lossless` RGB CRF 0 `ultrafast`. None aims for a bitrate, so the size follows the content.
+  - `--preset` is any x264 preset (`ultrafast`…`veryslow`, `placebo`): slower gives a smaller mp4 at the same quality. The default's `superfast` makes large files: pass `--preset slow` for a long or mostly still video, and keep `draft` for quick looks. 102 s of the templates at 1080p take 42.6 MB by default, 12.2 MB with `--preset slow`, 19.4 MB with `--quality high` and 18.6 MB with `draft`.
   - `--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw`. All but mp4 and raw keep alpha (what the scene doesn't paint is transparent); each writes its own extension, and `png-seq`'s `-o` is a pattern (`out-%05d.png`). `raw` is BGRA bytes. `gve frame --transparent` gives a transparent PNG.
   - It ends with one line of per-frame timings: `frames=… total=…s (… fps) gpu=… | per frame ms: js=… layout+paint=… gpu+readback=… convert=… pipe_write=…`. `gpu` is the adapter and backend (`llvmpipe` means software). `js` and `layout+paint` are what your scene costs: aim for ≤ 3 ms together at 1080p.
   - `--json` also gives the frame size, gve's peak memory (`peak_rss_mb`, not ffmpeg's), what SVGs cost inside `layout_paint` (`svg_parse`, `svg_rasterize`, `svg_convert`, `svg_upload`) and how often their caches hit (`svg`: `lookups` vs `parses`, `raster_lookups` vs `rasters`), and how SVGs drew (`svg_route`; `svg.gpu_draws` SVGs as GPU paths, with `svg_build` and `svg_paint`). SVG markup that changes every frame is parsed and rasterized every frame; static markup moved by `style` transforms is drawn once.
@@ -63,6 +64,8 @@ div[0] 0,0 640×360
 
 Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (`canvas`, `input`, …) throw. The default export also receives `{ t, frame, fps, width, height }` as props; `useVideo()` returns `meta`'s size, fps and duration.
 
+Fragments work, `<>…</>` and `<Fragment key={…}>`, inside an inline `<svg>` too. The exception is directly inside `<Series>` or `<TransitionSeries>`, which throw on anything but their own sequences and transitions (an array from `map` is fine).
+
 `style` overrides classes. Numbers are px, degrees for rotations; `opacity`, `scale*` and `fontWeight` are unitless, `lineHeight` a multiple of the font size, `originX`/`originY` fractions of the box. Keys:
 - Transform: `x`, `y` (translate; `"50%"` is of the element's own size), `translateZ`, `rotate`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `scaleX`, `scaleY`, `originX`, `originY`, `perspective` (px or `"none"`), `perspectiveOrigin` (`"50% 0%"`, `"top left"`), `backfaceVisibility` (`"hidden"`).
 - Media: `objectPosition` (`"30% 20%"`, `"0px 40px"`, `"top left"`), to pan inside an `img` or `video`.
@@ -81,6 +84,7 @@ Every element takes `class` (or `className`), `style`, `id`, `key`. Other tags (
 - **Borders and radius**: `border`, `border-2`, `border-x/y/t/r/b/l-*`, `border-dashed`; a border needs a color class (`border-sky-400`, one color for all sides); `rounded-*` (`xs`…`4xl`, `full`, `[12px]`) per side or corner (`rounded-t-*`, `rounded-tl-*`) and logical (`rounded-s-*`, `rounded-ee-*`).
 - **Color and gradients**: `bg-*`, `text-*`, `border-*` with the Tailwind palette, hex, `rgb()`, `hsl()`, `oklch()`. Linear: `bg-linear-to-r` (any side or corner) or an angle (`bg-linear-45`, `-bg-linear-45`, `bg-linear-[135deg]`) with `from-*`, `via-*`, `to-*` and positions (`from-10%`, `via-30%`); or listed stops, 2 to 4 (`bg-linear-[90deg,#f00,#0f0_30%,#00f]`, `bg-[linear-gradient(to_right,…)]`). Radial: `bg-radial` or `bg-radial-[at_25%_25%]` with the same stops (a glow: `bg-radial from-sky-400/60 to-transparent`), or `bg-[radial-gradient(…)]`. `/srgb` or `/oklab` picks the interpolation (`bg-linear-to-r/srgb`); v3's `bg-gradient-to-*` works too.
 - **Text and fonts**: `text-xs`…`text-9xl` (with `/N` line height: `text-4xl/10`), `text-left|center|right`, `font-thin`…`font-black`, `font-[650]`, `font-sans|serif|mono`, `font-[Inter]` (Inter is bundled; else a family in `fonts/`; quote names that look like weights: `font-['Black']`), `leading-*`, `tracking-*`, `italic`, `underline`, `line-through`, `uppercase`, `lowercase`, `capitalize`, `tabular-nums`, `proportional-nums`, `font-features-['ss01','cv11']`, `[font-feature-settings:'cv11'_0]`, `whitespace-nowrap`, `whitespace-pre-line` (keep the line breaks in text like `{"Build faster\nShip sooner"}`), `whitespace-pre-wrap` (keep line breaks and spaces), `text-balance` (rows of even length, for text of 2 to 6 rows), `truncate`, `text-ellipsis`, `line-clamp-N`.
+- **Line height** is 1.5 times the font size unless you set it, not the font's own as in CSS: a line of `text-[100px]` or `style={{ fontSize: 100 }}` is 150 px tall. The named sizes bring Tailwind's (`text-4xl` 40px, `text-5xl` and up exactly the font size). `leading-*` beats both.
 - **Shadows and effects**: `shadow-2xs`…`shadow-2xl`, `shadow-<color>`, `shadow-xl/20`, `shadow-[0_8px_24px_#0008]`; `text-shadow-2xs`…`text-shadow-lg`, `text-shadow-<color>`, `/opacity`; `opacity-*`; `blur-*` and `backdrop-blur-*` (`xs` 4px … `3xl` 64px, `[10px]`); color filters `brightness-*`, `contrast-*`, `saturate-*` (percent: `brightness-75`, `saturate-150`, `contrast-[1.25]`) and `grayscale` (`grayscale-50`), e.g. to match or dim footage: `<video class="size-full object-cover brightness-75 saturate-50" />`; blend modes `mix-blend-screen` (lightens: highlights, light leaks) and `mix-blend-multiply` (darkens: shadows, tints), `mix-blend-normal` being the default (see **Blend modes** below).
 - **Transforms**: `translate-*`, `rotate-*`, `scale-*`, `scale-x/y-*` (negative too), `origin-*` (`top-left`, `[25%_75%]`), and 3D below.
 
@@ -218,6 +222,44 @@ Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan)
 
 `cuesToWords` estimates: it shares each cue's time among its words by their number of characters, so a highlight can run ahead of or behind the voice inside a cue (never past its ends). Short cues keep it close; a transcriber's word timestamps are exact.
 
+**In 9:16** (1080 px wide) a line holds about 24 characters at `text-7xl`, 18 at `text-8xl` and 13 at `text-9xl`. The default `maxChars` of 32 gives two or three lines; `maxChars={18}` keeps `text-7xl` to one.
+
+**Over images, video and gradients** `check` can't test the contrast. Put a scrim between the footage and `<Captions>`: `<div class="absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-black/90 via-black/60 to-transparent" />`.
+
+**Following SRT cues exactly**: pages ignore cue boundaries. Words of two cues share a page when they fit in `maxChars` and the pause between them is at most `maxGap`, and the page stays up through that pause. To show each cue from its start to its end, give it its own sequence:
+
+```tsx
+import srt from "./subs.srt"
+
+const cues = parseSRT(srt).map(({ start, end, text }) => ({
+  start,
+  length: end - start,
+  words: cuesToWords([{ start: 0, end: end - start, text }]),
+}))
+
+function CueCaptions() {
+  return (
+    <>
+      {cues.map(({ start, length, words }) => (
+        <Sequence name="Cue" from={start} duration={length}>
+          <Captions words={words} maxChars={Infinity} />
+        </Sequence>
+      ))}
+    </>
+  )
+}
+```
+
+**Word timings for generated speech**: use the timestamps your text-to-speech service returns, or run a transcriber on the clip. `whisper intro.wav --word_timestamps True --output_format json` writes `intro.json`:
+
+```tsx
+import intro from "./intro.json"
+
+const words = intro.segments.flatMap((s) => s.words.map(({ word, start, end }) => ({ text: word, start, end })))
+```
+
+A transcriber can mishear: compare the words with your script and correct them in the JSON.
+
 **Narration**: make one voiceover clip per scene, not one for the whole video. `gve probe intro.wav` gives a clip's length, which is that scene's `duration`, so the cuts land exactly between clips and each clip's captions start at 0:
 
 ```tsx
@@ -249,11 +291,29 @@ export default function Video() {
 
 In a `<TransitionSeries>`, add the length of the transition after it to each scene's `duration`, or the next clip starts before this one ends.
 
+**Music under the narration**: put it outside the sequences, so its `t` is the video's. This one drops while a clip speaks, comes back in the pauses and fades out at the end:
+
+```tsx
+const speech = [[1, 4.6], [6, 10.2]] // start and end of each voice clip, in the video's time
+const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const
+
+function Music() {
+  const t = useTime()
+  const { duration } = useVideo()
+  const voice = Math.max(...speech.map(([from, to]) => interpolate(t, [from - 0.3, from, to, to + 0.5], [0, 1, 1, 0], clamp)))
+  const end = interpolate(t, [duration - 1.5, duration], [1, 0], clamp)
+  return <audio src="music.mp3" volume={(0.6 - 0.45 * voice) * end} />
+}
+```
+
+Music shorter than the video goes in a `<Loop>` of its length; compute the volume outside the loop, where `t` doesn't restart.
+
 ## Media
 
 - A `<video>` shows `trimStart + t * playbackRate` of its file, where `t` is the enclosing sequence's time. `gve probe` gives a file's real length.
 - `playbackRate` is constant per clip: for a speed change, cut into two sequences with matching `trimStart`.
-- `volume` is read every frame, so any function of `t` works: fades, ducking music under a voiceover.
+- `volume` is read every frame, so any function of `t` works: fades, ducking music under a voiceover (recipe in **Captions**).
+- `gve render` mixes all audio into one track in the file: 48 kHz stereo, AAC at 192 kb/s in mp4, PCM in mov, Opus in webm; gif, png-seq and raw have none. Volumes add up; a mix over full scale is soft-clipped, with a warning that says by how much.
 - Give two copies of the same file in one sequence different `key`s.
 - Images and video frames are cheap to draw.
 
@@ -276,7 +336,20 @@ The series share one axis, with a legend above it and each line's last value at 
 
 `Counter` keeps the final value's width and decimals, so nothing around it moves; `mode="roll"` is an odometer. `Callout` coordinates are px in the positioned parent. Helpers: `formatNumber`, `formatAs`, `axisLabels`, `ticks`, `scaleLinear`, `tokenize`.
 
-For a chart the kit doesn't have, three of them make the axes. `ticks(min, max, count = 5)` gives about `count` round values that cover the range, so its first and last are the axis' ends. `scaleLinear(domain, range)` returns a function from values to px (it doesn't clamp). `axisLabels(ticks, format)` prints the ticks with one unit and enough decimals to tell them apart.
+**Timing**, in seconds from the sequence's start plus `delay` (which all but `LowerThird` and `Background` take):
+
+| Component | By default |
+|---|---|
+| `TitleCard` | Lines start 0.15 apart and rise for 0.8. |
+| `LowerThird` | Wipes in for 0.6 and out for the sequence's last 0.6. |
+| `KineticText` | A word every 0.08 or a letter every 0.03 (`stagger`), 0.6 each. |
+| `LogoReveal`, `Callout` | Done after 1.35 and 0.9. |
+| `Counter`, `LineChart` | `duration` 1.5 and 2. |
+| `BarChart` | `duration` 0.9 for each bar, 0.12 apart (`stagger`). |
+| `CodeBlock` | All there; `typewriter` types 30 characters a second, `typewriter={50}` 50. |
+| `ProgressBar` | Fills over the whole video's length: in a sequence, pass that sequence's `duration`. A `value` from 0 to 1 sets it by hand. |
+
+For a chart the kit doesn't have, three of the helpers make the axes. `ticks(min, max, count = 5)` gives about `count` round values that cover the range, so its first and last are the axis' ends. `scaleLinear(domain, range)` returns a function from values to px (it doesn't clamp). `axisLabels(ticks, format)` prints the ticks with one unit and enough decimals to tell them apart.
 
 ```tsx
 const data = [{ x: 1, y: 420 }, { x: 2.5, y: 910 }, { x: 4, y: 1340 }, { x: 6, y: 2280 }]
@@ -354,6 +427,35 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 - `t` in seconds, `x`/`y` in video px. `element` is the path `inspect` and `check` print (`#id` or `div[0] > text[1]`) and `text` that element's text when it has some; both are left out for a pin on empty space.
 - `status` is `open` (the default when missing) or `done`; `check` lists only open notes. The agent sets `done` and a one-line `reply`; the user accepts a done note (it's removed) or reopens it (the reply stays).
 - Keep fields you don't know when editing the file; newer versions add more.
+
+## Coming from a web page
+
+A CSS animation becomes an `interpolate` from its delay to its delay plus duration:
+
+```tsx
+// .badge { animation: rise 0.6s ease-out 0.2s both, pulse 2s ease-in-out -0.5s infinite alternate }
+// @keyframes rise { from { opacity: 0; translate: 0 40px } }
+// @keyframes pulse { to { scale: 1.1 } }
+function Badge() {
+  const t = useTime()
+  const rise = interpolate(t, [0.2, 0.8], [0, 1], {
+    easing: Easing.bezier(0, 0, 0.58, 1),
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  })
+  const cycle = ((t + 0.5) / 2) % 2 // 0 to 2: there and back; the negative delay starts it 0.5 s in
+  const pulse = Easing.bezier(0.42, 0, 0.58, 1)(cycle < 1 ? cycle : 2 - cycle)
+  return <div class="p-4 bg-sky-700 text-4xl text-white" style={{ opacity: rise, y: (1 - rise) * 40, scale: 1 + 0.1 * pulse }}>New</div>
+}
+```
+
+- **Fill**: `both` and `forwards` hold the last value, so clamp. With `forwards` alone the element has its own style until the delay is over: `t < 0.2 ? 1 : …`.
+- **Repeats**: `infinite` without `alternate` is `(t / 2) % 1`.
+- **Curves**: `ease` is `Easing.bezier(0.25, 0.1, 0.25, 1)`, `ease-in` `(0.42, 0, 1, 1)`, `ease-out` `(0, 0, 0.58, 1)`, `ease-in-out` `(0.42, 0, 0.58, 1)`. `Easing.ease` is CSS's `ease-in`, not its `ease`.
+- **More keyframes** are more stops: 0%, 50% and 100% of 2 s are `interpolate(t, [0, 1, 2], [0, 300, 100], …)`. The easing applies between each two stops, as in CSS.
+- **Fonts**: system fonts aren't used. Copy the files into `fonts/`; `.ttc` collections aren't read, so split them into `.ttf` files first.
+- **Line height**: where the page sets none, browsers use the font's own (Georgia about 1.14) and GVE 1.5, which puts text lower. Add it: `leading-[1.14]`.
+- **Boxes**: padding and borders count inside `w-*` and `h-*` (`box-sizing: border-box`). `h1`, `p`, `ul` and the rest have no margins, sizes or bullets of their own.
 
 ## Coming from Remotion
 
