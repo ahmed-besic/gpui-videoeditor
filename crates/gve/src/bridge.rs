@@ -787,6 +787,7 @@ impl<'a> Bridge<'a> {
             style.max_size.width.get_or_insert(relative(1.).into());
         }
         transform_style(&mut style, transform);
+        style.group_opacity = Some(true);
 
         let flow = match style.display {
             Some(Display::None) => return None,
@@ -1177,14 +1178,12 @@ impl gpui::Element for MediaContent {
                 None => return,
             },
             Media::Vector(vector) => {
-                // As GPU paths (#82), unless corners are rounded, the transformation does more
-                // than move it (its gradients would stay put), or it's translucent (each path
-                // would fade on its own, showing the ones under it).
+                // As GPU paths (#82), unless corners are rounded or the transformation does more
+                // than move it (its gradients would stay put).
                 let moved = window.element_transformation();
                 let plain = moved.is_affine()
                     && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
-                    && self.radii == Corners::default()
-                    && window.element_opacity() == 1.;
+                    && self.radii == Corners::default();
                 // Into whole device pixels, where GPUI paints the raster: halves round toward
                 // zero, as in GPUI's `round_to_device_pixel`.
                 let scale = window.scale_factor();

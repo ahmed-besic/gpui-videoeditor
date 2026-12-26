@@ -2204,6 +2204,66 @@ mod tests {
     }
 
     #[test]
+    fn should_fade_an_element_and_its_children_as_one() {
+        // Given 16 px cells on white, each with a faded element whose opaque blue child covers
+        // its black background and a red child, and the color at the cell's center, as BGR,
+        let faded = |class: &str| {
+            format!(
+                r#"<div class="size-full relative bg-black {class}">
+                  <div class="absolute inset-0 bg-[#ff0000]" />
+                  <div class="absolute inset-0 bg-[#0000ff]" />
+                </div>"#
+            )
+        };
+        let (half, quarter, white) = ([255, 128, 128], [255, 191, 191], [255; 3]);
+        let cases = [
+            (faded("opacity-50"), half),
+            (faded("opacity-50 rotate-45 shadow-xl"), half),
+            // an element that is faded inside a faded one fades twice
+            (format!(r#"<div class="size-full opacity-50">{}</div>"#, faded("opacity-50")), quarter),
+            // children that reach out of the faded element are drawn there too
+            (format!(r#"<div class="size-1 opacity-50"><div class="size-4">{}</div></div>"#, faded("")), half),
+            // an ancestor's clip applies, with overlapping children and with a single one
+            (format!(r#"<div class="size-1 overflow-hidden"><div class="size-4">{}</div></div>"#, faded("opacity-50")), white),
+            (r#"<div class="size-1 overflow-hidden"><div class="size-4 bg-black opacity-50" /></div>"#.into(), white),
+            // a blend mode inside stays inside: blue × white, not blue × the red behind
+            (
+                r#"<div class="size-full bg-[#ff0000]"><div class="size-full bg-white opacity-50">
+                  <div class="size-full bg-[#0000ff] mix-blend-multiply" />
+                </div></div>"#
+                    .into(),
+                [128, 0, 128],
+            ),
+        ];
+        let columns = cases.len();
+        let width = 16 * columns;
+        let cells: String = (cases.iter())
+            .map(|(cell, _)| format!(r#"<div class="size-4 overflow-hidden">{cell}</div>"#))
+            .collect();
+        let scene = scene(
+            "group-opacity",
+            &format!(
+                r#"export const meta = {{ width: {width}, height: 16, fps: 30, duration: 1 }};
+                export default function Video() {{
+                  return <div class="size-full flex bg-white">{cells}</div>
+                }}"#
+            ),
+        );
+
+        // when the frame is rendered,
+        let frame = renderer(&scene)
+            .render_frame(scene.frame(0.).unwrap())
+            .unwrap();
+
+        // then each cell has the browser's color, within rounding.
+        for (i, (cell, expected)) in cases.into_iter().enumerate() {
+            let pixel = &frame.as_bytes()[(8 * width + 16 * i + 8) * 4..][..3];
+            let close = pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(close, "{pixel:?}, not {expected:?}: {cell}");
+        }
+    }
+
+    #[test]
     fn should_recolor_filtered_elements_like_a_browser() {
         // Given 16 px boxes on black, each with color filters, which browsers clamp to 0..1
         // after every step,
