@@ -296,6 +296,10 @@ pub struct Style {
     /// The opacity of this element
     pub opacity: Option<f32>,
 
+    /// Fades this element and its children composited as one, like CSS `opacity`, rather than
+    /// each on its own. Only the wgpu renderer draws the effect layers this needs.
+    pub group_opacity: bool,
+
     /// Blurs what is behind this element within its rounded box, like CSS
     /// `backdrop-filter: blur()`: the Gaussian's standard deviation. Zero for none.
     pub backdrop_blur: Pixels,
@@ -981,6 +985,7 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            group_opacity: false,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,
             color_filter: ColorFilter::default(),
