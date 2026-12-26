@@ -266,7 +266,8 @@ impl Scene {
     }
 
     /// Whether fading each primitive on its own looks the same as fading them all as one,
-    /// because none overlap. Glyphs in one color count as not overlapping, as in browsers.
+    /// because none overlap. Glyphs in one color count as not overlapping, so that plain text
+    /// fades without a layer: where very tight tracking or leading crosses them, it shows.
     fn fades_apart(&self) -> bool {
         // Only text layers hold primitives that may overlap without the tree knowing.
         let text_colors = self.monochrome_sprites.chunk_by(|a, b| a.color == b.color);
