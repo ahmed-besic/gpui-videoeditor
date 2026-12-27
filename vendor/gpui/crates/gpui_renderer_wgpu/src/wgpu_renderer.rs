@@ -6,15 +6,15 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, DevicePixels, EffectLayer,
-    GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
-    quad_depth, quad_depth_scale,
+    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, ContentMask, DevicePixels,
+    EffectLayer, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size,
+    get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -390,19 +390,47 @@ fn offscreen_batch(batch: &PrimitiveBatch) -> OffscreenBatch {
     }
 }
 
-/// Drawable effect layers of a batch.
-fn drawable_effect_layers<'a>(
-    scene: &'a Scene,
-    range: Range<usize>,
+/// Effect layers that are drawn offscreen as one, each with the pixels it covers.
+type EffectLayerRun<'a> = SmallVec<[([i32; 4], &'a EffectLayer); 4]>;
+
+/// Partitions a batch's drawable effect layers into runs, so each run costs only one
+/// render-pass break. Layers that only fade what's in them share a run if they don't overlap;
+/// a layer is always in a later run than those it overlaps that are below it.
+fn effect_layer_runs(
+    layers: &[EffectLayer],
     size: Size<DevicePixels>,
-) -> impl Iterator<Item = &'a EffectLayer> + use<'a> {
-    scene.effect_layers[range].iter().filter(move |layer| {
-        pixel_region(
-            layer.bounds.intersect(&layer.effect.content_mask.bounds),
-            size,
-        )
-        .is_some()
-    })
+) -> SmallVec<[EffectLayerRun<'_>; 2]> {
+    let can_share =
+        |layer: &EffectLayer| layer.effect.is_only_opacity() && !layer.scene.has_effects();
+    let mut runs: SmallVec<[EffectLayerRun<'_>; 2]> = SmallVec::new();
+    for layer in layers {
+        let visible = layer.bounds.intersect(&layer.effect.content_mask.bounds);
+        let (Some(_), Some(region)) = (
+            pixel_region(visible, size),
+            pixel_region(layer.bounds, size),
+        ) else {
+            continue;
+        };
+        let first = runs
+            .iter()
+            .rposition(|run| run.iter().any(|(below, _)| regions_overlap(region, *below)))
+            .map_or(0, |last_below| last_below + 1);
+        match runs[first..]
+            .iter_mut()
+            .find(|run| can_share(layer) && can_share(run[0].1))
+        {
+            Some(run) => run.push((region, layer)),
+            None => runs.push(smallvec![(region, layer)]),
+        }
+    }
+    runs
+}
+
+fn region_bounds([left, top, right, bottom]: [i32; 4]) -> Bounds<ScaledPixels> {
+    Bounds::from_corners(
+        gpui::point(ScaledPixels(left as f32), ScaledPixels(top as f32)),
+        gpui::point(ScaledPixels(right as f32), ScaledPixels(bottom as f32)),
+    )
 }
 
 /// The bounds of a backdrop blur's transformed box, which it reads.
@@ -2056,15 +2084,15 @@ impl WgpuRendererCore {
                 PrimitiveBatch::EffectLayers(_) | PrimitiveBatch::BackdropBlurs(_) => {}
             }
 
-            // Each effect layer or non-overlapping run of backdrop blurs ends the pass to draw
+            // Each non-overlapping run of effect layers or backdrop blurs ends the pass to draw
             // offscreen, then is composited at the start of the next, after its share of opaque
             // quads.
             match batch_copy {
                 OffscreenBatch::Layers(range) if can_draw_layers => {
-                    for layer in drawable_effect_layers(scene, range, size) {
+                    for run in effect_layer_runs(&scene.effect_layers[range], size) {
                         Self::end_pass(pass, queries);
-                        let composite =
-                            self.draw_effect_layer(encoder, frame, queries, layer, size, nesting)?;
+                        let composite = self
+                            .draw_effect_layer_run(encoder, frame, queries, &run, size, nesting)?;
                         pass_index += 1;
                         pass = self.begin_scene_pass(
                             encoder,
@@ -2088,7 +2116,9 @@ impl WgpuRendererCore {
                             minimum_depth,
                             maximum_depth,
                         );
-                        self.draw_blur_composite(&composite, layer.effect.blend_mode, &mut pass)?;
+                        // Layers that share a run all blend normally.
+                        let blend_mode = run[0].1.effect.blend_mode;
+                        self.draw_blur_composite(&composite, blend_mode, &mut pass)?;
                     }
                 }
                 OffscreenBatch::Backdrops(range) if can_blur => {
@@ -2196,7 +2226,8 @@ impl WgpuRendererCore {
             && target.usage().contains(wgpu::TextureUsages::COPY_SRC)
     }
 
-    /// How many quads are drawn before each backdrop blur run and effect layer that ends a pass.
+    /// How many quads are drawn before each run of backdrop blurs or effect layers that ends a
+    /// pass.
     fn pass_end_quad_cursors(
         scene: &Scene,
         can_blur: bool,
@@ -2214,7 +2245,7 @@ impl WgpuRendererCore {
             }
             let breaks = match offscreen_batch(&batch) {
                 OffscreenBatch::Layers(range) if can_draw_layers => {
-                    drawable_effect_layers(scene, range, size).count()
+                    effect_layer_runs(&scene.effect_layers[range], size).len()
                 }
                 OffscreenBatch::Backdrops(range) if can_blur => {
                     backdrop_blur_runs(&scene.backdrop_blurs[range], size).len()
@@ -2226,20 +2257,31 @@ impl WgpuRendererCore {
         cursors
     }
 
-    /// Draws an effect layer's scene into the offscreen texture for its nesting, and blurs
-    /// it, returning what composites it. See `offscreen_items` for when it's drawn.
-    fn draw_effect_layer(
+    /// Draws the scenes of a run of effect layers, merged into one, into the offscreen texture
+    /// for their nesting, and blurs them, returning what composites them.
+    fn draw_effect_layer_run(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &mut FrameEncoder,
         queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
-        layer: &EffectLayer,
+        run: &EffectLayerRun<'_>,
         size: Size<DevicePixels>,
         nesting: usize,
     ) -> Result<BlurDraw> {
-        let [left, top, right, bottom] =
-            pixel_region(layer.bounds, size).context("effect layer off the target")?;
-        let scene = &layer.scene;
+        let merged;
+        let scene = if let [(_, only)] = run.as_slice() {
+            &only.scene
+        } else {
+            let mut scene = Scene::default();
+            for (region, layer) in run {
+                // Antialiasing can reach past the layer's pixels, into another's.
+                let bounds = region_bounds(*region);
+                scene.append_apart(&layer.scene, &ContentMask { bounds });
+            }
+            scene.finish();
+            merged = scene;
+            &merged
+        };
         let bindings = self.write_scene_instances(scene, &mut frame.instance_offset)?;
         let globals = self.scene_globals(scene, &bindings, size);
         let globals = self.layer_globals(frame.layers_drawn, &globals);
@@ -2268,59 +2310,62 @@ impl WgpuRendererCore {
         )?;
 
         let root_globals = self.resources().globals_bind_group.clone();
-        let (image, region_origin, region_size, level_scale) = if layer.effect.blur_radius.0 > 0. {
-            let blurred = self.encode_blur(
-                encoder,
-                &mut frame.instance_offset,
-                queries,
-                &root_globals,
-                &texture.view,
-                [left, top],
-                [right - left, bottom - top],
-                layer.effect.blur_radius.0,
-                // Where the target cut the layer off, what's past its edge is drawn as a
-                // reflection of what's before it, rather than nothing, so an oversized blurred
-                // background doesn't fade at the frame's edges.
-                mirrored_edges([
-                    layer.bounds.left().0 < 0.,
-                    layer.bounds.top().0 < 0.,
-                    layer.bounds.right().0 > size.width.0 as f32,
-                    layer.bounds.bottom().0 > size.height.0 as f32,
-                ]),
-            )?;
-            (blurred.view, [left, top], blurred.size, blurred.scale)
-        } else {
-            (texture.view, [0, 0], [size.width.0, size.height.0], 1.)
-        };
-        let region = Bounds::from_corners(
-            gpui::point(ScaledPixels(left as f32), ScaledPixels(top as f32)),
-            gpui::point(ScaledPixels(right as f32), ScaledPixels(bottom as f32)),
-        );
-        let composite = BlurComposite {
-            bounds: bounds_array(region),
-            content_mask: bounds_array(layer.effect.content_mask.bounds),
-            corner_radii: [0.; 4],
-            rotation_scale: [[1., 0.], [0., 1.]],
-            translation: [0., 0.],
-            perspective: [0., 0.],
-            w: 1.,
-            pad: 0.,
-            region_origin: region_origin.map(|side| side as f32),
-            region_size: region_size.map(|side| side as f32),
-            level_scale,
-            opacity: layer.effect.opacity,
-            atlas_origin: [0., 0.],
-            pad2: [0.; 2],
-            color_filter: layer.effect.color_filter.amounts(),
-        };
+        let mut image = texture.view.clone();
+        let mut composites: SmallVec<[BlurComposite; 4]> = SmallVec::new();
+        for &(region, layer) in run {
+            let [left, top, right, bottom] = region;
+            let (region_origin, region_size, level_scale) = if layer.effect.blur_radius.0 > 0. {
+                let blurred = self.encode_blur(
+                    encoder,
+                    &mut frame.instance_offset,
+                    queries,
+                    &root_globals,
+                    &texture.view,
+                    [left, top],
+                    [right - left, bottom - top],
+                    layer.effect.blur_radius.0,
+                    // Where the target cut the layer off, what's past its edge is drawn as a
+                    // reflection of what's before it, rather than nothing, so an oversized
+                    // blurred background doesn't fade at the frame's edges.
+                    mirrored_edges([
+                        layer.bounds.left().0 < 0.,
+                        layer.bounds.top().0 < 0.,
+                        layer.bounds.right().0 > size.width.0 as f32,
+                        layer.bounds.bottom().0 > size.height.0 as f32,
+                    ]),
+                )?;
+                // A blurred layer is alone in its run.
+                image = blurred.view;
+                ([left, top], blurred.size, blurred.scale)
+            } else {
+                ([0, 0], [size.width.0, size.height.0], 1.)
+            };
+            composites.push(BlurComposite {
+                bounds: bounds_array(region_bounds(region)),
+                content_mask: bounds_array(layer.effect.content_mask.bounds),
+                corner_radii: [0.; 4],
+                rotation_scale: [[1., 0.], [0., 1.]],
+                translation: [0., 0.],
+                perspective: [0., 0.],
+                w: 1.,
+                pad: 0.,
+                region_origin: region_origin.map(|side| side as f32),
+                region_size: region_size.map(|side| side as f32),
+                level_scale,
+                opacity: layer.effect.opacity,
+                atlas_origin: [0., 0.],
+                pad2: [0.; 2],
+                color_filter: layer.effect.color_filter.amounts(),
+            });
+        }
         Ok(BlurDraw {
             composite: self.write_instance_binding(
                 "layer_composite_bind_group",
                 &mut frame.instance_offset,
-                &[composite],
+                &composites,
             )?,
             image: self.create_texture_bind_group("layer_image_bind_group", &image),
-            count: 1,
+            count: composites.len() as u32,
         })
     }
 
@@ -4275,8 +4320,8 @@ impl RenderingParameters {
 mod tests {
     use super::*;
     use gpui::{
-        BorderStyle, ColorSpace, ContentMask, Corners, Edges, Hsla, MonochromeSprite, PathCurve,
-        PathPaint, PathTile, Point, PolychromeSprite, Quad, Shadow, Size, SubpixelSprite,
+        BorderStyle, ColorSpace, Corners, Edges, Hsla, MonochromeSprite, PathCurve, PathPaint,
+        PathTile, Point, PolychromeSprite, Quad, Shadow, Size, SubpixelSprite,
         TransformationMatrix, Underline, linear_color_stop, linear_gradient,
     };
     #[cfg(target_os = "linux")]
@@ -4489,6 +4534,112 @@ mod tests {
                 // The squares' overlap is no darker: the layer is composited as one.
                 let overlap = rgb(&image, 58, 26)[1];
                 assert!(overlap.abs_diff(128) <= 2, "{overlap}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Faded boxes on white, each a layer of two overlapping quads. The first and third overlap
+    /// nothing below them, so they're drawn offscreen together, and so are the second and
+    /// fourth, each over the one before it. The fifth overlaps boxes of both, so it's drawn
+    /// after them. A black square is painted over the fourth, and the last box over the square.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn faded_layers_drawn_together_keep_their_opacity_and_place() -> anyhow::Result<()> {
+        let mut scene = Scene::default();
+        let target = solid_quad(0., 0., 72., 16., gpui::white());
+        scene.insert_primitive(target);
+        let faded_box = |scene: &mut Scene, x: f32, color: Hsla, opacity: f32| {
+            scene.push_effect_layer();
+            scene.insert_primitive(solid_quad(x, 0., 16., 16., gpui::green()));
+            scene.insert_primitive(solid_quad(x, 0., 16., 16., color));
+            scene.pop_effect_layer(gpui::LayerEffect {
+                blur_radius: 0f32.into(),
+                color_filter: ColorFilter::default(),
+                blend_mode: BlendMode::Normal,
+                opacity,
+                content_mask: target.content_mask,
+            });
+        };
+        faded_box(&mut scene, 0., gpui::black(), 0.5);
+        faded_box(&mut scene, 8., gpui::red(), 0.5);
+        faded_box(&mut scene, 24., gpui::blue(), 0.25);
+        faded_box(&mut scene, 32., gpui::red(), 0.5);
+        faded_box(&mut scene, 14., gpui::black(), 0.5);
+        scene.insert_primitive(solid_quad(44., 0., 12., 16., gpui::black()));
+        faded_box(&mut scene, 52., gpui::red(), 0.5);
+        scene.finish();
+
+        let size = device_size(72, 16);
+        let image = WgpuHeadlessRenderer::new()?.render_scene_to_image(&scene, size)?;
+        for (x, expected) in [
+            (4, [128, 128, 128]),
+            (12, [192, 64, 64]),
+            (20, [128, 64, 64]),
+            (28, [96, 96, 128]),
+            (36, [223, 96, 128]),
+            (42, [255, 128, 128]),
+            (48, [0, 0, 0]),
+            (54, [128, 0, 0]),
+            (62, [255, 128, 128]),
+        ] {
+            let color = rgb(&image, x, 8);
+            let close = color.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(close, "at {x}: {color:?}, not {expected:?}");
+        }
+        let passes_ended = WgpuRendererCore::pass_end_quad_cursors(&scene, true, true, size);
+        assert_eq!(passes_ended.len(), 4);
+        Ok(())
+    }
+
+    /// A layer's sheared quad, antialiased past the layer's bounds, doesn't show in the
+    /// transparent middle of the layer that starts where those end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn faded_layers_drawn_together_stay_out_of_each_other() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let target = solid_quad(0., 0., 160., 64., gpui::white());
+        let content_mask = target.content_mask;
+        let fade = |scene: &mut Scene, quads: [Quad; 3]| {
+            scene.push_effect_layer();
+            for quad in quads {
+                scene.insert_primitive(Quad {
+                    content_mask,
+                    ..quad
+                });
+            }
+            scene.pop_effect_layer(gpui::LayerEffect {
+                blur_radius: 0f32.into(),
+                color_filter: ColorFilter::default(),
+                blend_mode: BlendMode::Normal,
+                opacity: 0.9,
+                content_mask,
+            });
+        };
+        for degrees in (5..90).step_by(5) {
+            let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+            // Rotated, then three times as wide, with its right corner at 119.99.
+            let mut transformation = TransformationMatrix::unit();
+            transformation.rotation_scale = [[3. * cos, -3. * sin], [sin, cos]];
+            transformation.translation = [119.99 - 3. * (15. * cos + 12. * sin), 32.];
+            let sheared = Quad {
+                transformation,
+                ..solid_quad(-15., -12., 30., 24., gpui::black())
+            };
+            let top = solid_quad(120., 0., 40., 2., gpui::blue());
+            let bottom = solid_quad(120., 62., 40., 2., gpui::blue());
+            let mut scene = Scene::default();
+            scene.insert_primitive(target);
+            fade(&mut scene, [sheared; 3]);
+            fade(&mut scene, [top, top, bottom]);
+            scene.finish();
+            let size = device_size(160, 64);
+            let ends = WgpuRendererCore::pass_end_quad_cursors(&scene, true, true, size);
+            assert_eq!(ends.len(), 1, "the layers are drawn together");
+
+            let image = renderer.render_scene_to_image(&scene, size)?;
+            for y in 2..62 {
+                assert_eq!(rgb(&image, 120, y), [255; 3], "{degrees} degrees, y {y}");
             }
         }
         Ok(())
