@@ -53,7 +53,7 @@ pub enum Problem {
     Asset,
     /// A sequence that starts after the video ends.
     Sequence,
-    /// The same time rendered twice gives different trees.
+    /// The same time rendered twice gives different trees, or fails the second time.
     Nondeterminism,
     PlaybackRate,
     RotatedClip,
@@ -392,15 +392,8 @@ impl Pass {
         let tree = match scene.frame(t) {
             Ok(tree) => tree,
             Err(e) => {
-                // The item has the time: drop the `frame(t=…): ` context, so one error at many
-                // times is one item.
-                let message = format!("{e:#}");
-                let message = match message.split_once("): ") {
-                    Some((head, rest)) if head.starts_with("frame(t=") => rest.to_owned(),
-                    _ => message,
-                };
-                self.items
-                    .push(Problem::Runtime, Some(t), location(&message), message);
+                let (at, message) = frame_error(&e);
+                self.items.push(Problem::Runtime, Some(t), at, message);
                 return None;
             }
         };
@@ -868,30 +861,52 @@ impl Pass {
         fresh.collect_warnings();
         let mut trees = std::mem::take(&mut self.trees);
         trees.sort_by_key(|(frame, _)| std::cmp::Reverse(*frame));
-        let mut differing = trees.iter().filter_map(|(frame, tree)| {
+        const WHY: &str = "; frames may render in any order, in parallel";
+        let mut differing = Vec::new();
+        let mut failing = Vec::new();
+        for (frame, tree) in &trees {
             let t = f64::from(*frame) / self.meta.fps;
-            let again = fresh.frame(t).ok()?;
-            let mut path = match tree {
-                Node::Element(e) => format!("{}[0]", tag(&e.kind)),
-                Node::Text(_) => "text[0]".into(),
+            match fresh.frame(t) {
+                Ok(again) if again == *tree => {}
+                Ok(again) => {
+                    let mut path = match tree {
+                        Node::Element(e) => format!("{}[0]", tag(&e.kind)),
+                        Node::Text(_) => "text[0]".into(),
+                    };
+                    let (path, what) = difference(tree, &again, &mut path).unwrap_or_default();
+                    let at = Some(path).filter(|p| !p.is_empty());
+                    differing.push((t, at, format!("{what}{WHY}")));
+                }
+                Err(e) => {
+                    let (at, message) = frame_error(&e);
+                    // Already an item when the first pass hit it too, at another time.
+                    let known = |i: &Item| {
+                        i.kind == Problem::Runtime
+                            && i.at == at
+                            && i.message.lines().next() == message.lines().next()
+                    };
+                    if !self.items.items.iter().any(known) {
+                        failing.push((t, at, format!("{WHY}\n{message}")));
+                    }
+                }
+            }
+        }
+        // One item: an error over a difference, since it names a source line.
+        let (outcome, found) = match failing.is_empty() {
+            true => ("gives a different frame", differing),
+            false => ("fails", failing),
+        };
+        let others = found.len().saturating_sub(1);
+        if let Some((t, at, what)) = found.into_iter().next() {
+            let more = match others {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
             };
-            (&again != tree).then(|| (t, difference(tree, &again, &mut path)))
-        });
-        if let Some((t, at)) = differing.next() {
-            let others = differing.count();
-            let (path, what) = at.unwrap_or_default();
             self.items.push(
                 Problem::Nondeterminism,
                 Some(t),
-                Some(path).filter(|p| !p.is_empty()),
-                format!(
-                    "rendering {t:.2}s again in a fresh scene gives a different frame{}{what}; \
-                     frames may render in any order, in parallel",
-                    match others {
-                        0 => String::new(),
-                        n => format!(" (and {n} more of the sampled times)"),
-                    }
-                ),
+                at,
+                format!("rendering the sampled times in reverse {outcome} at {t:.2}s{more}{what}"),
             );
         }
     }
@@ -1013,6 +1028,17 @@ pub(crate) fn location(message: &str) -> Option<String> {
         (head.len() == 3 && parts.next().is_some() && is_location(&head.join(":")))
             .then(|| head.join(":"))
     })
+}
+
+/// Where a frame's error points, and its message without the `frame(t=…): ` context: the item has
+/// the time, so one error at many times is one item.
+fn frame_error(e: &anyhow::Error) -> (Option<String>, String) {
+    let message = format!("{e:#}");
+    let message = match message.split_once("): ") {
+        Some((head, rest)) if head.starts_with("frame(t=") => rest.to_owned(),
+        _ => message,
+    };
+    (location(&message), message)
 }
 
 /// The fix when an error's first line says a `gve` export isn't defined.
