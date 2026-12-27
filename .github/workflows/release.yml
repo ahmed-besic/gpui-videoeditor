@@ -1,5 +1,6 @@
 # Builds, smoke-tests and packages gve for each platform. A `v*` tag push also uploads
-# the packages to that tag's GitHub release (create the release, draft or not, first).
+# the packages to that tag's GitHub release. Create it as a draft first and publish it once the
+# packages are up: `gve update` looks for them as soon as a release is the latest.
 name: Release
 
 on:
@@ -15,6 +16,8 @@ env:
   # BtbN's static GPL builds (Linux and Windows). Ubuntu 22.04's ffmpeg is 4.4; gve needs 7+.
   FFMPEG_LINUX: ffmpeg-n8.1-latest-linux64-gpl-8.1
   FFMPEG_WINDOWS: ffmpeg-n8.1-latest-win64-gpl-8.1
+  # The smoke test runs the gve it built.
+  GVE_NO_UPDATE: 1
 
 jobs:
   build:
@@ -68,7 +71,10 @@ jobs:
           cygpath -w "$PWD/$FFMPEG_WINDOWS/bin" >> "$GITHUB_PATH"
 
       - name: Build
-        run: cargo build --release --locked -p gve
+        run: |
+          # Turns on `gve update`, and names the package it downloads.
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then export GVE_RELEASE_TARGET=${{ matrix.target }}; fi
+          cargo build --release --locked -p gve
 
       - name: Strip
         if: runner.os != 'Windows'

@@ -40,6 +40,7 @@ my-video/
 | `gve studio <scene>` | A live-reloading preview window with a timeline, for a person: it runs until closed and shows errors in its window. Look for yourself with `check`, `sheet` and `frame`. |
 | `gve probe <media>` | A media file's duration, size, fps and audio: for timing cuts. |
 | `gve types [-o gve.d.ts]` | Writes the declarations again (after updating `gve`). |
+| `gve update` | Installs the newest release. `gve new` does this by itself; other commands only say when there is one. A new version can change how a video looks, so finish the video you're on first. |
 
 Every command takes `--json` and `--help`. Times are seconds (`2.5` or `2.5s`).
 

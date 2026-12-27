@@ -178,6 +178,10 @@ cd gve-v0.1.2-aarch64-macos
 
 The binaries aren't code-signed. On macOS, if you downloaded with a browser, run `xattr -d com.apple.quarantine gve` once. On Windows, SmartScreen may warn about an unknown publisher (More info → Run anyway).
 
+### Updating
+
+`gve update` installs the newest release in place of the one you have. `gve new` does it by itself, so each project starts on the newest version. Other commands only tell you when there's a new release (at most once a day), because a new version can change how an existing video looks. `GVE_NO_UPDATE=1` turns off both. Versions up to 0.1.2 don't have this: download the next one by hand.
+
 ### Build from source
 
 Requirements: Rust (rustup installs the version pinned in `rust-toolchain.toml`), ffmpeg 7+, and macOS, Windows, or Linux with a Vulkan driver.
@@ -205,6 +209,7 @@ gve render <scene.tsx> -o out.mp4     render (--range, --quality, --format, --mo
 gve studio <scene.tsx>                live preview
 gve probe <media>                     media info
 gve types                             TypeScript declarations for the gve library
+gve update                            install the newest release
 ```
 
 Every command takes `--json` for machine-readable output.
