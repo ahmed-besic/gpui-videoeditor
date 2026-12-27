@@ -4541,8 +4541,8 @@ mod tests {
 
     /// Faded boxes on white, each a layer of two overlapping quads. The first and third overlap
     /// nothing below them, so they're drawn offscreen together, and so are the second and
-    /// fourth, each over the one before it. A black square is painted over the fourth, and the
-    /// last box over the square.
+    /// fourth, each over the one before it. The fifth overlaps boxes of both, so it's drawn
+    /// after them. A black square is painted over the fourth, and the last box over the square.
     #[cfg(target_os = "linux")]
     #[test]
     fn faded_layers_drawn_together_keep_their_opacity_and_place() -> anyhow::Result<()> {
@@ -4565,6 +4565,7 @@ mod tests {
         faded_box(&mut scene, 8., gpui::red(), 0.5);
         faded_box(&mut scene, 24., gpui::blue(), 0.25);
         faded_box(&mut scene, 32., gpui::red(), 0.5);
+        faded_box(&mut scene, 14., gpui::black(), 0.5);
         scene.insert_primitive(solid_quad(44., 0., 12., 16., gpui::black()));
         faded_box(&mut scene, 52., gpui::red(), 0.5);
         scene.finish();
@@ -4574,8 +4575,8 @@ mod tests {
         for (x, expected) in [
             (4, [128, 128, 128]),
             (12, [192, 64, 64]),
-            (20, [255, 128, 128]),
-            (28, [191, 191, 255]),
+            (20, [128, 64, 64]),
+            (28, [96, 96, 128]),
             (36, [223, 96, 128]),
             (42, [255, 128, 128]),
             (48, [0, 0, 0]),
@@ -4587,7 +4588,7 @@ mod tests {
             assert!(close, "at {x}: {color:?}, not {expected:?}");
         }
         let passes_ended = WgpuRendererCore::pass_end_quad_cursors(&scene, true, true, size);
-        assert_eq!(passes_ended.len(), 3);
+        assert_eq!(passes_ended.len(), 4);
         Ok(())
     }
 
