@@ -122,7 +122,7 @@ What `gve check` reports, and the fix:
 | `missing-glyph` | Characters no bundled or project font has (most emoji, CJK, Arabic, …): they draw as empty boxes. | Draw them as an `<img>` or SVG shapes, or put a font that has them in `fonts/` (see Fonts). |
 | `style`, `asset` | Unknown class or style key; missing image, media or font. | The warning names the replacement or the path. |
 | `sequence` (error) | A `<Sequence>` starts after `meta.duration`. | `from`/`duration` are seconds, not frames. |
-| `nondeterminism` (error) | A time renders differently in a fresh scene. | Remove module-level state (counters, arrays pushed to, caches keyed by call order). |
+| `nondeterminism` (error) | A time renders differently, or throws, in a fresh scene. | Remove module-level state (counters, arrays pushed to, caches keyed by call order). |
 | `playback-rate`, `rotated-clip`, `audio-cut`, `slow` | A clip's rate changes; `overflow-hidden` on a rotated box; audio playing at the end; over 25 ms of JS and layout a frame. | Cut into two sequences; clip on an unrotated wrapper; fade `volume` to 0; draw repeating marks as one SVG. |
 
 Not reported, but they bite:

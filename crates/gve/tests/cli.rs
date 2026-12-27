@@ -227,6 +227,31 @@ fn check_reports_each_mistake_once_and_nothing_else() {
             Some(("nondeterminism", "error", "div[0] > text[0]", "\"Frame 1\"")),
         ),
         (
+            "an error only when time goes backward",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+let last = 0
+export default ({ t }: { t: number }) => {
+  if (t < last) throw new Error("time went backward")
+  last = t
+  return <div class="size-full" />
+}"#
+            .into(),
+            Some(("nondeterminism", "error", "scene.tsx:4:", "Error: time went backward")),
+        ),
+        (
+            "the same error, already thrown while sampling the sequence's edges",
+            r#"import { Sequence } from "gve"
+export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+let last = 0
+export default ({ t }: { t: number }) => {
+  if (t < last) throw new Error("time went backward")
+  last = t
+  return <div class="size-full"><Sequence from={0.7} duration={0.6}><div /></Sequence></div>
+}"#
+            .into(),
+            Some(("runtime", "error", "scene.tsx:5:", "Error: time went backward")),
+        ),
+        (
             "an unknown class",
             r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
                export default () => <div class="size-full text-huge">Hello</div>"#
