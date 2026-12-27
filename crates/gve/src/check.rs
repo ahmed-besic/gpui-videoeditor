@@ -880,7 +880,11 @@ impl Pass {
                 Err(e) => {
                     let (at, message) = frame_error(&e);
                     // Already an item when the first pass hit it too, at another time.
-                    let known = |i: &Item| i.kind == Problem::Runtime && i.at == at;
+                    let known = |i: &Item| {
+                        i.kind == Problem::Runtime
+                            && i.at == at
+                            && i.message.lines().next() == message.lines().next()
+                    };
                     if !self.items.items.iter().any(known) {
                         failing.push((t, at, format!("{WHY}\n{message}")));
                     }
@@ -896,13 +900,13 @@ impl Pass {
         if let Some((t, at, what)) = found.into_iter().next() {
             let more = match others {
                 0 => String::new(),
-                n => format!(" (and {n} more of the sampled times)"),
+                n => format!(" (and {n} more)"),
             };
             self.items.push(
                 Problem::Nondeterminism,
                 Some(t),
                 at,
-                format!("rendering {t:.2}s again in a fresh scene {outcome}{more}{what}"),
+                format!("rendering the sampled times in reverse {outcome} at {t:.2}s{more}{what}"),
             );
         }
     }
