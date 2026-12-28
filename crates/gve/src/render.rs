@@ -42,10 +42,11 @@ const WRITE_QUEUE_BUFFERS: usize = 3;
 pub enum Quality {
     /// Fast preview encoding (`ultrafast`, CRF 23).
     Draft,
-    /// Default balanced encoding (`superfast`, CRF 21): higher PSNR/SSIM than x264
-    /// `medium` CRF 23 at ~3.6x less encode CPU and ~380 MB less ffmpeg RAM.
+    /// Default balanced encoding (`veryfast`, CRF 19): looks like `superfast` CRF 21 at about
+    /// half the size.
     Standard,
-    /// High archival quality (`fast`, CRF 18).
+    /// High archival quality (`veryfast`, CRF 17): looks like `fast` CRF 18 in about half the
+    /// encoding time, for a larger file.
     High,
     /// Bit-exact lossless RGB (`libx264rgb`, `ultrafast`, CRF 0).
     Lossless,
@@ -317,7 +318,11 @@ fn same_picture(a: &Node, b: &Node) -> bool {
         && drawn(a).zip(drawn(b)).all(|(a, b)| same_picture(a, b))
 }
 
-fn x264_threads() -> u32 {
+/// x264's `-threads`: its own choice (0) next to a hardware GPU.
+fn x264_threads(software_gpu: bool) -> u32 {
+    if !software_gpu {
+        return 0;
+    }
     // x264 defaults to 1.5x logical cores, allocating extra lookahead buffers (~70-80 MB)
     // and contending with llvmpipe. Use cores - 1, clamped to 2..=6 (4 on a 5-core host).
     let cores = thread::available_parallelism()
@@ -361,6 +366,9 @@ pub struct Renderer {
     root: Entity<Root>,
     transparent: bool,
     scale: f32,
+    /// The last frame was a motion-blurred one, so it isn't what the root's tree draws.
+    blurred: bool,
+    software: bool,
     /// Motion blur's running sums, kept to reuse their memory.
     sums: Accumulator,
     pub timings: Timings,
@@ -495,6 +503,8 @@ impl Renderer {
             root,
             transparent,
             scale: 1.0,
+            blurred: false,
+            software,
             sums: Accumulator::default(),
             timings: Timings {
                 gpu,
@@ -637,29 +647,37 @@ impl Renderer {
         pipe: PixelPipe,
         dst: &mut Vec<u8>,
     ) -> Result<(u32, u32)> {
-        self.timings.frames += 1;
         let runs = match <[_; 1]>::try_from(exposure) {
             Ok([(tree, _)]) => {
-                return self.draw_and_read(tree, |mapped, width, height, stride, is_rgba| {
-                    convert(pipe, mapped, width, height, stride, is_rgba, dst)
-                });
+                self.submit_frame(tree)?;
+                return self.read_submitted(pipe, dst);
             }
             Err(runs) => runs,
         };
+        self.timings.frames += 1;
+        self.blurred = true;
         // Taken, so a failed draw drops a half-summed frame.
         let mut sums = std::mem::take(&mut self.sums);
         let premultiplied = self.transparent;
         let mut size = (0, 0);
-        for (tree, weight) in runs {
-            size = self.draw_and_read(tree, |mapped, width, height, stride, is_rgba| {
-                sums.add(
-                    mapped,
-                    (width, height, stride),
-                    is_rgba,
-                    premultiplied,
-                    weight,
-                );
-            })?;
+        // The GPU draws one subframe while the one before it is summed.
+        let mut runs = runs.into_iter();
+        let mut in_flight = None;
+        loop {
+            let next = runs
+                .next()
+                .map(|(tree, weight)| (self.submit(tree), weight));
+            if let Some(weight) = in_flight.take() {
+                size = self.read(|mapped, width, height, stride, is_rgba| {
+                    let size = (width, height, stride);
+                    sums.add(mapped, size, is_rgba, premultiplied, weight);
+                })?;
+            }
+            let Some((submitted, weight)) = next else {
+                break;
+            };
+            submitted?;
+            in_flight = Some(weight);
         }
         let start = Instant::now();
         let mean = sums.finish();
@@ -674,10 +692,27 @@ impl Renderer {
         Ok(size)
     }
 
+    /// Whether `tree` draws the same picture as the last frame, which can then be repeated.
+    fn repeats(&mut self, tree: &Node) -> bool {
+        let still = !self.blurred;
+        self.root.update(&mut self.cx, |root, _| {
+            still
+                && root
+                    .tree
+                    .as_ref()
+                    .is_some_and(|last| same_picture(last, tree))
+        })
+    }
+
     /// Draws `tree` and starts reading it back without waiting for the GPU. Up to two frames can
     /// be in flight; `read_submitted` collects them in order.
     fn submit_frame(&mut self, tree: Node) -> Result<()> {
         self.timings.frames += 1;
+        self.blurred = false;
+        self.submit(tree)
+    }
+
+    fn submit(&mut self, tree: Node) -> Result<()> {
         let start = Instant::now();
         self.draw_tree(tree)?;
         let after_draw = Instant::now();
@@ -688,47 +723,29 @@ impl Renderer {
     }
 
     /// Waits for the oldest frame passed to `submit_frame` and converts it into `dst` as `pipe`.
-    fn read_submitted(&mut self, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<()> {
-        let start = Instant::now();
-        let mut convert_dur = Duration::ZERO;
-        self.cx
-            .read_submitted_screenshot(self.window, |mapped, width, height, stride, is_rgba| {
-                let c_start = Instant::now();
-                convert(pipe, mapped, width, height, stride, is_rgba, dst);
-                convert_dur = c_start.elapsed();
-                Ok(())
-            })?;
-        self.timings.color_convert += convert_dur;
-        self.timings.gpu_readback += start.elapsed().saturating_sub(convert_dur);
-        Ok(())
+    fn read_submitted(&mut self, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<(u32, u32)> {
+        self.read(|mapped, width, height, stride, is_rgba| {
+            convert(pipe, mapped, width, height, stride, is_rgba, dst)
+        })
     }
 
-    /// Draws `tree` and hands the mapped frame to `read`, timing both.
-    fn draw_and_read(
-        &mut self,
-        tree: Node,
-        mut read: impl FnMut(&[u8], u32, u32, u32, bool),
-    ) -> Result<(u32, u32)> {
+    /// Waits for the oldest submitted frame and hands it to `read`. Returns its size.
+    fn read(&mut self, mut read: impl FnMut(&[u8], u32, u32, u32, bool)) -> Result<(u32, u32)> {
         let start = Instant::now();
-        self.draw_tree(tree)?;
-        let after_draw = Instant::now();
-
         let mut convert_dur = Duration::ZERO;
         let mut size = (0, 0);
-        self.cx
-            .capture_screenshot_with(self.window, |mapped, width, height, stride, is_rgba| {
+        self.cx.read_submitted_screenshot(
+            self.window,
+            |mapped, width, height, stride, is_rgba| {
                 let c_start = Instant::now();
                 size = (width, height);
                 read(mapped, width, height, stride, is_rgba);
                 convert_dur = c_start.elapsed();
                 Ok(())
-            })?;
-        let after_readback = Instant::now();
-
-        let timings = &mut self.timings;
-        timings.layout_paint += after_draw - start;
-        timings.color_convert += convert_dur;
-        timings.gpu_readback += (after_readback - after_draw).saturating_sub(convert_dur);
+            },
+        )?;
+        self.timings.color_convert += convert_dur;
+        self.timings.gpu_readback += start.elapsed().saturating_sub(convert_dur);
         Ok(size)
     }
 }
@@ -755,6 +772,8 @@ fn convert(
 
 enum WriterMsg {
     Frame(Vec<u8>),
+    /// The last frame again.
+    Repeat,
     Finish(Option<Soundtrack>),
 }
 
@@ -877,7 +896,13 @@ fn temp_output_path(out: &Path) -> Option<PathBuf> {
 
 impl FrameSink {
     /// A sink for frames `start..`.
-    fn open(meta: Meta, config: RenderConfig, out: &str, start: u32) -> Result<Self> {
+    fn open(
+        meta: Meta,
+        config: RenderConfig,
+        out: &str,
+        start: u32,
+        software_gpu: bool,
+    ) -> Result<Self> {
         let final_path = PathBuf::from(out);
         // A PNG sequence's path is a pattern; its files appear one by one.
         let temp_path = match config.format {
@@ -934,8 +959,8 @@ impl FrameSink {
 
                 let (codec, preset, crf, pix_fmt) = match config.quality {
                     Quality::Draft => ("libx264", "ultrafast", "23", "yuv420p"),
-                    Quality::Standard => ("libx264", "superfast", "21", "yuv420p"),
-                    Quality::High => ("libx264", "fast", "18", "yuv420p"),
+                    Quality::Standard => ("libx264", "veryfast", "19", "yuv420p"),
+                    Quality::High => ("libx264", "veryfast", "17", "yuv420p"),
                     Quality::Lossless => ("libx264rgb", "ultrafast", "0", "bgr24"),
                 };
                 let preset = config.preset.unwrap_or(preset);
@@ -944,7 +969,7 @@ impl FrameSink {
                 if is_yuv {
                     cmd.args(bt709_tags);
                 }
-                cmd.args(["-threads", &x264_threads().to_string()]);
+                cmd.args(["-threads", &x264_threads(software_gpu).to_string()]);
                 cmd.arg(target_path).stdin(Stdio::piped());
 
                 spawn_ffmpeg(&mut cmd)?
@@ -1159,35 +1184,38 @@ pub fn render_video(
     }
     let (done_tx, done_rx) = mpsc::channel::<WriterMsg>();
 
-    let mut sink = FrameSink::open(meta, config, out, frames.start)?;
+    let project = project_dir(scene_path);
+    let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
+
+    let mut sink = FrameSink::open(meta, config, out, frames.start, renderer.software)?;
     let writer_handle = thread::Builder::new()
         .name("gve-writer".into())
         .spawn(move || -> Result<Duration> {
             let mut pipe_write = Duration::ZERO;
+            let mut last = Vec::new();
             while let Ok(msg) = done_rx.recv() {
                 match msg {
                     WriterMsg::Frame(buf) => {
-                        let t0 = Instant::now();
-                        if let Err(err) = sink.write_frame(&buf) {
-                            sink.abort();
-                            return Err(err);
-                        }
-                        pipe_write += t0.elapsed();
-                        let _ = free_tx.send(buf);
+                        let _ = free_tx.send(std::mem::replace(&mut last, buf));
                     }
+                    WriterMsg::Repeat => {}
                     WriterMsg::Finish(soundtrack) => {
                         sink.finish(soundtrack)?;
                         return Ok(pipe_write);
                     }
                 }
+                let t0 = Instant::now();
+                if let Err(err) = sink.write_frame(&last) {
+                    sink.abort();
+                    return Err(err);
+                }
+                pipe_write += t0.elapsed();
             }
             sink.abort();
             Ok(pipe_write)
         })
         .context("spawning writer thread")?;
 
-    let project = project_dir(scene_path);
-    let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
     let render_result: Result<()> = (|| {
         let mut events = Vec::new();
         let mut soundtrack = None;
@@ -1199,8 +1227,10 @@ pub fn render_video(
             renderer.read_submitted(pipe, &mut buf)?;
             Ok(done_tx.send(WriterMsg::Frame(buf)).is_ok())
         };
+        // The buffer a repeated frame didn't need.
+        let mut spare = None;
         for index in frames.clone() {
-            let Ok(mut buf) = free_rx.recv() else {
+            let Some(mut buf) = spare.take().or_else(|| free_rx.recv().ok()) else {
                 // Writer exited early (likely a pipe error); break so we surface its error.
                 break;
             };
@@ -1211,6 +1241,14 @@ pub fn render_video(
             renderer.timings.js += start.elapsed();
             let mut sent = true;
             match <[_; 1]>::try_from(exposure) {
+                Ok([(tree, _)]) if renderer.repeats(&tree) => {
+                    renderer.timings.frames += 1;
+                    if let Some(previous) = in_flight.take() {
+                        sent = send_submitted(&mut renderer, previous)?;
+                    }
+                    sent = sent && done_tx.send(WriterMsg::Repeat).is_ok();
+                    spare = Some(buf);
+                }
                 Ok([(tree, _)]) => {
                     renderer.submit_frame(tree)?;
                     if let Some(previous) = in_flight.replace(buf) {

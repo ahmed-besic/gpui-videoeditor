@@ -13,7 +13,10 @@ pub(crate) const MAX_LEVEL: usize = 6;
 
 /// The standard deviation, in texels, below which a level isn't halved again: wide enough
 /// that the 2x2 averages and the bilinear stretch don't show.
-const MIN_LEVEL_SIGMA: f32 = 3.0;
+const MIN_LEVEL_SIGMA: f32 = 2.0;
+/// The same for a backdrop. It's cut off in the middle of what's behind it, and halving an odd
+/// size counts its last pixels twice, so a level more would show at its edge.
+const MIN_BACKDROP_LEVEL_SIGMA: f32 = 3.0;
 
 /// Which edges of a blurred region reflect what's inside it when the blur reads past them,
 /// as a bit per edge (left, top, right, bottom): as browsers blur a backdrop, and where a
@@ -33,9 +36,17 @@ pub(crate) struct BlurPlan {
 }
 
 impl BlurPlan {
-    pub(crate) fn new(sigma: f32) -> Self {
+    pub(crate) fn of_layer(sigma: f32) -> Self {
+        Self::new(sigma, MIN_LEVEL_SIGMA)
+    }
+
+    pub(crate) fn of_backdrop(sigma: f32) -> Self {
+        Self::new(sigma, MIN_BACKDROP_LEVEL_SIGMA)
+    }
+
+    fn new(sigma: f32, min_level_sigma: f32) -> Self {
         let mut level = 0;
-        while level < MAX_LEVEL && sigma / (1 << (level + 1)) as f32 >= MIN_LEVEL_SIGMA {
+        while level < MAX_LEVEL && sigma / (1 << (level + 1)) as f32 >= min_level_sigma {
             level += 1;
         }
         let scale = (1 << level) as f32;
@@ -335,10 +346,10 @@ mod tests {
     #[test]
     fn blur_plan_keeps_the_gaussian_a_few_texels_wide_and_its_variance_exact() {
         for sigma in [0.5, 4., 8., 12., 16., 24., 40., 64., 500.] {
-            let plan = BlurPlan::new(sigma);
+            let plan = BlurPlan::of_layer(sigma);
             let scale = (1 << plan.level) as f32;
             if plan.level > 0 {
-                assert!(plan.sigma >= 2.5, "{sigma}: {plan:?}");
+                assert!(plan.sigma >= 1.5, "{sigma}: {plan:?}");
                 let variance =
                     (plan.sigma * scale).powi(2) + (scale * scale - 1.) / 12. + scale * scale / 6.;
                 assert!(

@@ -142,6 +142,8 @@ export function spring({ t, from = 0, to = 1, config = {}, delay = 0 }: SpringOp
   if (time <= 0) return from;
   const w0 = Math.sqrt(stiffness / mass);
   const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+  // Settled: what's left can't be seen, and frames that don't change are only drawn once.
+  if (Math.exp(-Math.min(zeta, 1) * w0 * time) * (1 + w0 * time) < 1e-5) return to;
   // Progress of a 0 → 1 spring from rest. Like Remotion, any damping ratio ≥ 1 moves as critically
   // damped, so `damping: 200` is a quick, bounce-free ease rather than a physically overdamped crawl.
   let progress: number;

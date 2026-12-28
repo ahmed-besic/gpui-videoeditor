@@ -716,7 +716,8 @@ impl Studio {
                 let field = cx.new(|cx| NoteField::new(window, cx));
                 self.composer = Some(Composer {
                     frame: self.frame,
-                    section: self.section,
+                    // Not one the playhead has left: the note is on what's under the click.
+                    section: self.section.filter(|s| s.contains(self.frame)),
                     at,
                     target: None,
                     field,
