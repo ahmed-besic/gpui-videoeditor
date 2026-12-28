@@ -312,7 +312,7 @@ fn backdrop_blur_runs<'a>(
         let Some(read_region) = pixel_region(bounds, size) else {
             continue;
         };
-        let plan = BlurPlan::new(blur.blur_radius.0);
+        let plan = BlurPlan::of_backdrop(blur.blur_radius.0);
         let mut level_sizes = [[0; 2]; MAX_LEVEL + 1];
         level_sizes[0] = [
             read_region[2] - read_region[0],
@@ -2323,7 +2323,7 @@ impl WgpuRendererCore {
                     &texture.view,
                     [left, top],
                     [right - left, bottom - top],
-                    layer.effect.blur_radius.0,
+                    BlurPlan::of_layer(layer.effect.blur_radius.0),
                     // Where the target cut the layer off, what's past its edge is drawn as a
                     // reflection of what's before it, rather than nothing, so an oversized
                     // blurred background doesn't fade at the frame's edges.
@@ -2678,7 +2678,7 @@ impl WgpuRendererCore {
             &copy.view,
             [0, 0],
             region_size,
-            blur.blur_radius.0,
+            BlurPlan::of_backdrop(blur.blur_radius.0),
             mirrored_edges([true; 4]),
         )?;
         let composite = BlurComposite {
@@ -2725,10 +2725,9 @@ impl WgpuRendererCore {
         source: &wgpu::TextureView,
         origin: [i32; 2],
         size: [i32; 2],
-        sigma: f32,
+        plan: BlurPlan,
         edges: u32,
     ) -> Result<Blurred> {
-        let plan = BlurPlan::new(sigma);
         let mut pass = BlurPass {
             dst_size: [0.; 2],
             dst_texture_size: [0.; 2],

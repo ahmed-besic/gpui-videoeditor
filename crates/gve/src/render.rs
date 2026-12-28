@@ -42,10 +42,11 @@ const WRITE_QUEUE_BUFFERS: usize = 3;
 pub enum Quality {
     /// Fast preview encoding (`ultrafast`, CRF 23).
     Draft,
-    /// Default balanced encoding (`superfast`, CRF 21): higher PSNR/SSIM than x264
-    /// `medium` CRF 23 at ~3.6x less encode CPU and ~380 MB less ffmpeg RAM.
+    /// Default balanced encoding (`veryfast`, CRF 19): looks like `superfast` CRF 21 at about
+    /// half the size.
     Standard,
-    /// High archival quality (`fast`, CRF 18).
+    /// High archival quality (`veryfast`, CRF 17): looks like `fast` CRF 18 in about half the
+    /// encoding time, for a larger file.
     High,
     /// Bit-exact lossless RGB (`libx264rgb`, `ultrafast`, CRF 0).
     Lossless,
@@ -947,8 +948,8 @@ impl FrameSink {
 
                 let (codec, preset, crf, pix_fmt) = match config.quality {
                     Quality::Draft => ("libx264", "ultrafast", "23", "yuv420p"),
-                    Quality::Standard => ("libx264", "superfast", "21", "yuv420p"),
-                    Quality::High => ("libx264", "fast", "18", "yuv420p"),
+                    Quality::Standard => ("libx264", "veryfast", "19", "yuv420p"),
+                    Quality::High => ("libx264", "veryfast", "17", "yuv420p"),
                     Quality::Lossless => ("libx264rgb", "ultrafast", "0", "bgr24"),
                 };
                 let preset = config.preset.unwrap_or(preset);
