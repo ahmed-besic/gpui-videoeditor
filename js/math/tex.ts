@@ -80,14 +80,19 @@ function outlines(source: string, x: number, y: number, size: number, align: "ce
   };
   const walk = (shape: Shape, place: Place, named: string) => {
     const { kind, attributes: a, children } = shape;
-    for (const [, op, args] of String(a.transform ?? "").matchAll(/(translate|scale)\(([^)]*)\)/g)) {
-      const [p = 0, q] = numbers(args);
+    for (const [, op, args] of String(a.transform ?? "").matchAll(/(translate|scale|rotate)\(([^)]*)\)/g)) {
+      const [p = 0, q, r = 0] = numbers(args);
       const outer = place;
-      place = op === "translate" ? (x, y) => outer(x + p, y + (q ?? 0)) : (x, y) => outer(x * p, y * (q ?? p));
+      if (op === "translate") place = (x, y) => outer(x + p, y + (q ?? 0));
+      else if (op === "scale") place = (x, y) => outer(x * p, y * (q ?? p));
+      else {
+        const [cos, sin, cx] = [Math.cos((p * Math.PI) / 180), Math.sin((p * Math.PI) / 180), q ?? 0];
+        place = (x, y) => outer(cx + (x - cx) * cos - (y - r) * sin, r + (x - cx) * sin + (y - r) * cos);
+      }
     }
     const n = (name: string) => Number(a[name] ?? 0);
     if (kind === "g" && a.class) named = String(a.class).trim();
-    if (kind === "path") add(named || character(a["data-c"]), parsePath(String(a.d ?? ""), place));
+    if (kind === "path") add(named || (a["data-c"] ? character(a["data-c"]) : "line"), parsePath(String(a.d ?? ""), place));
     if (kind === "rect") {
       const box = [n("x"), n("y"), n("width"), n("height")] as const;
       const line = a["data-frame"] ? TABLE_LINE : a.fill === "none" ? n("stroke-width") : 0;
@@ -139,7 +144,7 @@ const polygon = (corners: [number, number][]): Quad[] => corners.map((from, i) =
 
 const straight = ([x, y]: [number, number], [ex, ey]: [number, number]): Quad => [x, y, (x + ex) / 2, (y + ey) / 2, ex, ey];
 
-/** The contours of a path in the commands MathJax's fonts use. */
+/** The contours of a path in the commands MathJax uses. */
 function parsePath(d: string, place: Place): Quad[][] {
   const contours: Quad[][] = [];
   let now: Quad[] = [];
@@ -153,13 +158,14 @@ function parsePath(d: string, place: Place): Quad[][] {
     if (ex !== x || ey !== y) now.push(straight(place(x, y), place(ex, ey)));
     [cx, cy, x, y] = [ex, ey, ex, ey];
   };
-  for (const [, op, args] of d.matchAll(/([MLHVQTZ])([^MLHVQTZ]*)/g)) {
+  for (const [, op, args] of d.matchAll(/([MLlHVQTZ])([^MLlHVQTZ]*)/g)) {
     const n = numbers(args);
     if (op === "M") {
       contours.push((now = []));
       [x, y] = [sx, sy] = [cx, cy] = [n[0]!, n[1]!];
     }
     if (op === "L") for (let i = 0; i < n.length; i += 2) line(n[i]!, n[i + 1]!);
+    if (op === "l") for (let i = 0; i < n.length; i += 2) line(x + n[i]!, y + n[i + 1]!);
     if (op === "H") for (const v of n) line(v, y);
     if (op === "V") for (const v of n) line(x, v);
     if (op === "Q") for (let i = 0; i < n.length; i += 4) curve(n[i]!, n[i + 1]!, n[i + 2]!, n[i + 3]!);

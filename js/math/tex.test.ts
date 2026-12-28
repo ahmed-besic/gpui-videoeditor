@@ -39,6 +39,11 @@ test("fraction bars, frames and stretched brackets are drawn where MathJax puts 
   const [x0, y0, , , x1, y1] = strike.contours[0]![0]!, [, , , , x2, y2] = strike.contours[0]![1]!;
   assert.ok(Math.abs(y1 - y0) > 300 && Math.abs(x1 - x0) > 300);
   assert.ok(Math.abs(Math.hypot(x2 - x1, y2 - y1) - 67) < 1, `${Math.hypot(x2 - x1, y2 - y1)} thick`);
+  // The arrow of \cancelto points up and right, at what the term goes to.
+  const arrow = tex(String.raw`\cancelto{0}{x}`, { size }), shaft = box(arrow.filter((g) => g.part === "line")), zero = arrow.find((g) => g.part === "0")!;
+  const tip = arrow.find((g) => g.part === "line")!.contours[0]![0]!;
+  assert.ok(Math.abs(tip[0] - shaft.right) < 1 && Math.abs(tip[1] - shaft.top) < 1, "its tip is its top right corner");
+  assert.ok(zero.x > shaft.right && Math.abs(zero.y - shaft.top) < 400);
   // The middle of a tall bracket is cut to the gap between its ends.
   const bracket = tex(String.raw`\left(\begin{matrix}1\\2\\3\\4\\5\\6\end{matrix}\right.`, { size }).filter((g) => "⎛⎜⎝".includes(g.part));
   assert.equal(parts(bracket), "⎛ ⎝ ⎜");
