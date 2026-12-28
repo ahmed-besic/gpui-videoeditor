@@ -76,9 +76,11 @@ fn measure(scene: &Path, original: &str) -> Result<Timings> {
         let frame = (i * 7 + 3) * meta.total_frames() / (RUNS * 7 + 3);
         let start = Instant::now();
         studio.want(frame, Mode::Still)?;
-        studio.shows(frame, Sharp::No)?;
+        let shown = studio.shows(frame, Sharp::No)?;
         let first = ms(start);
-        studio.shows(frame, Sharp::Yes)?;
+        if shown == Sharp::No {
+            studio.shows(frame, Sharp::Yes)?;
+        }
         frame_sharp.push(ms(start));
         Ok(first)
     })?;
@@ -105,9 +107,11 @@ fn measure(scene: &Path, original: &str) -> Result<Timings> {
     let mut sharp = Vec::new();
     let reload_ms = median(RUNS, |i| {
         let start = save(i, with_dot(original, i))?;
-        studio.shows(frame, Sharp::No)?;
+        let shown = studio.shows(frame, Sharp::No)?;
         let first = ms(start);
-        studio.shows(frame, Sharp::Yes)?;
+        if shown == Sharp::No {
+            studio.shows(frame, Sharp::Yes)?;
+        }
         sharp.push(ms(start));
         Ok(first)
     })?;
@@ -214,15 +218,17 @@ impl Studio {
         Ok(Some(frame))
     }
 
-    /// Waits until `frame` shows: drawn now or ready, or at full size.
-    fn shows(&self, frame: u32, sharp: Sharp) -> Result<()> {
+    /// Waits until `frame` shows: drawn now or ready, or at full size. A machine that's fast
+    /// enough shows it at full size at once; returns whether it did.
+    fn shows(&self, frame: u32, sharp: Sharp) -> Result<Sharp> {
         loop {
             if sharp == Sharp::No && self.ready(frame, frame)?.is_some() {
-                return Ok(());
+                return Ok(Sharp::No);
             }
             match self.0.events.recv_timeout(Duration::from_millis(1)) {
-                Ok(Event::Frame(f)) if f.index == frame && (f.sharp || sharp == Sharp::No) => {
-                    return Ok(());
+                Ok(Event::Frame(f)) if f.index == frame && f.sharp => return Ok(Sharp::Yes),
+                Ok(Event::Frame(f)) if f.index == frame && sharp == Sharp::No => {
+                    return Ok(Sharp::No);
                 }
                 Ok(Event::Failed(e)) => bail!(e),
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
