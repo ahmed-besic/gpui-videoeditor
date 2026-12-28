@@ -1181,7 +1181,8 @@ impl gpui::Element for MediaContent {
                 // As GPU paths (#82), unless corners are rounded or the transformation does more
                 // than move it (its gradients would stay put).
                 let moved = window.element_transformation();
-                let plain = moved.is_affine()
+                let plain = moved.translation.iter().all(|v| (v - v.round()).abs() < 1e-3)
+                    && moved.is_affine()
                     && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
                     && self.radii == Corners::default();
                 // Into whole device pixels, where GPUI paints the raster: halves round toward

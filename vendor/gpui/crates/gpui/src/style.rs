@@ -820,7 +820,16 @@ impl Style {
                 length.y.to_pixels(bounds.size.height.into(), rem_size),
             )
         };
-        let translate = resolve(self.translate);
+        // A percentage places an element (centered on a point, usually) and keeps it on whole
+        // pixels, so that it stays sharp. A length moves it, by any fraction of a pixel.
+        let mut translate = resolve(self.translate);
+        let snap = |v: Pixels| px((v.0 * scale_factor).round() / scale_factor);
+        if matches!(self.translate.x, DefiniteLength::Fraction(_)) {
+            translate.x = snap(translate.x);
+        }
+        if matches!(self.translate.y, DefiniteLength::Fraction(_)) {
+            translate.y = snap(translate.y);
+        }
         if translate.is_zero()
             && self.rotate.0 == 0.
             && self.scale == size(1., 1.)

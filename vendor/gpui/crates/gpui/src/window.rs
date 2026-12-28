@@ -5145,6 +5145,7 @@ impl Window {
     fn is_translation_only(&self) -> bool {
         self.element_transformation.rotation_scale == TransformationMatrix::unit().rotation_scale
             && self.element_transformation.is_affine()
+            && self.element_transformation.translation.iter().all(|v| (v - v.round()).abs() < 1e-3)
     }
 
     /// How far what is painted moves, when the transformation only moves it.
