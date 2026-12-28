@@ -33,13 +33,14 @@ pub const TEMPLATES: &[(&str, Files)] = &[
         "data-story",
         files!("data-story": "scene.tsx", "README.md", "data.csv"),
     ),
+    ("math", files!("math": "scene.tsx", "README.md")),
 ];
 
 const AGENTS: &str = include_str!("../../../docs/AGENTS.md");
 const REFERENCE: &str = include_str!("../../../docs/REFERENCE.md");
 
 /// Type-checks scenes against `gve.d.ts`, whose ambient modules declare `gve`,
-/// `gve/jsx-runtime` and `gve/kit`.
+/// `gve/jsx-runtime`, `gve/kit` and `gve/math`.
 const TSCONFIG: &str = r#"{
   "compilerOptions": {
     "target": "ES2022",
