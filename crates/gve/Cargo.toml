@@ -27,6 +27,10 @@ usvg = { version = "0.51", default-features = false }
 # WOFF/WOFF2 project fonts, decoded to TrueType/OpenType at load.
 wuff = "0.2"
 
+[build-dependencies]
+# The same version as above: it reads the bytecode this one writes.
+rquickjs = "0.15"
+
 [target.'cfg(unix)'.dependencies]
 # getrusage, for the peak memory `gve render --json` reports.
 libc = "0.2"
