@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::{
-    media::{self, Frame, MediaInfo, VideoDecoder},
+    media::{self, MediaInfo, VideoDecoder},
     svg_gpu::{self, Shape},
 };
 
@@ -240,7 +240,7 @@ pub struct Assets {
     /// Media files' streams, by path.
     probes: HashMap<PathBuf, Cached<Result<MediaInfo, String>>>,
     /// One decoder per clip: path and media key.
-    decoders: HashMap<(PathBuf, String), Cached<Decoder>>,
+    decoders: HashMap<(PathBuf, String), Cached<VideoDecoder>>,
     /// The media keys in this frame, which must be distinct.
     media_keys: HashSet<String>,
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
@@ -296,12 +296,6 @@ pub enum About {
     Style,
     /// An image, SVG, video or font.
     Asset,
-}
-
-struct Decoder {
-    decoder: VideoDecoder,
-    /// The frame last painted and its image, which is reused while the frame stays the same.
-    shown: Option<(Arc<Frame>, Arc<RenderImage>)>,
 }
 
 impl Global for Assets {}
@@ -562,52 +556,23 @@ impl Assets {
         }))
     }
 
-    /// `clip`'s frame, decoded synchronously. The image it replaces is dropped, so GPUI frees its
-    /// atlas tile and long videos don't grow the atlas. On failure, `take_failure` says why.
+    /// `clip`'s frame. The image it replaces is dropped, so GPUI frees its atlas tile and long
+    /// videos don't grow the atlas. On failure, `take_failure` says why.
     pub fn video_frame(&mut self, clip: &Clip) -> Option<Arc<RenderImage>> {
         let failed = |e: anyhow::Error| format!("decoding video {}: {e:#}", clip.path.display());
         let key = (clip.path.clone(), clip.key.clone());
         let decoder = match self.decoders.entry(key) {
-            hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            hash_map::Entry::Vacant(entry) => match VideoDecoder::open(&clip.path, clip.decoded) {
-                Ok(decoder) => entry.insert(Cached {
-                    value: Decoder {
-                        decoder,
-                        shown: None,
-                    },
-                    used: self.frame,
-                }),
-                Err(e) => {
-                    self.failure.get_or_insert(failed(e));
-                    return None;
-                }
-            },
+            hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            hash_map::Entry::Vacant(entry) => VideoDecoder::open(&clip.path, clip.decoded)
+                .map(|value| entry.insert(Cached { value, used: 0 })),
         };
-        decoder.used = self.frame;
-        let Decoder { decoder, shown } = &mut decoder.value;
-        let frame = match decoder.frame_at(clip.time) {
-            Ok(frame) => frame,
-            Err(e) => {
-                self.failure.get_or_insert(failed(e));
-                return None;
-            }
-        };
-        if let Some((current, image)) = shown
-            && Arc::ptr_eq(current, &frame)
-        {
-            return Some(image.clone());
-        }
-        let pixels = ImageFrame::from_bgra(
-            frame.width,
-            frame.height,
-            frame.bgra.clone(),
-            Default::default(),
-        )
-        .map_err(|e| self.failure.get_or_insert(failed(e)))
-        .ok()?;
-        let image = Arc::new(RenderImage::from_frames([pixels]));
-        *shown = Some((frame, image.clone()));
-        Some(image)
+        let frame = decoder.and_then(|decoder| {
+            decoder.used = self.frame;
+            decoder.value.frame_at(clip.time)
+        });
+        frame
+            .map_err(|e| self.failure.get_or_insert(failed(e)))
+            .ok()
     }
 
     /// `src` inside the project folder.

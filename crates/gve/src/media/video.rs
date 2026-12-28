@@ -10,6 +10,8 @@
 //! Either way the index is clamped to the first and last frame, so times past the end hold the
 //! last frame.
 //!
+//! A thread reads the frames ahead, so decoding overlaps with drawing.
+//!
 //! ffmpeg runs with `-copyts` and reports each frame's original pts on stderr before writing its
 //! pixels, so every frame read is identified by its pts, never by counting. Forward requests read
 //! and drop frames up to the target. A backward request, or a jump past a keyframe more than
@@ -19,14 +21,15 @@
 //! is in display orientation.
 
 use std::{
-    io::{BufRead as _, BufReader, ErrorKind, Read},
+    io::{BufRead as _, BufReader, Read as _},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
 };
 
 use anyhow::{Context as _, Result, bail};
+use gpui::{ImageFrame, RenderImage};
 use serde::Deserialize;
 
 use super::{ffprobe, rational, require_ffmpeg};
@@ -37,14 +40,6 @@ const RESPAWN_JUMP: usize = 12;
 
 /// Prefix of the per-frame pts lines ffmpeg writes to stderr.
 const PTS_LINE: &str = "gve-pts ";
-
-/// A decoded frame: BGRA, straight alpha, rows tightly packed.
-#[derive(Debug)]
-pub struct Frame {
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Vec<u8>,
-}
 
 pub struct VideoDecoder {
     path: PathBuf,
@@ -61,19 +56,19 @@ pub struct VideoDecoder {
     cfr: Option<f64>,
     stream: Option<Stream>,
     /// The frame last returned, by target index.
-    current: Option<(usize, Arc<Frame>)>,
+    current: Option<(usize, Arc<RenderImage>)>,
 }
 
 struct Stream {
     child: Child,
-    stdout: ChildStdout,
-    pts: mpsc::Receiver<i64>,
+    /// The frames after `last`, by pts. A thread reads them from ffmpeg ahead of time.
+    frames: mpsc::Receiver<(i64, Arc<RenderImage>)>,
     /// Seek position in seconds (0 when decoding from the start).
     seek: f64,
     /// Index the process was started for.
     start: usize,
     /// The last frame read; the pipe continues after it.
-    last: Option<(usize, Arc<Frame>)>,
+    last: Option<(usize, Arc<RenderImage>)>,
     ended: bool,
 }
 
@@ -170,8 +165,8 @@ impl VideoDecoder {
         })
     }
 
-    /// The frame on screen at media time `t` (seconds).
-    pub fn frame_at(&mut self, t: f64) -> Result<Arc<Frame>> {
+    /// The frame on screen at media time `t` (seconds). The same image while it stays on screen.
+    pub fn frame_at(&mut self, t: f64) -> Result<Arc<RenderImage>> {
         let target = self.index(t);
         if let Some((index, frame)) = &self.current
             && *index == target
@@ -249,7 +244,7 @@ impl VideoDecoder {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().context("spawning ffmpeg")?;
-        let stdout = child.stdout.take().context("ffmpeg stdout")?;
+        let mut stdout = child.stdout.take().context("ffmpeg stdout")?;
         let stderr = child.stderr.take().context("ffmpeg stderr")?;
         let (tx, pts) = mpsc::channel();
         let name = self.path.display().to_string();
@@ -263,10 +258,28 @@ impl VideoDecoder {
                 }
             }
         });
+        // Two frames ahead: one waits here, one in the thread.
+        let (tx, frames) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            // Ends with the video or with the `Stream`, which kills ffmpeg and stops receiving.
+            for pts in pts {
+                let mut bgra = vec![0; width as usize * height as usize * 4];
+                if stdout.read_exact(&mut bgra).is_err() {
+                    break;
+                }
+                let Ok(frame) = ImageFrame::from_bgra(width, height, bgra, Default::default())
+                else {
+                    break;
+                };
+                let image = Arc::new(RenderImage::from_frames([frame]));
+                if tx.send((pts, image)).is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Stream {
             child,
-            stdout,
-            pts,
+            frames,
             seek,
             start: index,
             last: None,
@@ -275,20 +288,10 @@ impl VideoDecoder {
     }
 
     /// Reads frames until one at or past `target`, or the end. Returns the last frame read.
-    fn read_until(&mut self, target: usize) -> Result<Option<(usize, Arc<Frame>)>> {
-        let (width, height) = self.size;
+    fn read_until(&mut self, target: usize) -> Result<Option<(usize, Arc<RenderImage>)>> {
         let stream = self.stream.as_mut().context("no ffmpeg stream")?;
         while !stream.ended && stream.last.as_ref().is_none_or(|(i, _)| *i < target) {
-            let mut bgra = vec![0; width as usize * height as usize * 4];
-            let read = match stream.pts.recv() {
-                Ok(pts) => match stream.stdout.read_exact(&mut bgra) {
-                    Ok(()) => Some(pts),
-                    Err(e) if e.kind() == ErrorKind::UnexpectedEof => None,
-                    Err(e) => return Err(e).context("reading frames from ffmpeg"),
-                },
-                Err(_) => None,
-            };
-            let Some(pts) = read else {
+            let Ok((pts, frame)) = stream.frames.recv() else {
                 // The end, unless ffmpeg died.
                 let status = stream.child.wait().context("waiting for ffmpeg")?;
                 if !status.success() {
@@ -298,14 +301,7 @@ impl VideoDecoder {
                 break;
             };
             let index = self.ticks.partition_point(|&t| t <= pts).saturating_sub(1);
-            stream.last = Some((
-                index,
-                Arc::new(Frame {
-                    width,
-                    height,
-                    bgra,
-                }),
-            ));
+            stream.last = Some((index, frame));
         }
         Ok(stream.last.clone())
     }

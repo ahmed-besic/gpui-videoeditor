@@ -7,6 +7,8 @@ use std::{
     sync::Arc,
 };
 
+use gpui::{DevicePixels, RenderImage, size};
+
 use super::{audio::*, *};
 use crate::tree::Node;
 
@@ -63,9 +65,10 @@ fn index_clip(out: &Path, rate: &str, frames: usize, codec: &[&str]) {
 const H264: &[&str] = &["-c:v", "libx264", "-crf", "0", "-g", "12", "-bf", "2"];
 
 /// The index encoded in a frame's center pixel.
-fn index_of(frame: &Frame) -> usize {
-    let i = (frame.height as usize / 2 * frame.width as usize + frame.width as usize / 2) * 4;
-    let [_, g, r] = [frame.bgra[i], frame.bgra[i + 1], frame.bgra[i + 2]];
+fn index_of(frame: &RenderImage) -> usize {
+    let (size, bgra) = (frame.size(0), frame.as_bytes(0).unwrap());
+    let i = ((size.height.0 / 2 * size.width.0 + size.width.0 / 2) * 4) as usize;
+    let [_, g, r] = [bgra[i], bgra[i + 1], bgra[i + 2]];
     let step = |c: u8| (f64::from(c) / 16.0).round() as usize;
     step(r) + 16 * step(g)
 }
@@ -90,12 +93,12 @@ fn frame_at_returns_the_source_frame_for_forward_backward_held_and_past_end_time
         let path = dir.join(name);
         index_clip(&path, rate, 150, codec);
         let mut decoder = VideoDecoder::open(&path, (32, 24)).unwrap();
-        let mut previous: Option<Arc<Frame>> = None;
+        let mut previous: Option<Arc<RenderImage>> = None;
         for at in script {
             let frame = decoder.frame_at(at / fps).unwrap();
             let expected = (at + 1e-6).floor().clamp(0.0, 149.0) as usize;
             assert_eq!(index_of(&frame), expected, "{name} at frame {at}");
-            assert_eq!((frame.width, frame.height), (32, 24));
+            assert_eq!(frame.size(0), size(DevicePixels(32), DevicePixels(24)));
             if let Some(previous) = &previous
                 && index_of(previous) == expected
             {
@@ -238,9 +241,10 @@ fn decoder_honors_rotation_metadata() {
         .unwrap()
         .frame_at(0.0)
         .unwrap();
+    let bgra = frame.as_bytes(0).unwrap();
     let pixel = |x: usize, y: usize| {
         let i = (y * 48 + x) * 4;
-        (frame.bgra[i + 2] > 128, frame.bgra[i] > 128) // (red, blue)
+        (bgra[i + 2] > 128, bgra[i] > 128) // (red, blue)
     };
     // 90° counter-clockwise: the left half ends up at the bottom.
     assert_eq!(
