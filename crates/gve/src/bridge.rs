@@ -19,8 +19,8 @@
 use std::{cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
-    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
-    ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
+    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, BlendMode,
+    Bounds, ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
     FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, Length, MAX_SVG_RASTER_SIZE, MissingGlyph, Overflow,
     ParentElement as _, Pixels, Point, Position, Radians, Refineable as _, SharedString, Size,
@@ -45,6 +45,8 @@ pub struct Bridge<'a> {
     assets: &'a mut Assets,
     svg: SvgRenderer,
     probes: Option<Probes>,
+    /// How many elements built so far show what's behind them: a backdrop blur or a blend mode.
+    see_through: usize,
 }
 
 /// Where probed elements record their boxes during one draw.
@@ -408,6 +410,7 @@ impl<'a> Bridge<'a> {
             assets,
             svg,
             probes: None,
+            see_through: 0,
         }
     }
 
@@ -838,6 +841,7 @@ impl<'a> Bridge<'a> {
             style.text.letter_spacing = Some(spacing.into());
         }
 
+        let see_through = self.see_through;
         let mut children = Vec::new();
         let mut z_indices = Vec::new();
         let gradient_layer = gradient.is_some();
@@ -906,6 +910,17 @@ impl<'a> Bridge<'a> {
                 }
             },
             Kind::Audio { .. } => {}
+        }
+
+        if style.backdrop_blur.is_some_and(|radius| radius > px(0.)) {
+            self.see_through += 1;
+        }
+        style.moves_as_one = Some(self.see_through == see_through);
+        if style
+            .blend_mode
+            .is_some_and(|mode| mode != BlendMode::Normal)
+        {
+            self.see_through += 1;
         }
 
         let probe = self.probes.as_ref().and_then(|probes| {
@@ -1153,11 +1168,15 @@ impl gpui::Element for MediaContent {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) {
+        // An SVG's shapes are drawn between pixels as they are.
+        if !matches!(self.media, Media::Vector(_)) {
+            window.note_box(bounds);
+        }
     }
 
     fn paint(
@@ -1408,11 +1427,12 @@ impl gpui::Element for GradientLayer {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) {
+        window.note_box(bounds);
     }
 
     fn paint(

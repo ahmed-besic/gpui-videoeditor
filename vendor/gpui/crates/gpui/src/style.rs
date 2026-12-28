@@ -300,6 +300,13 @@ pub struct Style {
     /// each on its own. Only the wgpu renderer draws the effect layers this needs.
     pub group_opacity: bool,
 
+    /// Where boxes in this element touch or are cut off, `translate` moves it as one picture,
+    /// drawn on whole pixels, by what's left of a pixel, rather than each part on its own: then
+    /// they show no seams, as at rest. Not for one that has a backdrop blur in it, or a child
+    /// with a blend mode: they would see only the picture. Only the wgpu renderer draws the
+    /// effect layers this needs.
+    pub moves_as_one: bool,
+
     /// Blurs what is behind this element within its rounded box, like CSS
     /// `backdrop-filter: blur()`: the Gaussian's standard deviation. Zero for none.
     pub backdrop_blur: Pixels,
@@ -1014,6 +1021,7 @@ impl Default for Style {
             mouse_cursor: None,
             opacity: None,
             group_opacity: false,
+            moves_as_one: false,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,
             color_filter: ColorFilter::default(),

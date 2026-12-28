@@ -1,7 +1,6 @@
-#[cfg(debug_assertions)]
-use crate::BorderStyle;
 use crate::{
-    App, Bounds, Corners, Edges, Fill, Hsla, Pixels, Style, Window, color::BackgroundTag, quad,
+    App, BorderStyle, Bounds, Corners, Edges, Fill, Hsla, Pixels, Style, Window,
+    color::BackgroundTag, px, quad,
 };
 
 /// Use this struct for interfacing with the 'debug_below' styling from your own elements.
@@ -16,9 +15,9 @@ impl crate::Global for DebugBelow {}
 impl Style {
     /// Paints the background of an element styled with this style, and calls `continuation`
     /// to paint its content before the border. With a `blur`, a `color_filter`, a `blend_mode`
-    /// or a `group_opacity`, all of it is composited together, over its backdrop blur: that
-    /// reads what's behind the element, so it stays out of the element's own layer, which
-    /// starts empty.
+    /// or a `group_opacity`, or where it `moves_as_one`, all of it is composited together, over
+    /// its backdrop blur: that reads what's behind the element, so it stays out of the
+    /// element's own layer, which starts empty.
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
@@ -84,9 +83,20 @@ impl Style {
                 None => Hsla::default(),
             };
             border_color.a = 0.;
+            // Under a solid border it ends up to a pixel early: where the edge both would have
+            // lies between pixels, it would show outside the border.
+            let hidden = self.border_style == BorderStyle::Solid
+                && self.border_color.is_some_and(|color| color.is_opaque());
+            let inset = if hidden {
+                let widths = self.border_widths.to_pixels(rem_size);
+                let narrowest = (widths.top.min(widths.right)).min(widths.bottom.min(widths.left));
+                (narrowest / 2.).min(px(1.) / window.scale_factor())
+            } else {
+                px(0.)
+            };
             window.paint_quad(quad(
-                bounds,
-                corner_radii,
+                bounds.inset(inset),
+                corner_radii.map(|radius| (*radius - inset).max(px(0.))),
                 background_color.unwrap_or_default(),
                 Edges::default(),
                 border_color,
@@ -115,6 +125,20 @@ impl Style {
         #[cfg(debug_assertions)]
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
+        }
+    }
+
+    /// Tells the window where this element's boxes are, for an ancestor that `moves_as_one`.
+    pub(crate) fn note_boxes(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let has_border = self.is_border_visible();
+        let background = self.background.as_ref().and_then(Fill::color);
+        if has_border || background.is_some_and(|color| !color.is_transparent()) {
+            window.note_box(bounds);
+        }
+        if has_border {
+            // What fills the element touches its border from inside.
+            let widths = self.border_widths.to_pixels(window.rem_size());
+            window.note_box(bounds.extend(widths.map(|width| -*width)));
         }
     }
 

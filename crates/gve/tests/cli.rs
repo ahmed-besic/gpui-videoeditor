@@ -1152,6 +1152,44 @@ fn slow_movement_shows_every_step_between_two_pixels() {
 }
 
 #[test]
+fn what_moves_together_moves_as_one_picture() {
+    let dir = TempDir::new("one-picture");
+    // Half a pixel down and right: every edge covers half of the pixels it crosses.
+    let scene = dir.scene(
+        r#"export const meta = { width: 400, height: 120, fps: 10, duration: 0.1 }
+           const half = { x: 0.5, y: 0.5 }
+           export default () => <div class="size-full bg-black">
+             <div class="absolute left-[20px] top-[20px] flex" style={half}>
+               <div class="w-[30px] h-[60px] bg-[#00ff00]" /><div class="w-[30px] h-[60px] bg-[#00ff00]" />
+             </div>
+             <div class="absolute left-[120px] top-[20px] w-[80px] h-[60px] border-8 border-[#0000ff] bg-white" style={half} />
+             <div class="absolute left-[230px] top-[20px] size-[60px] overflow-hidden" style={half}>
+               <div class="absolute -left-[20px] -top-[20px] size-[200px] bg-white" />
+             </div>
+             <div class="absolute left-[320px] top-[20px] size-[60px] bg-white" style={{ ...half, opacity: 0.5 }}>
+               <div class="m-4 size-[20px] bg-[#ff0000]" />
+             </div>
+           </div>"#,
+    );
+    let out = dir.0.join("out.bgra");
+    let output = gve(&["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frame = fs::read(&out).unwrap();
+    for (what, x, y, [r, g, b]) in [
+        ("where two boxes touch", 50, 50, [0, 255, 0]),
+        ("a border's outer edge, without the white inside it", 160, 20, [0, 0, 128]),
+        ("the edge overflow-hidden cuts", 260, 20, [128, 128, 128]),
+        ("a faded box's edge", 370, 20, [64, 64, 64]),
+        ("in a faded box", 370, 40, [128, 128, 128]),
+        ("a box in a faded box", 346, 46, [128, 0, 0]),
+    ] {
+        let pixel = &frame[(y * 400 + x) * 4..][..3];
+        let near = pixel.iter().zip([b, g, r]).all(|(a, b): (&u8, u8)| a.abs_diff(b) <= 2);
+        assert!(near, "{what}: {pixel:?} (BGR), not {:?}", [b, g, r]);
+    }
+}
+
+#[test]
 fn letters_move_by_fractions_and_percentages_center_on_whole_pixels() {
     let dir = TempDir::new("fractions");
     // Down by a fifth and four fifths of a pixel.

@@ -1,0 +1,1 @@
+gpui: Add `Style::moves_as_one`: where boxes in an element touch or are cut off, it is drawn on whole pixels and moved as one picture by the rest of a pixel, so that it shows no seams. `Window::note_box` tells it of boxes a custom element paints, and `LayerEffect::offset` moves the layer.

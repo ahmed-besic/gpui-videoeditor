@@ -714,8 +714,51 @@ pub struct ElementTransformation {
     /// The 3D transformation its children's own are applied after, when its perspective or
     /// preserved 3D space makes that more than `matrix`.
     context: Option<TransformationMatrix3d>,
+    /// How much further it's moved, once drawn: less than a pixel. See [`Style::moves_as_one`].
+    fraction: Point<ScaledPixels>,
     /// Its back faces the viewer, and its style hides it then.
     pub hidden: bool,
+}
+
+impl ElementTransformation {
+    /// The same movement by whole pixels, and by the rest once the element is drawn, for one
+    /// that is only moved.
+    pub(crate) fn as_one(mut self) -> Self {
+        if self.matrix.is_affine()
+            && self.matrix.rotation_scale == TransformationMatrix::unit().rotation_scale
+        {
+            let [x, y] = self.matrix.translation;
+            let rest = |v: f32| match v - v.round() {
+                v if v.abs() < 1e-3 => ScaledPixels(0.),
+                v => ScaledPixels(v),
+            };
+            self.matrix.translation = [x.round(), y.round()];
+            self.fraction = point(rest(x), rest(y));
+        }
+        self
+    }
+}
+
+/// A background, border or image, in device pixels. See [`Window::note_box`].
+struct PaintedBox {
+    bounds: Bounds<ScaledPixels>,
+    content_mask: Bounds<ScaledPixels>,
+}
+
+impl PaintedBox {
+    /// Whether an edge of one lies on an edge of the other. Moved by a fraction of a pixel,
+    /// each only partly covers the pixels there, and what's behind them shows.
+    fn touches(&self, other: &Self) -> bool {
+        let near = |a: ScaledPixels, b: ScaledPixels| (a.0 - b.0).abs() < 0.4;
+        let edges = |[a, b]: [ScaledPixels; 2], [c, d]: [ScaledPixels; 2]| {
+            near(a, c) || near(a, d) || near(b, c) || near(b, d)
+        };
+        let overlap = |[a, b]: [ScaledPixels; 2], [c, d]: [ScaledPixels; 2]| a < d && c < b;
+        let x = |bounds: &Bounds<ScaledPixels>| [bounds.left(), bounds.right()];
+        let y = |bounds: &Bounds<ScaledPixels>| [bounds.top(), bounds.bottom()];
+        let (a, b) = (&self.bounds, &other.bounds);
+        edges(x(a), x(b)) && overlap(y(a), y(b)) || edges(y(a), y(b)) && overlap(x(a), x(b))
+    }
 }
 
 /// An identifier for a tooltip.
@@ -1519,6 +1562,11 @@ pub struct Window {
     /// The 3D transformation children's own are applied after, when a parent's perspective or
     /// preserved 3D space makes it more than `element_transformation`.
     element_transformation_3d: Option<TransformationMatrix3d>,
+    /// What the element being painted still has to be moved by, for its
+    /// [`Self::paint_filtered`] to take. See [`Style::moves_as_one`].
+    element_fraction: Point<ScaledPixels>,
+    /// See [`Self::note_box`].
+    painted_boxes: Vec<PaintedBox>,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2742,6 +2790,8 @@ impl Window {
             element_opacity: 1.0,
             element_transformation: TransformationMatrix::unit(),
             element_transformation_3d: None,
+            element_fraction: Point::default(),
+            painted_boxes: Vec::new(),
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4426,6 +4476,7 @@ impl Window {
 
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
+        self.painted_boxes.clear();
         self.tooltip_bounds.take();
 
         self.a11y.sync_active_flag();
@@ -5059,6 +5110,7 @@ impl Window {
                 context: self
                     .element_transformation_3d
                     .map(|context| context.compose(transformation.into())),
+                fraction: Point::default(),
                 hidden: false,
             },
             f,
@@ -5091,6 +5143,7 @@ impl Window {
             return ElementTransformation {
                 matrix: self.element_transformation.compose(transformation),
                 context: None,
+                fraction: Point::default(),
                 hidden: false,
             };
         }
@@ -5123,6 +5176,7 @@ impl Window {
         ElementTransformation {
             matrix: transformation.project(),
             context,
+            fraction: Point::default(),
             hidden: style.backface_visibility == BackfaceVisibility::Hidden
                 && transformation.faces_away(),
         }
@@ -5139,8 +5193,10 @@ impl Window {
         let previous = (self.element_transformation, self.element_transformation_3d);
         self.element_transformation = transformation.matrix;
         self.element_transformation_3d = transformation.context;
+        self.element_fraction = transformation.fraction;
         let result = f(self);
         (self.element_transformation, self.element_transformation_3d) = previous;
+        self.element_fraction = Point::default();
         result
     }
 
@@ -5166,6 +5222,35 @@ impl Window {
             let [x, y] = transformation.translation;
             point(px(x / self.scale_factor), px(y / self.scale_factor))
         })
+    }
+
+    /// Tells the window, in prepaint, that a background, border or image will be painted at
+    /// `bounds`, for the elements it's in that [`Style::moves_as_one`].
+    pub fn note_box(&mut self, bounds: Bounds<Pixels>) {
+        let bounds = (self.element_transformation).transform_bounds(self.snap_bounds(bounds));
+        let content_mask = self.snapped_content_mask().bounds;
+        self.painted_boxes.push(PaintedBox {
+            bounds,
+            content_mask,
+        });
+    }
+
+    /// How many boxes [`Self::note_box`] knows of, for [`Self::has_seams`].
+    pub(crate) fn noted_boxes(&self) -> usize {
+        self.painted_boxes.len()
+    }
+
+    /// Whether any of the boxes noted since there were `start` touch each other, or are cut off
+    /// by more than the content mask in effect.
+    pub(crate) fn has_seams(&self, start: usize) -> bool {
+        // Comparing more of them all takes longer than drawing them in a layer.
+        const MOST_BOXES: usize = 300;
+        let boxes = &self.painted_boxes[start..];
+        let outside = self.snapped_content_mask().bounds;
+        boxes.len() > MOST_BOXES
+            || (boxes.iter())
+                .any(|it| it.bounds.intersect(&outside) != it.bounds.intersect(&it.content_mask))
+            || (boxes.iter().enumerate()).any(|(i, a)| boxes[i + 1..].iter().any(|b| a.touches(b)))
     }
 
     /// Whether the transformation only moves what is painted, by whole device pixels. Then it
@@ -5675,7 +5760,8 @@ impl Window {
     /// `blend_mode`. `radius` is the Gaussian's standard deviation, scaled with the element at
     /// `bounds` (at its center, under perspective). Without a blur, a color filter or a blend
     /// mode, `f` paints as usual, unless `group_opacity` is set and the element opacity is
-    /// below 1: then a layer is composited too, if any of what `f` paints overlaps.
+    /// below 1 and any of what `f` paints overlaps, or the element moves as one by a fraction of
+    /// a pixel (see [`Style::moves_as_one`]): then a layer is composited too.
     ///
     /// What is painted in the layer is clipped by the content mask after it's filtered, not
     /// before, and its text is drawn without subpixel antialiasing.
@@ -5691,7 +5777,9 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.invalidator.debug_assert_paint();
+        let offset = mem::take(&mut self.element_fraction);
         if radius <= Pixels::ZERO
+            && offset == Point::default()
             && color_filter == ColorFilter::default()
             && blend_mode == BlendMode::Normal
             && !(group_opacity && self.element_opacity < 1.)
@@ -5703,12 +5791,20 @@ impl Window {
             color_filter,
             blend_mode,
             opacity: self.element_opacity,
+            offset,
             content_mask: self.snapped_content_mask(),
         };
         let content_mask_stack = mem::take(&mut self.content_mask_stack);
         let element_opacity = mem::replace(&mut self.element_opacity, 1.);
         // Subpixel text doesn't write alpha, which a layer starting transparent needs.
         let can_use_subpixel_rendering = mem::replace(&mut self.can_use_subpixel_rendering, false);
+        if offset != Point::default() {
+            // The window's edge cuts nothing off that moves away from it.
+            let everywhere = point(px(1e6), px(1e6));
+            self.content_mask_stack.push(ContentMask {
+                bounds: Bounds::from_corners(-everywhere, everywhere),
+            });
+        }
         self.next_frame.scene.push_effect_layer();
         let result = f(self);
         self.next_frame.scene.pop_effect_layer(effect);
