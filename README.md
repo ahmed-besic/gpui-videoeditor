@@ -164,14 +164,14 @@ Get a prebuilt binary from the [latest release](https://github.com/ahmed-besic/g
 
 | Platform | File | ffmpeg |
 |---|---|---|
-| macOS 11+ on Apple Silicon | `gve-v0.1.3-aarch64-macos.tar.gz` | `brew install ffmpeg` |
-| Linux x86_64, glibc 2.35+ (Ubuntu 22.04+), with a Vulkan driver (software lavapipe works) | `gve-v0.1.3-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
-| Windows 10/11 x86_64 (DirectX 12; works without a GPU too) | `gve-v0.1.3-x86_64-windows.zip` | `winget install Gyan.FFmpeg` |
+| macOS 11+ on Apple Silicon | `gve-v0.1.4-aarch64-macos.tar.gz` | `brew install ffmpeg` |
+| Linux x86_64, glibc 2.35+ (Ubuntu 22.04+), with a Vulkan driver (software lavapipe works) | `gve-v0.1.4-x86_64-linux.tar.gz` | your package manager, or a static build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) |
+| Windows 10/11 x86_64 (DirectX 12; works without a GPU too) | `gve-v0.1.4-x86_64-windows.zip` | `winget install Gyan.FFmpeg` |
 
 ```sh
 # macOS example
-curl -L https://github.com/ahmed-besic/gpui-videoeditor/releases/download/v0.1.3/gve-v0.1.3-aarch64-macos.tar.gz | tar xz
-cd gve-v0.1.3-aarch64-macos
+curl -L https://github.com/ahmed-besic/gpui-videoeditor/releases/download/v0.1.4/gve-v0.1.4-aarch64-macos.tar.gz | tar xz
+cd gve-v0.1.4-aarch64-macos
 ./gve new my-video --template explainer
 ./gve render my-video/scene.tsx -o my-video.mp4
 ```
@@ -180,7 +180,7 @@ The binaries aren't code-signed. On macOS, if you downloaded with a browser, run
 
 ### Updating
 
-`gve update` installs the newest release in place of the one you have. `gve new` does it by itself, so each project starts on the newest version. Other commands only tell you when there's a new release (at most once a day), because a new version can change how an existing video looks. `GVE_NO_UPDATE=1` turns off both. Versions up to 0.1.2 don't have this: download the next one by hand.
+`gve update` installs the newest release in place of the one you have. `gve new` does it by itself, so each project starts on the newest version. Other commands only tell you when there's a new release (at most once a day), because a new version can change how an existing video looks. `GVE_NO_UPDATE=1` turns off both. Versions up to 0.1.3 don't have this: download the next one by hand.
 
 ### Build from source
 
