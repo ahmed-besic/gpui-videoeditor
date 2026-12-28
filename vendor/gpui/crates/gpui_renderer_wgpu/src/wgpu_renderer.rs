@@ -3910,6 +3910,12 @@ impl QueryPool {
 
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
 impl WgpuHeadlessRenderer {
+    /// Opens the GPU on another thread, so a renderer made later finds it open.
+    pub fn open_gpu_early() {
+        // A failure is reported when the renderer is made: that tries again.
+        std::thread::spawn(WgpuContext::new_headless);
+    }
+
     pub fn new() -> anyhow::Result<Self> {
         let (context, target_format) = WgpuContext::new_headless()?;
         // The device may be shared with earlier renderers; observe only errors raised from

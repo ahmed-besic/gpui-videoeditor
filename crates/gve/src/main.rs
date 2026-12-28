@@ -14,10 +14,16 @@ mod svg_gpu;
 mod tree;
 mod update;
 
-use std::{path::Path, process::ExitCode, time::Instant};
+use std::{
+    io::{self, Write as _},
+    path::Path,
+    process::ExitCode,
+    time::Instant,
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::BgraImage;
+use gpui_renderer_wgpu::WgpuHeadlessRenderer;
 use serde_json::json;
 
 use crate::{
@@ -185,6 +191,24 @@ const FONT_RENDERING_ENV_VARS: &[&str] = &[
 ];
 
 fn main() -> Result<ExitCode> {
+    let result = command();
+    // A command can be done before the threads that open the GPU and compile its pipelines (when
+    // the scene fails to load, say), and the driver's exit handlers would crash them.
+    #[cfg(unix)]
+    {
+        if let Err(e) = &result {
+            eprintln!("Error: {e:?}");
+        }
+        let _ = io::stdout().flush();
+        let failed = !matches!(result, Ok(ExitCode::SUCCESS));
+        // SAFETY: ends the process.
+        unsafe { libc::_exit(failed.into()) }
+    }
+    #[cfg(not(unix))]
+    result
+}
+
+fn command() -> Result<ExitCode> {
     // Clear font-rendering overrides before GPUI initializes so output pixels are deterministic.
     for var in FONT_RENDERING_ENV_VARS {
         // SAFETY: called on the main thread before spawning any threads.
@@ -208,6 +232,9 @@ fn main() -> Result<ExitCode> {
             ),
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if let "frame" | "render" | "sheet" | "studio" = command.as_str() {
+        WgpuHeadlessRenderer::open_gpu_early();
     }
     let result = run(command, rest);
     if let "check" | "frame" | "inspect" | "render" | "sheet" | "studio" = command.as_str() {
