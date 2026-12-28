@@ -252,6 +252,25 @@ fn should_make_room_with_the_pictures_a_save_replaced() {
 }
 
 #[test]
+fn should_make_room_with_the_pictures_past_a_shortened_videos_end() {
+    // Given the last frames of a video that fill the room
+    let mut ready = Ready::new(noise(0).bytes() * 7 / 2);
+    ready.restart(6, false);
+    for frame in 3..6 {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), 3);
+    }
+
+    // When a save ends it before them
+    ready.restart(3, true);
+    for frame in 0..3 {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), 0);
+    }
+
+    // Then what's left of it gets ready
+    assert_eq!(ready.spans(), [0..3]);
+}
+
+#[test]
 fn should_reload_on_scene_edit() {
     let dir = std::env::temp_dir().join(format!("gve-studio-reload-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

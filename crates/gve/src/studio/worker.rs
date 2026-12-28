@@ -482,7 +482,8 @@ impl Worker {
             return next;
         }
         // Drawn now, a frame is ready when the playhead gets there, not after.
-        let late = (self.preview_took.0.as_secs_f64() * fps).ceil() as u32;
+        let late = (self.preview_took.0.as_secs_f64() * fps).ceil();
+        let late = late.min(AHEAD * fps) as u32;
         let next = ready.next_missing((frame + late) % total)?;
         let ahead = (next + total - frame) % total;
         (f64::from(ahead) <= AHEAD * fps).then_some(next)
@@ -528,6 +529,10 @@ impl Worker {
             };
             renderer.set_scale(scale);
             drawn = Some(Arc::new(image(renderer.render_frame(tree)?)));
+            // The first one also makes the renderer.
+            if renderer.timings.frames > 1 {
+                self.preview_took = (start.elapsed(), scale);
+            }
         }
         if wanted && let Some(image) = &drawn {
             self.send(Event::Frame(Frame {
@@ -538,9 +543,6 @@ impl Worker {
                 targets: Vec::new(),
                 before: None,
             }));
-        }
-        if drawn.is_some() {
-            self.preview_took = (start.elapsed(), scale);
         }
         let picture = drawn.map(|image| Picture::pack(&image));
         let kept = lock(&self.ready).add(frame, digest, tracks, picture, want.frame);

@@ -130,10 +130,13 @@ impl Ready {
         let total = self.frames.len() as u32;
         while self.bytes() > self.room {
             let least = self.pictures.iter().max_by_key(|(digest, kept)| {
-                let now = self.frames.get(kept.frame as usize);
-                let replaced =
-                    matches!(now, Some(Some(Slot::Drawn { digest: d, .. })) if d != *digest);
-                let ahead = (kept.frame % total + total - playhead % total) % total;
+                let replaced = match self.frames.get(kept.frame as usize) {
+                    Some(Some(Slot::Drawn { digest: now, .. })) => now != *digest,
+                    Some(None) => false,
+                    // It throws now, or the video ends before it.
+                    Some(Some(Slot::Failed(_))) | None => true,
+                };
+                let ahead = (kept.frame + total - playhead % total) % total;
                 (replaced, ahead)
             });
             let Some(least) = least.map(|(digest, _)| *digest) else {
