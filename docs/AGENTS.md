@@ -27,7 +27,7 @@ my-video/
 2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls). Give rows of an animated list a stable `id`: `check` then reports a row's problem once, not again at every place it moves to.
 3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`. `check` only looks every 0.5 s and at each sequence's first and last frame, so look at fast motion yourself: `gve sheet scene.tsx --at 1,1.05,1.1,1.2`.
 4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags.
-5. Repeat 2–4 until `check` is clean and the sheet looks right, then show it: `gve render scene.tsx --quality draft -o draft.mp4`. A draft is the whole video, sound included, in about a quarter of the time: same layout and timing, but 540p, 20–30 fps and without motion blur. Send one after every change someone wants to see, and say it's a draft.
+5. Repeat 2–4 until `check` is clean and the sheet looks right, then show it: `gve render scene.tsx --quality draft -o draft.mp4`. A draft is the whole video, sound included, in about a quarter of the time: same layout and timing, but 540p, 20–30 fps and without motion blur. Send one after every change someone wants to see, and say it's a draft. If they have `gve studio` open, saving is enough: it shows the change at once.
 6. When they're happy with it, `gve render scene.tsx -o out.mp4`. Never hand over a draft as the finished video.
 
 | Command | For |
