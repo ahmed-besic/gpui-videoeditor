@@ -62,12 +62,38 @@ pub struct SvgRenderer {
 /// [`SvgRenderer::render_parsed`]. Parsing resolves fonts and converts text
 /// to paths, so callers that need to rasterize the same SVG at multiple
 /// scales should retain this value to avoid re-paying the parse cost.
-pub struct ParsedSvg(usvg::Tree);
+pub struct ParsedSvg {
+    tree: Arc<usvg::Tree>,
+    /// Set by [`Self::only`].
+    only: Option<Vec<(usvg::Node, usvg::Transform)>>,
+}
 
 impl ParsedSvg {
     /// The parsed tree, with text converted to paths.
     pub fn tree(&self) -> &usvg::Tree {
-        &self.0
+        &self.tree
+    }
+
+    /// The same SVG with nothing but some of its nodes, each with the transformation of the
+    /// group it's in: for drawing the others another way.
+    pub fn only(&self, nodes: Vec<(usvg::Node, usvg::Transform)>) -> Self {
+        Self {
+            tree: self.tree.clone(),
+            only: Some(nodes),
+        }
+    }
+
+    fn draw(&self, transform: usvg::Transform, pixmap: &mut PixmapMut) {
+        let Some(nodes) = &self.only else {
+            return resvg::render(&self.tree, transform, pixmap);
+        };
+        for (node, group) in nodes {
+            // `render_node` moves the node's box to the origin: move it back.
+            if let Some(at) = node.abs_layer_bounding_box() {
+                let transform = transform.pre_concat(*group).pre_translate(at.x(), at.y());
+                resvg::render_node(node, transform, pixmap);
+            }
+        }
     }
 }
 
@@ -150,7 +176,10 @@ impl SvgRenderer {
             },
         };
         static OPTIONS: LazyLock<usvg::Options> = LazyLock::new(usvg::Options::default);
-        usvg::Tree::from_data(bytes, &OPTIONS, &resolvers).map(ParsedSvg)
+        usvg::Tree::from_data(bytes, &OPTIONS, &resolvers).map(|tree| ParsedSvg {
+            tree: Arc::new(tree),
+            only: None,
+        })
     }
 
     /// Loads an SVG and its directly referenced images through `fs`. Relative
@@ -246,7 +275,7 @@ impl SvgRenderer {
         push_xml_escaped(&mut svg, text);
         svg.push_str("</text></svg>");
 
-        let ParsedSvg(tree) = self.parse_svg(svg.as_bytes())?;
+        let tree = self.parse_svg(svg.as_bytes())?.tree;
         Ok(underline_width(tree.root()))
     }
 
@@ -275,7 +304,7 @@ impl SvgRenderer {
                 SMOOTH_SVG_SCALE_FACTOR,
             ),
         };
-        let pixmap = rasterize_tree(&svg.0, size)?;
+        let pixmap = rasterize_tree(svg, size)?;
         let (width, height) = (pixmap.width(), pixmap.height());
         let mut buffer = pixmap.take();
         let rasterized = Instant::now();
@@ -318,12 +347,12 @@ impl SvgRenderer {
         let canvas = &mut canvas[..stride * height];
         let mut pixmap = PixmapMut::from_bytes(canvas, width as u32, height as u32)
             .ok_or(usvg::Error::InvalidSize)?;
-        let svg_size = svg.0.size();
+        let svg_size = svg.tree.size();
         let transform = resvg::tiny_skia::Transform::from_scale(
             width as f32 / svg_size.width(),
             height as f32 / svg_size.height(),
         );
-        resvg::render(&svg.0, transform, &mut pixmap);
+        svg.draw(transform, &mut pixmap);
         let rasterized = Instant::now();
 
         let mut cells = Vec::new();
@@ -388,7 +417,7 @@ impl SvgRenderer {
                 self.render_pixmap(&bytes, size)?
             }
             SvgContent::Bytes(bytes) => self.render_pixmap(bytes, size)?,
-            SvgContent::Parsed(svg) => rasterize_tree(&svg.0, size)?,
+            SvgContent::Parsed(svg) => rasterize_tree(svg, size)?,
         };
         let size = Size::new(
             DevicePixels(pixmap.width() as i32),
@@ -399,17 +428,16 @@ impl SvgRenderer {
     }
 
     fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
-        let ParsedSvg(tree) = self.parse_svg(bytes)?;
-        rasterize_tree(&tree, size)
+        rasterize_tree(&self.parse_svg(bytes)?, size)
     }
 }
 
-fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
+fn rasterize_tree(svg: &ParsedSvg, size: SvgSize) -> Result<Pixmap, usvg::Error> {
     // Cap the size of the rendered pixmap to avoid texture allocation panics
     // Related issue: #56466
     const MAX_SIZE: f32 = MAX_SVG_RASTER_SIZE as f32;
 
-    let svg_size = tree.size();
+    let svg_size = svg.tree.size();
     let (mut width, mut height) = match size {
         SvgSize::Size(size) => {
             let scale = i32::from(size.width) as f32 / svg_size.width();
@@ -440,7 +468,7 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
         height / svg_size.height(),
     );
 
-    resvg::render(tree, transform, &mut pixmap.as_mut());
+    svg.draw(transform, &mut pixmap.as_mut());
 
     Ok(pixmap)
 }
@@ -636,7 +664,7 @@ mod tests {
                     <image href="{href}" width="10" height="10"/>
                 </svg>"#
             );
-            let ParsedSvg(tree) = renderer.parse_svg(document.as_bytes()).unwrap();
+            let tree = renderer.parse_svg(document.as_bytes()).unwrap().tree;
             tree.root().children().len()
         };
         assert_eq!(
@@ -808,8 +836,8 @@ mod tests {
         let document = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
             <text y="25" font-family="IBM Plex Sans">A</text>
         </svg>"#;
-        let ParsedSvg(first) = renderer.parse_svg(document)?;
-        let ParsedSvg(second) = renderer.parse_svg(document)?;
+        let first = renderer.parse_svg(document)?.tree;
+        let second = renderer.parse_svg(document)?.tree;
         assert!(!Arc::ptr_eq(
             &first.font(FontKey(0)).unwrap().data,
             &second.font(FontKey(0)).unwrap().data
@@ -819,11 +847,11 @@ mod tests {
 
     #[test]
     fn missing_family_retains_weight_and_style() -> Result<()> {
-        let ParsedSvg(tree) = test_renderer().parse_svg(
+        let tree = test_renderer().parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
                 <text id="line" y="25" font-family="Missing" font-weight="bold" font-style="italic">A</text>
             </svg>"#,
-        )?;
+        )?.tree;
         let Some(usvg::Node::Text(line)) = tree.node_by_id("line") else {
             panic!("expected a text node");
         };
@@ -834,11 +862,11 @@ mod tests {
 
     #[test]
     fn generic_family_uses_the_platform_mapping() -> Result<()> {
-        let ParsedSvg(tree) = test_renderer().parse_svg(
+        let tree = test_renderer().parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
                 <text id="line" y="25" font-family="Missing, monospace">M</text>
             </svg>"#,
-        )?;
+        )?.tree;
         let Some(usvg::Node::Text(line)) = tree.node_by_id("line") else {
             panic!("expected a text node");
         };
@@ -855,11 +883,11 @@ mod tests {
             .text_system
             .add_fonts(vec![Cow::Borrowed(fallback)])?;
         // Only Plex covers Å and only the format 13 font covers U+E000.
-        let ParsedSvg(tree) = renderer.parse_svg(
+        let tree = renderer.parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
                 <text id="line" y="25" font-family="IBM Plex Sans">&#xC5;&#xE000;</text>
             </svg>"#,
-        )?;
+        )?.tree;
         let Some(usvg::Node::Text(line)) = tree.node_by_id("line") else {
             panic!("expected a text node");
         };
