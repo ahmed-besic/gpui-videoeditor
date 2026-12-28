@@ -1072,6 +1072,38 @@ fn render_json_counts_svg_cache_hits() {
 }
 
 #[test]
+fn a_moved_svg_lands_on_the_same_pixels_in_cells_as_whole() {
+    // Rounded corners too small to show keep an SVG's raster in one piece. Centered in a box 1px
+    // wider, it starts half a pixel in, so rounding before the move lands it 1px off.
+    let draw = |class: &str| {
+        let dir = TempDir::new(&format!("svg-cells{}", class.len()));
+        let scene = dir.scene(&format!(
+            r#"export const meta = {{ width: 400, height: 300, fps: 30, duration: 1 }}
+               export default () => <div class="size-full bg-black">
+                 <svg viewBox="0 0 300 200" class="absolute left-[10px] top-[20px] w-[301px] h-[200px] {class}"
+                   style={{{{ x: 0.3, y: 7.4 }}}}>
+                   <circle cx="130" cy="90" r="60.5" fill="orange" fill-opacity="0.7" />
+                   <path d="M5 190L290 12" stroke="white" stroke-width="3" />
+                 </svg>
+               </div>"#
+        ));
+        let out = dir.0.join("frame.png");
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", "0")
+            .args(["frame", &scene, "--t", "0", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && !stderr.contains("warning:"),
+            "{stderr}"
+        );
+        image::open(out).unwrap().into_rgba8()
+    };
+    assert!(draw("") == draw("rounded-[0.001px]"));
+}
+
+#[test]
 fn render_summary_names_the_gpu_and_its_backend() {
     let dir = TempDir::new("gpu");
     let scene = dir.scene(

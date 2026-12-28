@@ -1,0 +1,1 @@
+gpui: Add `SvgRenderer::render_parsed_cells`, which rasterizes a parsed SVG at an exact size and returns it in square cells without the empty ones, so an SVG that changes every frame converts and uploads only what it covers. `MAX_SVG_RASTER_SIZE` is the longest side an SVG is rasterized at.

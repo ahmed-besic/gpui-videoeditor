@@ -1,23 +1,36 @@
 use crate::ImageFrame;
 use crate::{
     AssetSource, DevicePixels, Font, FontId, FontStyle, FontWeight, GenericFontFamily, IsZero,
-    RenderImage, Result, SharedString, Size, TextSystem,
+    Point, RenderImage, Result, SharedString, Size, TextSystem,
     file_system::{FileSystem, ReadLimit},
-    swap_rgba_pa_to_bgra,
+    point, swap_rgba_pa_to_bgra,
 };
 use gpui_util::collections::FxHashMap;
 use parking_lot::Mutex;
-use resvg::tiny_skia::Pixmap;
+use resvg::tiny_skia::{Pixmap, PixmapMut};
 use smallvec::SmallVec;
 use std::{
     hash::Hash,
+    ops::Range,
     path::Path,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use usvg::{FontData, FontKey, FontResolver};
 
-/// Where [`SvgRenderer::render_parsed_timed`] spent its time.
+/// The longest side, in device pixels, an SVG is rasterized at.
+pub const MAX_SVG_RASTER_SIZE: i32 = 8192;
+
+/// A part of an SVG's raster, from [`SvgRenderer::render_parsed_cells`].
+pub struct SvgCell {
+    /// Where it is in the raster.
+    pub origin: Point<DevicePixels>,
+    /// Its pixels.
+    pub image: Arc<RenderImage>,
+}
+
+/// Where [`SvgRenderer::render_parsed_timed`] or [`SvgRenderer::render_parsed_cells`] spent
+/// its time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RasterTimings {
     /// resvg drawing the tree into a premultiplied RGBA pixmap.
@@ -282,6 +295,73 @@ impl SvgRenderer {
         Ok((Arc::new(image), timings))
     }
 
+    /// Rasterizes a previously parsed SVG at exactly `size`, at most [`MAX_SVG_RASTER_SIZE`] on
+    /// a side, and returns the raster in square cells, without the empty ones: what changes
+    /// every frame and leaves most of its box empty converts and uploads only what it covers.
+    ///
+    /// `canvas` is memory to draw in, kept between calls (it starts out empty).
+    pub fn render_parsed_cells(
+        &self,
+        svg: &ParsedSvg,
+        size: Size<DevicePixels>,
+        canvas: &mut Vec<u8>,
+    ) -> Result<(Vec<SvgCell>, RasterTimings), usvg::Error> {
+        const CELL: usize = 128;
+
+        let start = Instant::now();
+        let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let stride = width * 4;
+        // All zeros between calls: the pixels a call draws are cleared as they're copied out.
+        if canvas.len() < stride * height {
+            canvas.resize(stride * height, 0);
+        }
+        let canvas = &mut canvas[..stride * height];
+        let mut pixmap = PixmapMut::from_bytes(canvas, width as u32, height as u32)
+            .ok_or(usvg::Error::InvalidSize)?;
+        let svg_size = svg.0.size();
+        let transform = resvg::tiny_skia::Transform::from_scale(
+            width as f32 / svg_size.width(),
+            height as f32 / svg_size.height(),
+        );
+        resvg::render(&svg.0, transform, &mut pixmap);
+        let rasterized = Instant::now();
+
+        let mut cells = Vec::new();
+        for top in (0..height).step_by(CELL) {
+            for left in (0..width).step_by(CELL) {
+                let (w, h) = (CELL.min(width - left), CELL.min(height - top));
+                let rows = (top..top + h).map(|y| {
+                    let start = y * stride + left * 4;
+                    start..start + w * 4
+                });
+                // Without stopping at the first set byte, so that it vectorizes.
+                let any = |row: Range<usize>| canvas[row].iter().fold(0, |any, byte| any | byte) != 0;
+                if !rows.clone().any(any) {
+                    continue;
+                }
+                let mut pixels = Vec::with_capacity(w * h * 4);
+                for row in rows {
+                    pixels.extend_from_slice(&canvas[row.clone()]);
+                    canvas[row].fill(0);
+                }
+                for pixel in pixels.chunks_exact_mut(4) {
+                    swap_rgba_pa_to_bgra(pixel);
+                }
+                let frame = ImageFrame::from_bgra(w as u32, h as u32, pixels, Duration::ZERO)
+                    .expect("a cell has exactly four bytes per pixel");
+                cells.push(SvgCell {
+                    origin: point(DevicePixels(left as i32), DevicePixels(top as i32)),
+                    image: Arc::new(RenderImage::from_frames([frame])),
+                });
+            }
+        }
+        let timings = RasterTimings {
+            rasterize: rasterized - start,
+            convert: rasterized.elapsed(),
+        };
+        Ok((cells, timings))
+    }
+
     /// Renders the given bytes into an image buffer.
     pub fn render_single_frame(
         &self,
@@ -327,7 +407,7 @@ impl SvgRenderer {
 fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Error> {
     // Cap the size of the rendered pixmap to avoid texture allocation panics
     // Related issue: #56466
-    const MAX_SIZE: f32 = 8192.0;
+    const MAX_SIZE: f32 = MAX_SVG_RASTER_SIZE as f32;
 
     let svg_size = tree.size();
     let (mut width, mut height) = match size {
@@ -604,6 +684,43 @@ mod tests {
                 image.size(0),
                 Size::new(DevicePixels(expected_width), DevicePixels(expected_height))
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cells_hold_the_raster_and_leave_out_what_is_empty() -> Result<()> {
+        let renderer = test_renderer();
+        let mut canvas = Vec::new();
+        // Each drawn in the canvas the one before it used.
+        for (size, cx, cy, expected) in [
+            ((300, 200), 128, 100, vec![(0, 0), (128, 0)]),
+            ((300, 200), 290, 190, vec![(256, 128)]),
+            ((150, 260), 20, 258, vec![(0, 128), (0, 256)]),
+        ] {
+            let (width, height) = size;
+            let svg = renderer.parse_svg(
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><circle cx="{cx}" cy="{cy}" r="9.5" fill="#fa3" fill-opacity="0.6"/></svg>"##
+                )
+                .as_bytes(),
+            )?;
+            let size = Size::new(DevicePixels(width), DevicePixels(height));
+            let (cells, _) = renderer.render_parsed_cells(&svg, size, &mut canvas)?;
+            let origins = (cells.iter()).map(|cell| (cell.origin.x.0, cell.origin.y.0));
+            assert_eq!(origins.collect::<Vec<_>>(), expected);
+
+            let mut joined = vec![0; (width * height * 4) as usize];
+            for SvgCell { origin, image } in &cells {
+                let row = image.size(0).width.0 as usize * 4;
+                for (y, pixels) in image.as_bytes(0).unwrap().chunks_exact(row).enumerate() {
+                    let start =
+                        ((origin.y.0 as usize + y) * width as usize + origin.x.0 as usize) * 4;
+                    joined[start..start + row].copy_from_slice(pixels);
+                }
+            }
+            let whole = renderer.render_parsed(&svg, SvgSize::ExactSize(size))?;
+            assert!(whole.as_bytes(0) == Some(&joined[..]), "{width}x{height} differs");
         }
         Ok(())
     }

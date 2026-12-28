@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use gpui::{
     Bounds, DevicePixels, Global, Hsla, ImageFrame, ParsedSvg, Pixels, RenderImage, Rgba,
-    SharedString, Size, SvgRenderer, SvgSize, size,
+    SharedString, Size, SvgCell, SvgRenderer, SvgSize, size,
 };
 
 use crate::{
@@ -230,6 +230,9 @@ pub struct Assets {
     memory_rasters: HashMap<String, Arc<RenderImage>>,
     svgs: HashMap<u64, Cached<Result<Vector, String>>>,
     rasters: HashMap<(u64, Size<DevicePixels>), Cached<Option<Arc<RenderImage>>>>,
+    cells: HashMap<(u64, Size<DevicePixels>), Cached<Option<Rc<[SvgCell]>>>>,
+    /// What cells are drawn in.
+    cell_canvas: Vec<u8>,
     /// Whether SVGs draw as GPU paths where they can (#82; set by the renderer), and those paths
     /// by SVG and target bounds, `None` where they can't.
     pub svg_paths: bool,
@@ -273,7 +276,7 @@ pub struct SvgStats {
     pub gpu_draws: u32,
     pub build: Duration,
     pub paint: Duration,
-    /// Painting SVG rasters: on a new raster, GPUI allocates an atlas tile and copies the pixels
+    /// Painting SVG rasters: on a new raster, GPUI allocates atlas tiles and copies the pixels
     /// into its upload queue (the GPU copy happens later, at submit).
     pub upload: Duration,
 }
@@ -341,6 +344,8 @@ impl Assets {
             memory_rasters: HashMap::new(),
             svgs: HashMap::new(),
             rasters: HashMap::new(),
+            cells: HashMap::new(),
+            cell_canvas: Vec::new(),
             svg_paths: false,
             shapes: HashMap::new(),
             probes: HashMap::new(),
@@ -413,6 +418,7 @@ impl Assets {
         self.files.retain(|_, e| e.used >= last);
         self.svgs.retain(|_, e| e.used >= last);
         self.rasters.retain(|_, e| e.used >= last);
+        self.cells.retain(|_, e| e.used >= last);
         self.shapes.retain(|_, e| e.used >= last);
         self.probes.retain(|_, e| e.used >= last);
         self.decoders.retain(|_, e| e.used >= last);
@@ -660,6 +666,28 @@ impl Assets {
             stats.rasterize += timings.rasterize;
             stats.convert += timings.convert;
             Some(image)
+        })
+    }
+
+    /// Like `raster`, in cells and without the empty ones. They only look the same where each
+    /// pixel of the raster is one of the frame's.
+    pub fn cells(
+        &mut self,
+        vector: &Vector,
+        size: Size<DevicePixels>,
+        svg: &SvgRenderer,
+    ) -> Option<Rc<[SvgCell]>> {
+        let stats = &mut self.svg_stats;
+        stats.raster_lookups += 1;
+        cached(&mut self.cells, self.frame, (vector.key, size), || {
+            let (cells, timings) = svg
+                .render_parsed_cells(&vector.tree, size, &mut self.cell_canvas)
+                .ok()?;
+            stats.rasters += 1;
+            stats.pixels += (size.width.0 as u64) * (size.height.0 as u64);
+            stats.rasterize += timings.rasterize;
+            stats.convert += timings.convert;
+            Some(cells.into())
         })
     }
 
