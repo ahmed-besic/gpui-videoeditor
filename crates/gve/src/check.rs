@@ -12,9 +12,12 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
+use anyhow::Result;
 use gpui::{Bounds, Hsla, Pixels, Rgba, px, size};
 use serde::Serialize;
 
@@ -249,6 +252,7 @@ pub fn check(scene_path: &str) -> Report {
         }
     };
     scene.collect_warnings();
+    let again = Again::start(scene_path);
     let meta = scene.meta;
     if let Err(e) = render::check_even_size(meta) {
         items.push(Problem::Size, None, Some("meta".into()), format!("{e:#}"));
@@ -301,8 +305,35 @@ pub fn check(scene_path: &str) -> Report {
         }
     }
     let samples: Vec<f64> = done.iter().map(|&f| f64::from(f) / meta.fps).collect();
-    pass.finish(scene_path);
+    pass.finish(again);
     pass.items.report(samples)
+}
+
+/// The scene once more, loaded on its own thread while the first one is sampled, for
+/// `Pass::determinism`.
+struct Again {
+    /// Takes the times to render, once.
+    times: mpsc::Sender<Vec<f64>>,
+    /// Gives their trees, in order. Closed if the scene fails to load.
+    trees: mpsc::Receiver<Result<Node>>,
+}
+
+impl Again {
+    fn start(scene_path: &str) -> Self {
+        let path = scene_path.to_owned();
+        let (times, wanted) = mpsc::channel::<Vec<f64>>();
+        let (rendered, trees) = mpsc::channel();
+        thread::spawn(move || {
+            let Ok(scene) = Scene::load(path) else {
+                return;
+            };
+            scene.collect_warnings();
+            for t in wanted.recv().into_iter().flatten() {
+                let _ = rendered.send(scene.frame(t));
+            }
+        });
+        Self { times, trees }
+    }
 }
 
 /// The open notes, or one warning when the notes file can't be read.
@@ -786,7 +817,7 @@ impl Pass {
     }
 
     /// Layout problems that persist, slow frames, and nondeterminism.
-    fn finish(&mut self, scene_path: &str) {
+    fn finish(&mut self, again: Again) {
         // The first sighting, or for what must stay put, the first one another repeats.
         let mut found: Vec<_> = self
             .sightings
@@ -854,23 +885,27 @@ impl Pass {
                 ),
             );
         }
-        self.determinism(scene_path);
+        self.determinism(again);
     }
 
     /// Renders the sampled times again in a fresh scene, in reverse, and compares the trees.
-    fn determinism(&mut self, scene_path: &str) {
-        let Ok(fresh) = Scene::load(scene_path) else {
-            return;
-        };
-        fresh.collect_warnings();
+    fn determinism(&mut self, again: Again) {
         let mut trees = std::mem::take(&mut self.trees);
         trees.sort_by_key(|(frame, _)| std::cmp::Reverse(*frame));
+        let seconds = |frame: u32| f64::from(frame) / self.meta.fps;
+        let times = trees.iter().map(|(frame, _)| seconds(*frame)).collect();
+        if again.times.send(times).is_err() {
+            return;
+        }
         const WHY: &str = "; frames may render in any order, in parallel";
         let mut differing = Vec::new();
         let mut failing = Vec::new();
         for (frame, tree) in &trees {
-            let t = f64::from(*frame) / self.meta.fps;
-            match fresh.frame(t) {
+            let t = seconds(*frame);
+            let Ok(again) = again.trees.recv() else {
+                return;
+            };
+            match again {
                 Ok(again) if again == *tree => {}
                 Ok(again) => {
                     let mut path = match tree {
