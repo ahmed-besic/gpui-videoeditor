@@ -307,8 +307,8 @@ pub use styled::{
 };
 pub use subscription::Subscription;
 pub use svg_renderer::{
-    ParsedSvg, RasterTimings, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SvgRenderer, SvgSize,
-    SvgTextFont,
+    MAX_SVG_RASTER_SIZE, ParsedSvg, RasterTimings, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR,
+    SvgCell, SvgRenderer, SvgSize, SvgTextFont,
 };
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::{

@@ -269,10 +269,22 @@ impl Scene {
     /// because none overlap. Glyphs in one color count as not overlapping, so that plain text
     /// fades without a layer: where very tight tracking or leading crosses them, it shows.
     fn fades_apart(&self) -> bool {
-        // Only text layers hold primitives that may overlap without the tree knowing.
+        // Only text layers hold primitives that may overlap without the tree knowing: glyphs, and
+        // emoji among the images.
         let text_colors = self.monochrome_sprites.chunk_by(|a, b| a.color == b.color);
+        let images: Vec<_> = (self.polychrome_sprites.iter())
+            .map(|image| {
+                let bounds = image.transformation.transform_bounds(image.bounds);
+                bounds.intersect(&image.content_mask.bounds)
+            })
+            .collect();
+        let images_apart = || {
+            (images.iter().enumerate())
+                .all(|(i, a)| !images[i + 1..].iter().any(|b| a.intersects(b)))
+        };
         !self.primitive_bounds.has_overlaps()
-            && text_colors.count() + self.polychrome_sprites.len() <= 1
+            && text_colors.count() + usize::from(!images.is_empty()) <= 1
+            && images_apart()
             && self.underlines.is_empty()
             && self.subpixel_sprites.is_empty()
             && self.surfaces.is_empty()

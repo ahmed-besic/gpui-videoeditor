@@ -22,11 +22,11 @@ use gpui::{
     AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
     ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
     FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Length, MissingGlyph, Overflow, ParentElement as _,
-    Pixels, Point, Position, Radians, Refineable as _, SharedString, Size, Style, StyleRefinement,
-    Styled as _, StyledText, SvgRenderer, TextAlign, TextStyleRefinement, TransformStyle,
-    TransformationMatrix, Window, black, div, fill, linear_color_stop, linear_gradient_stops,
-    point, px, radial_gradient, relative, size,
+    InspectorElementId, IntoElement, LayoutId, Length, MAX_SVG_RASTER_SIZE, MissingGlyph, Overflow,
+    ParentElement as _, Pixels, Point, Position, Radians, Refineable as _, SharedString, Size,
+    Style, StyleRefinement, Styled as _, StyledText, SvgCell, SvgRenderer, TextAlign,
+    TextStyleRefinement, TransformStyle, TransformationMatrix, Window, black, div, fill,
+    linear_color_stop, linear_gradient_stops, point, px, radial_gradient, relative, size,
 };
 
 use crate::{
@@ -1219,6 +1219,34 @@ impl gpui::Element for MediaContent {
                     return;
                 }
                 let svg = cx.svg_renderer();
+                // In cells, if the whole raster shows and its pixels are the frame's own where
+                // it lands, once moved. While an SVG with a fractional size moves, that comes and
+                // goes: once in one piece, it stays so, rather than being drawn again each time.
+                let offset =
+                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
+                let landed = snap(target + offset);
+                let in_px = |v: DevicePixels| px(v.0 as f32 / scale);
+                let whole = landed == snap(target.intersect(&bounds) + offset)
+                    && landed.size.map(|l| (f32::from(l) * scale).round() as i32)
+                        == device.map(|l| l.0)
+                    && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;
+                let in_one_piece = cx.global::<Assets>().has_raster(vector, device);
+                if plain && whole && !in_one_piece {
+                    let Some(cells) = cx.global_mut::<Assets>().cells(vector, device, &svg) else {
+                        return;
+                    };
+                    let start = Instant::now();
+                    for SvgCell { origin, image } in cells.iter() {
+                        let at = Bounds {
+                            origin: landed.origin - offset + origin.map(in_px),
+                            size: image.size(0).map(in_px),
+                        };
+                        // As below, fails only if the atlas can't allocate.
+                        let _ = window.paint_image(at, at, self.radii, image.clone(), 0, false);
+                    }
+                    cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
+                    return;
+                }
                 let Some(image) = cx.global_mut::<Assets>().raster(vector, device, &svg) else {
                     return;
                 };
