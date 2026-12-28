@@ -427,7 +427,7 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 ## Performance
 
 - Thousands of nodes per frame are slow. Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>` and move it with `style={{ x, y }}`.
-- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame. Animate its position, opacity or a clipping wrapper rather than its attributes.
+- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame, all of it. Put what holds still (a grid, axes, a finished line) in an `<svg>` of its own under or over the one that moves, and animate an SVG's position, opacity or a clipping wrapper rather than its attributes. A `<g opacity>` over a large area is slow too: fade the `<svg>` with `style={{ opacity }}`.
 - Very large text blocks are costly; images and video frames are not.
 - Blur costs a pass. `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` and color filters draw the element offscreen first (about 15 ms for a full-screen `blur-xl`). Blur small regions, and drop the class (or `blur: 0`) when it isn't visible. Static text shadows are cheap; an animated shadow blur costs under 1 ms a frame for a 160 px title.
 
