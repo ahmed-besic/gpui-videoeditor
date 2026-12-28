@@ -1567,6 +1567,7 @@ pub struct Window {
     element_fraction: Point<ScaledPixels>,
     /// See [`Self::note_box`].
     painted_boxes: Vec<PaintedBox>,
+    layout_only: bool,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2792,6 +2793,7 @@ impl Window {
             element_transformation_3d: None,
             element_fraction: Point::default(),
             painted_boxes: Vec::new(),
+            layout_only: false,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4219,6 +4221,12 @@ impl Window {
         self.capslock
     }
 
+    /// Makes later draws stop after layout and prepaint: nothing is painted, so no glyph or image
+    /// is rasterized.
+    pub fn set_layout_only(&mut self, layout_only: bool) {
+        self.layout_only = layout_only;
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
@@ -4556,6 +4564,10 @@ impl Window {
         self.next_frame
             .prepare_hitboxes(&order, prepainted_count, deferred_native_views);
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+
+        if self.layout_only {
+            return;
+        }
 
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]

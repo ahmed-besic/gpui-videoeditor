@@ -437,6 +437,15 @@ fn same_picture(a: &Node, b: &Node) -> bool {
         && drawn(a).zip(drawn(b)).all(|(a, b)| same_picture(a, b))
 }
 
+fn has_video(node: &Node) -> bool {
+    match node {
+        Node::Element(e) => {
+            matches!(e.kind, Kind::Video { .. }) || e.children.iter().any(has_video)
+        }
+        Node::Text(_) => false,
+    }
+}
+
 /// x264's `-threads`: its own choice (0) next to a hardware GPU.
 fn x264_threads(software_gpu: bool) -> u32 {
     if !software_gpu {
@@ -718,13 +727,18 @@ impl Renderer {
         self.cx.update(|cx| cx.global::<Assets>().watched_files())
     }
 
-    /// Lays `tree` out and paints it without reading pixels back, recording every element's and
-    /// text block's box.
+    /// Lays `tree` out, recording every element's and text block's box. It's painted only if it
+    /// has videos: that decodes their frames, which can fail.
     pub fn inspect(&mut self, tree: Node) -> Result<Vec<Measured>> {
         let probes = Probes::default();
         self.root
             .update(&mut self.cx, |root, _| root.probes = Some(probes.clone()));
+        self.cx.update_window(self.window, |_, window, _| {
+            window.set_layout_only(!has_video(&tree))
+        })?;
         let drawn = self.draw_tree(tree);
+        self.cx
+            .update_window(self.window, |_, window, _| window.set_layout_only(false))?;
         self.root.update(&mut self.cx, |root, _| root.probes = None);
         drawn?;
         Ok(std::mem::take(&mut probes.borrow_mut().boxes))
