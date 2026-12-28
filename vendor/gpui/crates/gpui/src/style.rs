@@ -8,9 +8,9 @@ use crate::{
     AbsoluteLength, Background, BorderStyle, Bounds, ContentMask, Corners, CornersRefinement,
     CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, IsZero as _, Length, Pixels, Point,
-    PointRefinement, Radians, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle,
-    TextAlign, TextRun, TransformationMatrix, TransformationMatrix3d, UnderlineStyle, black, phi,
-    point, px, relative, rems, size,
+    PointRefinement, Radians, Rgba, ScaledPixels, SharedString, Size, SizeRefinement,
+    StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, TransformationMatrix3d,
+    UnderlineStyle, black, phi, point, px, relative, rems, size,
 };
 use gpui_util::{canonical_float_bits, collections::FxHashSet};
 use refineable::Refineable;
@@ -820,16 +820,7 @@ impl Style {
                 length.y.to_pixels(bounds.size.height.into(), rem_size),
             )
         };
-        // A percentage places an element (centered on a point, usually) and keeps it on whole
-        // pixels, so that it stays sharp. A length moves it, by any fraction of a pixel.
-        let mut translate = resolve(self.translate);
-        let snap = |v: Pixels| px((v.0 * scale_factor).round() / scale_factor);
-        if matches!(self.translate.x, DefiniteLength::Fraction(_)) {
-            translate.x = snap(translate.x);
-        }
-        if matches!(self.translate.y, DefiniteLength::Fraction(_)) {
-            translate.y = snap(translate.y);
-        }
+        let translate = resolve(self.translate);
         if translate.is_zero()
             && self.rotate.0 == 0.
             && self.scale == size(1., 1.)
@@ -849,6 +840,34 @@ impl Style {
             transformation.rotate(self.rotate_z)
         };
         transformation.translate(origin.scale(-scale_factor))
+    }
+
+    /// How far to move an element, in device pixels, so that `translate` places it on whole ones
+    /// where it's a percentage: that centers it on a point, usually, and leaves it sharp there. A
+    /// length moves it by any fraction of a pixel. Only for a style that doesn't turn or scale it.
+    pub(crate) fn percentage_rounding(
+        &self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+    ) -> Point<ScaledPixels> {
+        let turns = [self.rotate, self.rotate_x, self.rotate_y, self.rotate_z];
+        if turns.iter().any(|turn| turn.0 != 0.)
+            || self.scale != size(1., 1.)
+            || self.translate_z != Pixels::ZERO
+        {
+            return Point::default();
+        }
+        let rounding = |length: DefiniteLength, side: Pixels| match length {
+            DefiniteLength::Fraction(fraction) => {
+                let length = side.0 * fraction * scale_factor;
+                ScaledPixels(length.round() - length)
+            }
+            DefiniteLength::Absolute(_) => ScaledPixels(0.),
+        };
+        point(
+            rounding(self.translate.x, bounds.size.width),
+            rounding(self.translate.y, bounds.size.height),
+        )
     }
 
     /// Whether this style places an element in 3D: it turns or moves it out of its plane, or

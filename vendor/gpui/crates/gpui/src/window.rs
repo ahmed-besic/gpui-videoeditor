@@ -5076,8 +5076,18 @@ impl Window {
         bounds: Bounds<Pixels>,
     ) -> ElementTransformation {
         let (rem_size, scale_factor) = (self.rem_size(), self.scale_factor());
+        // On whole pixels only if its ancestors keep pixels as they are.
+        let rounding = match self.translation() {
+            Some(_) => style.percentage_rounding(bounds, scale_factor),
+            None => Point::default(),
+        };
+        let rounded = |local: TransformationMatrix| {
+            TransformationMatrix::unit()
+                .translate(rounding)
+                .compose(local)
+        };
         if !style.is_3d() && self.element_transformation_3d.is_none() {
-            let transformation = style.transformation(bounds, rem_size, scale_factor);
+            let transformation = rounded(style.transformation(bounds, rem_size, scale_factor));
             return ElementTransformation {
                 matrix: self.element_transformation.compose(transformation),
                 context: None,
@@ -5085,10 +5095,12 @@ impl Window {
             };
         }
         let (local, perspective) = if style.is_3d() {
-            style.transformation_3d(bounds, rem_size, scale_factor)
+            let (local, perspective) = style.transformation_3d(bounds, rem_size, scale_factor);
+            let rounding = TransformationMatrix3d::unit().translate(rounding.x.0, rounding.y.0, 0.);
+            (rounding.compose(local), perspective)
         } else {
             (
-                style.transformation(bounds, rem_size, scale_factor).into(),
+                rounded(style.transformation(bounds, rem_size, scale_factor)).into(),
                 None,
             )
         };

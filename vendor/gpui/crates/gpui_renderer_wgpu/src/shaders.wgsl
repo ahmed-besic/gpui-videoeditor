@@ -213,13 +213,6 @@ fn to_device_position(unit_vertex: vec2<f32>, bounds: Bounds) -> vec4<f32> {
     return to_device_position_impl(position);
 }
 
-fn to_device_position_transformed(unit_vertex: vec2<f32>, bounds: Bounds, transform: TransformationMatrix) -> vec4<f32> {
-    let position = unit_vertex * vec2<f32>(bounds.size) + bounds.origin;
-    //Note: Rust side stores it as row-major, so transposing here
-    let transformed = transpose(transform.rotation_scale) * position + transform.translation;
-    return to_device_position_impl(transformed);
-}
-
 fn to_tile_position(unit_vertex: vec2<f32>, tile: AtlasTile) -> vec2<f32> {
   let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
   return (vec2<f32>(tile.bounds.origin) + unit_vertex * vec2<f32>(tile.bounds.size)) / atlas_size;
@@ -229,12 +222,6 @@ fn distance_from_clip_rect_impl(position: vec2<f32>, clip_bounds: Bounds) -> vec
     let tl = position - clip_bounds.origin;
     let br = clip_bounds.origin + clip_bounds.size - position;
     return vec4<f32>(tl.x, br.x, tl.y, br.y);
-}
-
-fn distance_from_clip_rect_transformed(unit_vertex: vec2<f32>, bounds: Bounds, clip_bounds: Bounds, transform: TransformationMatrix) -> vec4<f32> {
-    let position = unit_vertex * vec2<f32>(bounds.size) + bounds.origin;
-    let transformed = transpose(transform.rotation_scale) * position + transform.translation;
-    return distance_from_clip_rect_impl(transformed, clip_bounds);
 }
 
 fn is_projective(transform: TransformationMatrix) -> bool {
@@ -1896,19 +1883,29 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_mono_sprite(instance_id);
 
     var out = MonoSpriteVarying();
+    // Outset where the glyph's edges can lie between pixels: they show in the ones outside, too.
+    var local_unit_vertex = unit_vertex;
     if (is_projective(sprite.transformation)) {
-        let local = sprite.bounds.origin + unit_vertex * sprite.bounds.size;
-        out.position = to_clip_position_projective(local, sprite.transformation);
-        out.clip_distances = clip_distances_projective(local, sprite.content_mask,
+        let transformed = projective_vertex(unit_vertex, sprite.bounds, sprite.content_mask,
             sprite.transformation);
+        out.position = transformed.position;
+        out.clip_distances = transformed.clip_distances;
+        local_unit_vertex =
+            (transformed.local_position - sprite.bounds.origin) / sprite.bounds.size;
+    } else if (is_transformed(sprite.transformation)) {
+        let transformed = transformed_vertex(unit_vertex, sprite.bounds, sprite.content_mask,
+            sprite.transformation);
+        out.position = transformed.position;
+        out.clip_distances = transformed.clip_distances;
+        local_unit_vertex = (transformed.local_position / transformed.scale
+            - sprite.bounds.origin) / sprite.bounds.size;
     } else {
-        out.position = to_device_position_transformed(unit_vertex, sprite.bounds,
-            sprite.transformation);
-        out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds,
-            sprite.content_mask, sprite.transformation);
+        out.position = to_device_position(unit_vertex, sprite.bounds);
+        out.clip_distances = distance_from_clip_rect_impl(
+            unit_vertex * sprite.bounds.size + sprite.bounds.origin, sprite.content_mask);
     }
 
-    out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+    out.tile_position = to_tile_position(local_unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
     out.tile_texel_centers = tile_texel_centers(sprite.tile);
     return out;
@@ -1919,7 +1916,11 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     // A sprite drawn bigger than its tile, or rotated, samples past its outermost texel centers.
     let tile_position = clamp(
         input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
-    let sample = textureSample(t_sprite, s_sprite, tile_position).r;
+    // Around the tile is nothing, which its outermost texels blend into as they do with each other.
+    let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+    let past_centers = abs(input.tile_position - tile_position) * atlas_size;
+    let within = saturate(1.0 - past_centers);
+    let sample = textureSample(t_sprite, s_sprite, tile_position).r * within.x * within.y;
     let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
 
     // Alpha clip after using the derivatives.

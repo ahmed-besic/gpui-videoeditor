@@ -1152,6 +1152,43 @@ fn slow_movement_shows_every_step_between_two_pixels() {
 }
 
 #[test]
+fn letters_move_by_fractions_and_percentages_center_on_whole_pixels() {
+    let dir = TempDir::new("fractions");
+    // Down by a fifth and four fifths of a pixel.
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 100, fps: 10, duration: 0.2 }
+           export default ({ frame }: { frame: number }) => {
+             const y = frame === 0 ? 0.2 : 0.8
+             return <div class="size-full bg-black text-white">
+               <p class="absolute left-[20px] top-[20px] text-[40px] leading-[50px] font-bold" style={{ y }}>H</p>
+               <div class="absolute left-[150px] top-[50px] size-[41px] bg-white" style={{ x: "-50%", y: "-50%" }} />
+               <div class="absolute left-[210px] top-[50px] size-[41px] bg-white" style={{ x: "-50%", y: "-50%", perspective: 800 }} />
+               <div class="absolute left-[280px] top-[40px] size-[20px]" style={{ scale: 2 }}>
+                 <div class="size-[10px] bg-white" style={{ y: `${y * 5}%` }} />
+               </div>
+             </div>
+           }"#,
+    );
+    let out = dir.0.join("out.bgra");
+    let output = gve(&["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frames = fs::read(&out).unwrap();
+    // The top and bottom pixels of what's white at `x`.
+    let edges = |frame: usize, x: usize| {
+        let column = (0..100).map(|y| frames[((frame * 100 + y) * 320 + x) * 4]);
+        let white: Vec<_> = column.filter(|v| *v > 0).collect();
+        [white[0], white[white.len() - 1]]
+    };
+    let (stem, centered, in_3d, in_scaled) = (27, 150, 210, 275);
+    for x in [stem, in_scaled] {
+        let ([top, bottom], [later_top, later_bottom]) = (edges(0, x), edges(1, x));
+        assert!(top > later_top && bottom < later_bottom, "at x {x}: {:?} {:?}", edges(0, x), edges(1, x));
+    }
+    assert_eq!([edges(0, centered), edges(1, centered)], [[255; 2]; 2]);
+    assert_eq!([edges(0, in_3d), edges(1, in_3d)], [[255; 2]; 2]);
+}
+
+#[test]
 fn a_static_svg_with_a_fractional_size_is_not_drawn_again_as_it_moves() {
     let dir = TempDir::new("svg-moves");
     // 40.5px high in its box, so moving it changes how many pixels high it lands.
