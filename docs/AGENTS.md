@@ -19,11 +19,11 @@ my-video/
   logo.svg, clip.mp4, music.mp3, words.json, data.csv …   assets, next to the scene
 ```
 
-`src` paths are relative to the project folder; imports are relative to the importing file; nothing outside the folder can be read. Imports: `"gve"`, `"gve/kit"`, `.tsx/.ts/.jsx/.js/.mjs/.cjs`, `.json` (parsed), `.csv/.srt/.vtt/.txt/.md` (a string), and DOM-free npm packages.
+`src` paths are relative to the project folder; imports are relative to the importing file; nothing outside the folder can be read. Imports: `"gve"`, `"gve/kit"`, `"gve/math"`, `.tsx/.ts/.jsx/.js/.mjs/.cjs`, `.json` (parsed), `.csv/.srt/.vtt/.txt/.md` (a string), and DOM-free npm packages.
 
 ## The work loop
 
-1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`). For a 9:16 video start from `vertical-short`. `gve new .` uses the current folder, which must be empty.
+1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`, `math`). For a 9:16 video start from `vertical-short`. `gve new .` uses the current folder, which must be empty.
 2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls). Give rows of an animated list a stable `id`: `check` then reports a row's problem once, not again at every place it moves to.
 3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`. `check` only looks every 0.5 s and at each sequence's first and last frame, so look at fast motion yourself: `gve sheet scene.tsx --at 1,1.05,1.1,1.2`.
 4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags.
@@ -103,6 +103,8 @@ From `"gve"` (signatures and examples in `gve.d.ts`):
 
 From `"gve/kit"` (dark, sized for 1080p; `class` overrides; `delay` in seconds): `TitleCard`, `LowerThird`, `KineticText`, `LogoReveal`, `Callout`, `BarChart`, `LineChart` (one line from `data`, or several with a legend from `series={[{ name, color, data }]}`: never overlay two charts; both charts take `light` on a light background), `Counter` (count or odometer roll, never jiggles), `ProgressBar`, `CodeBlock`, `Background` (put it first), plus `formatNumber`/`formatAs`.
 
+From `"gve/math"`, for equations: `tex(String.raw`\frac{a}{b}`, { x, y, size })` typesets LaTeX (built in, nothing to install), and inside an `<svg>` `<Write glyphs={…}>` writes it by hand and `<Morph from={…} to={…}>` turns one equation into the next: symbols they share travel. Color symbols by name, `colors={{ x: "#58c4dd" }}`. See the `math` template and REFERENCE.md.
+
 **Styling**: Tailwind v4 classes for layout (`flex`, `grid`, `absolute inset-0`, `w-[740px]`, `gap-8`, `p-24`), color (`bg-slate-950`, `text-white/70`), gradients (`bg-linear-to-r from-sky-400 via-indigo-500 to-fuchsia-500`, `bg-radial from-sky-400/60 to-transparent to-70%` for a soft glow), text (`text-8xl font-bold leading-tight tracking-tight text-balance tabular-nums`), effects (`rounded-3xl shadow-xl blur-md backdrop-blur-xl text-shadow-lg`) and 3D (`perspective-*`, `rotate-y-*`). **Animate with `style`**, lay out with `class`: `style={{ opacity, x, y, scale, rotate, rotateY, width, backgroundColor, color, blur }}` (numbers are px, degrees for rotations). Unsupported classes and keys never crash; they warn with what to use instead.
 
 **Fonts**: only bundled ones or the project's `fonts/`. `font-sans` is IBM Plex Sans (the default, weights 300–700) with Inter for `font-extrabold` and `font-black` (800 and 900, no italics), `font-serif` IBM Plex Serif and `font-mono` Lilex (400 and 700), with italics where they exist. Inter is there by name at every weight, 100–900 (`font-[Inter]`); an upright Inter in `fonts/` replaces it, an italic one adds to it. A missing weight or italic falls back to the nearest with a warning; a variable font draws every weight on its axis (`font-[650]`). Characters the text's font lacks come from any other loaded font except the bundled Inter (name it for ★ ⌘ ①), so an emoji or CJK font in `fonts/` works without naming it. Emoji fonts draw in color if they're CBDT, sbix or COLRv0; COLRv1 ones (Google Fonts' Noto Color Emoji) and SVG-in-OpenType draw blank, which `check` doesn't see.
@@ -124,7 +126,7 @@ What `gve check` reports, and the fix:
 | `style`, `asset` | Unknown class or style key; missing image, media or font. | The warning names the replacement or the path. |
 | `sequence` (error) | A `<Sequence>` starts after `meta.duration`. | `from`/`duration` are seconds, not frames. |
 | `nondeterminism` (error) | Rendering the frames in reverse order gives a different frame, or throws. | Remove module-level state (counters, arrays pushed to, caches keyed by call order). |
-| `playback-rate`, `rotated-clip`, `audio-cut`, `slow` | A clip's rate changes; `overflow-hidden` on a rotated box; audio playing at the end; over 25 ms of JS and layout a frame. | Cut into two sequences; clip on an unrotated wrapper; fade `volume` to 0; draw repeating marks as one SVG. |
+| `playback-rate`, `rotated-clip`, `audio-cut`, `slow` | A clip's rate changes; `overflow-hidden` on a rotated box; audio playing at the end; over 25 ms of JS and layout a frame. | Cut into two sequences; clip on an unrotated wrapper; fade `volume` to 0; draw repeating marks as one SVG, and what holds still in an SVG of its own. |
 
 Not reported, but they bite:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` or `grid` on the same element.
@@ -143,5 +145,5 @@ Not reported, but they bite:
 - **Styling**: the full Tailwind subset (layout, sizing, borders and radius, color and gradients, text and fonts, shadows, blur, transforms) and what's unsupported.
 - **3D**: perspective, `transform-3d`, `backface-hidden`, a flip, a cube and a fan of cards.
 - **Time and transitions**, **Animation helpers**, **Motion blur**, **Captions** (SRT cues, narration with music), **Media**.
-- **The kit**: notes and helpers beyond `gve.d.ts`. **Templates.**
+- **The kit**: notes and helpers beyond `gve.d.ts`. **Equations**: `gve/math`. **Templates.**
 - **npm packages**: what loads and what fails. **Performance.** **Errors and warnings.** **Notes file.** **Coming from a web page** (CSS keyframes, fonts, line height). **Coming from Remotion.**

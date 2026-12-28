@@ -1,0 +1,39 @@
+#!/bin/sh
+# Rebuilds js/math/mathjax.js: the parts of MathJax `gve/math` typesets with, as one file.
+# Needs npm. Run it to change MathJax's version or the TeX packages below.
+set -eu
+out=$(cd "$(dirname "$0")/.." && pwd)/js/math/mathjax.js
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cd "$dir"
+npm init -y >/dev/null
+npm install --silent mathjax-full@3.2.2 esbuild@0.25.5
+cat > entry.js <<'JS'
+import { mathjax } from "mathjax-full/js/mathjax.js";
+import { TeX } from "mathjax-full/js/input/tex.js";
+import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
+import "mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js";
+import "mathjax-full/js/input/tex/html/HtmlConfiguration.js";
+import "mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js";
+import "mathjax-full/js/input/tex/cancel/CancelConfiguration.js";
+import { SVG } from "mathjax-full/js/output/svg.js";
+import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
+import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
+const adaptor = liteAdaptor();
+RegisterHTMLHandler(adaptor);
+/**
+ * The root `<svg>` of a display equation, as MathJax's plain element objects. A TeX reader per
+ * equation: macros and labels it defines would otherwise change those typeset after it.
+ */
+export const typeset = (source) => {
+  const InputJax = new TeX({
+    packages: ["base", "ams", "newcommand", "html", "boldsymbol", "cancel"],
+    formatError: (_, error) => { throw error; },
+  });
+  const doc = mathjax.document("", { InputJax, OutputJax: new SVG({ fontCache: "none" }) });
+  return adaptor.firstChild(doc.convert(source, { display: true }));
+};
+JS
+npx esbuild entry.js --bundle --format=esm --minify --legal-comments=none --log-level=warning \
+  --banner:js="// MathJax 3.2.2 (https://www.mathjax.org), Apache License 2.0. Built by scripts/bundle-mathjax; do not edit." \
+  --outfile="$out"

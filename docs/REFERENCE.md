@@ -1,6 +1,6 @@
 # GVE reference
 
-Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and examples for `gve` and `gve/kit` are in `gve.d.ts`; this file covers what the types don't say.
+Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and examples for `gve`, `gve/kit` and `gve/math` are in `gve.d.ts`; this file covers what the types don't say.
 
 ## Commands
 
@@ -377,6 +377,30 @@ function Scatter() {
 }
 ```
 
+## Equations: `gve/math`
+
+```tsx
+import { Morph, tex, Write } from "gve/math"
+
+const at = { x: 960, y: 560, size: 120 } // the middle of the equation, and its baseline
+const square = tex("(a+b)^2", at), expanded = tex("a^2 + 2ab + b^2", at)
+const colors = { a: "#58c4dd", b: "#83c167" }
+
+<svg viewBox="0 0 1920 1080" class="absolute inset-0">
+  {t < 3
+    ? <Write glyphs={square} delay={0.5} colors={colors} />
+    : <Morph from={square} to={expanded} delay={3} colors={colors} />}
+</svg>
+```
+
+- `tex` takes display-math LaTeX with `amsmath`, `\boldsymbol`, `\cancel` and `\newcommand` (for that one call). Not `\color` (use `colors`) or `\tag`. Write it with `String.raw`, or double every backslash. It returns glyphs in the coordinates of the `<svg>` they're drawn in, and throws on LaTeX it can't read. Dashed table lines draw solid.
+- `<Write>` stays once written, and `<Morph>` shows `from` until its `delay` and `to` when it's done. So show one of them at a time, and give each step of a derivation the `from` it had as `to`: the `math` template does that from a list.
+- **Parts** have names: the character they show (`x`, `2`, `=`; a minus is `−`, U+2212), `line` for fraction bars, roofs of roots and frames, or a name you give, `\class{lhs}{2x+1}`. `colors` and `<Morph pairs>` go by them.
+- `<Morph>` pairs parts of the same name by itself: in reading order if both sides have as many, otherwise the nearest. `pairs={[["y", "f"]]}` sends one name to another. Parts left over fade out, new ones are written.
+- For anything else, a glyph is `{ part, contours, x, y }`: draw it yourself with `<path d={glyphPath(glyph)} />`.
+- Letters come from the maths font: Latin without accents (`\acute{e}` for é), Greek by command (`\alpha`) and symbols. Draw other text beside the equation.
+- Give graphs and whatever else holds still an `<svg>` of their own, so the moving equation doesn't redraw them.
+
 ## Templates
 
 `gve new [dir] --template NAME` (no `dir`: the current folder, if empty); each renders as is and checks clean, and has a `README.md`.
@@ -388,6 +412,7 @@ function Scatter() {
 | `vertical-short` | 9:16, 13 s | Popping hook, three quick beats, CTA, boxed captions, progress bar; safe margins for platform UI. |
 | `product-launch` | 16:9, 16 s | Logo reveal → feature slides (callout, chart, code) → CTA. |
 | `data-story` | 16:9, 16 s | Charts and totals computed from `data.csv`, a callout on the peak. |
+| `math` | 16:9, 16 s | A graph and its algebra: why the slope of x² is 2x. Equations are a list of LaTeX steps, each growing out of the last. |
 
 ## npm packages
 
@@ -402,7 +427,7 @@ DOM-free packages work: `d3-scale`, `d3-shape`, `d3-array`, `d3-interpolate`, `c
 ## Performance
 
 - Thousands of nodes per frame are slow. Draw repeating marks (dots, grids, noise) as **one** inline SVG with a `<pattern>` and move it with `style={{ x, y }}`.
-- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame. Animate its position, opacity or a clipping wrapper rather than its attributes.
+- An inline SVG whose markup doesn't change is rasterized once and cached; one whose markup changes is rasterized every frame, all of it. Put what holds still (a grid, axes, a finished line) in an `<svg>` of its own under or over the one that moves, and animate an SVG's position, opacity or a clipping wrapper rather than its attributes. A `<g opacity>` over a large area is slow too: fade the `<svg>` with `style={{ opacity }}`.
 - Very large text blocks are costly; images and video frames are not.
 - Blur costs a pass. `backdrop-blur-*` copies and blurs what's under the box (about 3.5 ms a frame at 1080p on the software GPU for a 600×300 `backdrop-blur-xl` card); `blur-*` and color filters draw the element offscreen first (about 15 ms for a full-screen `blur-xl`). Blur small regions, and drop the class (or `blur: 0`) when it isn't visible. Static text shadows are cheap; an animated shadow blur costs under 1 ms a frame for a 160 px title.
 

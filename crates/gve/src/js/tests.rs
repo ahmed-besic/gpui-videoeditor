@@ -672,6 +672,8 @@ fn declarations_are_valid_typescript_for_gve_and_its_jsx_runtime() {
         "declare module \"*.md\" {",
         "declare module \"gve/kit\" {",
         "export function Counter(",
+        "declare module \"gve/math\" {",
+        "export function tex(",
     ] {
         assert!(dts.contains(needle), "missing {needle} in:\n{dts}");
     }
