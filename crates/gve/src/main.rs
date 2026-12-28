@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::{
     js::Scene,
-    render::{BlurFlags, MotionBlur, OutputFormat, Quality, RenderConfig, Renderer},
+    render::{BlurFlags, Encoder, MotionBlur, OutputFormat, Quality, RenderConfig, Renderer},
 };
 
 const USAGE: &str = "usage:
@@ -35,7 +35,7 @@ const USAGE: &str = "usage:
   gve sheet <scene.tsx> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]
   gve inspect <scene.tsx> --t SECONDS
   gve render <scene.tsx> [-o out.mp4] [--range A..B | --range 2s..4s]
-             [--quality draft|standard|high|lossless] [--preset slow]
+             [--quality draft|standard|high|lossless] [--preset slow] [--encoder cpu|gpu]
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
              [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
@@ -47,6 +47,8 @@ const USAGE: &str = "usage:
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
   mp4's --quality sets its x264 settings; --preset (an x264 preset: ultrafast…veryslow, placebo)
   overrides the quality's preset (veryfast), slower for smaller files at the same quality.
+  An Intel GPU encodes mp4s itself on Linux if it can (drafts and --preset use x264); --encoder
+  cpu always uses x264, --encoder gpu also tries NVIDIA's and AMD's encoders, and drafts.
   mov-prores4444, webm-vp9-alpha, png-seq and gif have alpha: what the scene doesn't paint is
   transparent. Each writes its own extension (.mov, .webm, .gif); png-seq's -o is a pattern
   (out-%05d.png) numbered by frame.
@@ -127,6 +129,8 @@ const HELP: &[(&str, &str)] = &[
   --quality Q         mp4's x264 settings: draft (fastest), standard (default), high or lossless
   --preset NAME       mp4's x264 preset (ultrafast…veryslow, placebo) instead of the quality's;
                       slower makes a smaller file at the same quality
+  --encoder cpu|gpu   who encodes an mp4: x264, or the GPU if it can (default: Intel GPUs on
+                      Linux, except drafts; x264 elsewhere)
   --format NAME       the output format (default: mp4)
   --motion-blur [S]   average S subframes, 1 to 64 (default: 8); 1 turns motion blur off
   --shutter DEG       how long the shutter is open: DEG/360 of a frame (default: 180)
@@ -252,6 +256,7 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                     "--range",
                     "--quality",
                     "--preset",
+                    "--encoder",
                     "--format",
                     "--shutter",
                 ],
@@ -276,6 +281,15 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                 preset.is_none() || format == OutputFormat::Encoded(media::Format::Mp4),
                 "--preset is for mp4 (x264) only"
             );
+            let encoder = args.option("--encoder").map(Encoder::parse).transpose()?;
+            ensure!(
+                encoder.is_none() || format == OutputFormat::Encoded(media::Format::Mp4),
+                "--encoder is for mp4 only"
+            );
+            ensure!(
+                encoder != Some(Encoder::Gpu) || preset.is_none() && quality != Quality::Lossless,
+                "--encoder gpu can't take --preset or --quality lossless: those are x264's"
+            );
             let out = args.option("-o").unwrap_or(format.default_output());
             let range = args
                 .option("--range")
@@ -284,6 +298,7 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
             let config = RenderConfig {
                 quality,
                 preset,
+                encoder,
                 format,
                 blur: args.blur_flags()?,
             };
@@ -298,6 +313,7 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                     print_json(&json!({
                         "out": out,
                         "gpu": timings.gpu,
+                        "gpu_encoder": timings.gpu_encoder,
                         "svg_route": timings.svg_route,
                         "width": timings.size.0,
                         "height": timings.size.1,

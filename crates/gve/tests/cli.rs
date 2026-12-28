@@ -947,6 +947,7 @@ fn command_help_lists_exactly_that_commands_flags() {
                 "--range",
                 "--quality",
                 "--preset",
+                "--encoder",
                 "--format",
                 "--motion-blur",
                 "--shutter",
@@ -1031,6 +1032,37 @@ fn render_preset_sets_x264s_preset_and_rejects_unknown_ones() {
             String::from_utf8_lossy(&output.stderr).contains(error),
             "{args:?}"
         );
+    }
+}
+
+#[test]
+fn render_encoder_gpu_works_without_one_and_rejects_x264_settings() {
+    let dir = TempDir::new("encoder");
+    let scene = dir.scene(
+        r#"export const meta = { width: 256, height: 144, fps: 30, duration: 0.1 }
+           export default () => <div class="size-full bg-sky-500" />"#,
+    );
+    let out = dir.0.join("out.mp4");
+    let out = out.to_str().unwrap();
+    for (args, error) in [
+        (&["--encoder", "gpu"][..], None),
+        (&["--encoder", "cpu"], None),
+        (&["--encoder", "fast"], Some("invalid encoder 'fast'")),
+        (
+            &["--encoder", "gpu", "--preset", "slow"],
+            Some("can't take --preset"),
+        ),
+        (
+            &["--encoder", "gpu", "--format", "gif"],
+            Some("--encoder is for mp4"),
+        ),
+    ] {
+        let _ = fs::remove_file(out);
+        let output = gve(&[&["render", &scene, "-o", out][..], args].concat());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), error.is_none(), "{args:?}: {stderr}");
+        assert_eq!(Path::new(out).exists(), error.is_none(), "{args:?}");
+        assert!(stderr.contains(error.unwrap_or_default()), "{args:?}: {stderr}");
     }
 }
 

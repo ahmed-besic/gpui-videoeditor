@@ -79,6 +79,94 @@ pub fn x264_preset(s: &str) -> Result<&'static str> {
         .with_context(|| format!("invalid preset '{s}': expected {}", X264_PRESETS.join(", ")))
 }
 
+/// `--encoder`: who encodes an mp4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoder {
+    /// x264.
+    Cpu,
+    /// The GPU's H.264 encoder, whatever the GPU and quality, or x264 if it doesn't work here.
+    Gpu,
+}
+
+impl Encoder {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "cpu" => Ok(Self::Cpu),
+            "gpu" => Ok(Self::Gpu),
+            _ => bail!("invalid encoder '{s}': expected cpu or gpu"),
+        }
+    }
+}
+
+/// PCI vendors.
+const NVIDIA: u32 = 0x10de;
+const INTEL: u32 = 0x8086;
+const AMD: u32 = 0x1002;
+
+/// ffmpeg's arguments for the H.264 encoder of `vendor`'s GPUs, at a constant quality. None for
+/// Apple's: x264 is faster on its chips.
+fn gpu_encoder(vendor: u32, quality: Quality) -> Option<String> {
+    let qp = match quality {
+        Quality::Draft => 27,
+        Quality::Standard => 21,
+        Quality::High => 18,
+        Quality::Lossless => return None,
+    };
+    match vendor {
+        NVIDIA => Some(format!(
+            "-c:v h264_nvenc -preset p4 -tune hq -rc vbr -cq {qp} -b:v 0 -g 250 -bf 3"
+        )),
+        INTEL | AMD if cfg!(target_os = "linux") => Some(format!(
+            "-vaapi_device /dev/dri/renderD128 -vf format=nv12,hwupload -c:v h264_vaapi \
+             -rc_mode CQP -qp {qp} -g 250 -bf 2 -async_depth 4"
+        )),
+        _ => None,
+    }
+}
+
+const BT709_TAGS: [&str; 8] = [
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-color_range",
+    "tv",
+];
+
+/// ffmpeg, reading `meta`-sized raw frames from stdin.
+fn ffmpeg_raw(meta: Meta, pipe: PixelPipe) -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt"])
+        .arg(match pipe {
+            PixelPipe::Yuv420p => "yuv420p",
+            PixelPipe::Bgra | PixelPipe::StraightBgra => "bgra",
+        })
+        .args(["-s", &format!("{}x{}", meta.width, meta.height)])
+        .args(["-r", &meta.fps.to_string()]);
+    if pipe == PixelPipe::Yuv420p {
+        // Tag raw YUV input as BT.709 tv-range so ffmpeg does not insert a
+        // BT.601->BT.709 swscale conversion and propagates all VUI/colr tags.
+        cmd.args(BT709_TAGS);
+    }
+    cmd.args(["-i", "-"]);
+    cmd
+}
+
+/// Whether the GPU encoder with these ffmpeg arguments works here: it encodes one frame.
+fn encodes(args: &str, meta: Meta) -> bool {
+    let mut cmd = ffmpeg_raw(meta, PixelPipe::Yuv420p);
+    cmd.args(args.split_whitespace()).args(["-f", "null", "-"]);
+    let Ok(mut child) = cmd.stdin(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let frame = vec![0; frame_byte_len(meta, PixelPipe::Yuv420p)];
+    // Writing fails when ffmpeg does, which its status tells. Then stdin closes: the video ends.
+    let _ = child.stdin.take().map(|mut stdin| stdin.write_all(&frame));
+    child.wait().is_ok_and(|status| status.success())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputFormat {
     /// Opaque BGRA frames, unencoded.
@@ -196,6 +284,8 @@ pub struct RenderConfig {
     pub quality: Quality,
     /// mp4's x264 preset instead of the quality level's.
     pub preset: Option<&'static str>,
+    /// `None` picks what's faster at the same quality.
+    pub encoder: Option<Encoder>,
     pub format: OutputFormat,
     /// `None` keeps the scene's `meta.motionBlur`.
     pub blur: Option<BlurFlags>,
@@ -207,6 +297,18 @@ impl RenderConfig {
             _ if self.format.transparent() => PixelPipe::StraightBgra,
             (OutputFormat::Raw, _) | (_, Quality::Lossless) => PixelPipe::Bgra,
             (OutputFormat::Encoded(_), _) => PixelPipe::Yuv420p,
+        }
+    }
+
+    /// The GPU encoder to try before x264. Without `--encoder`, only where it was compared with
+    /// x264 and won: Intel's, and not for drafts, whose x264 settings are as fast.
+    fn gpu_encoder(self, vendor: u32) -> Option<String> {
+        let compared = vendor == INTEL && self.quality != Quality::Draft && self.preset.is_none();
+        match self.encoder {
+            _ if self.format != OutputFormat::Encoded(Format::Mp4) => None,
+            Some(Encoder::Cpu) => None,
+            None if !compared => None,
+            _ => gpu_encoder(vendor, self.quality),
         }
     }
 }
@@ -368,6 +470,8 @@ pub struct Renderer {
     /// The last frame was a motion-blurred one, so it isn't what the root's tree draws.
     blurred: bool,
     software: bool,
+    /// The GPU's PCI vendor.
+    vendor: u32,
     /// Whether the GPU converts frames to yuv420p. A software GPU could, but slower than
     /// `bgra_to_yuv420p`.
     packs_yuv: bool,
@@ -382,6 +486,8 @@ pub struct Renderer {
 pub struct Timings {
     /// The GPU adapter and backend frames were drawn with, e.g. `NVIDIA GeForce RTX 2060 (Dx12)`.
     pub gpu: String,
+    /// ffmpeg's arguments for the GPU's encoder, if it encoded.
+    pub gpu_encoder: Option<String>,
     /// How SVGs draw, and why (see `svg_route`).
     pub svg_route: &'static str,
     /// The frame size in pixels.
@@ -454,8 +560,8 @@ impl Renderer {
             assets::SANS,
             named_only,
         ));
-        // Set when the window opens and its renderer is made: its name, whether it's software, and
-        // whether it converts frames.
+        // Set when the window opens and its renderer is made: its name, vendor, whether it's
+        // software, and whether it converts frames.
         let adapter = Rc::new(OnceCell::new());
         let pack_yuv = Rc::new(Cell::new(false));
         let mut cx = if gpu {
@@ -466,7 +572,7 @@ impl Renderer {
                 let name = format!("{} ({:?})", info.name, info.backend);
                 let software = info.device_type == DeviceType::Cpu;
                 let packs = !software && renderer.can_pack_yuv420p(meta.width, meta.height);
-                let _ = adapter.set((name, software, packs));
+                let _ = adapter.set((name, info.vendor, software, packs));
                 let renderer = renderer.with_yuv420p_readback(pack_yuv.clone());
                 Ok(Some(Box::new(if transparent {
                     renderer.with_transparent_background()
@@ -503,8 +609,8 @@ impl Renderer {
         let window = window.into();
         // The test window defaults to a 2x display; one logical pixel must be one video pixel.
         cx.simulate_window_scale_factor_change(window, 1.0);
-        let (gpu, software, packs_yuv) =
-            (adapter.get().cloned()).unwrap_or((String::new(), true, false));
+        let (gpu, vendor, software, packs_yuv) =
+            (adapter.get().cloned()).unwrap_or((String::new(), 0, true, false));
         let (svg_paths, svg_route) = svg_route(software);
         cx.update(|cx| cx.global_mut::<Assets>().svg_paths = svg_paths);
         Ok(Self {
@@ -515,6 +621,7 @@ impl Renderer {
             scale: 1.0,
             blurred: false,
             software,
+            vendor,
             packs_yuv,
             pack_yuv,
             sums: Accumulator::default(),
@@ -928,6 +1035,7 @@ impl FrameSink {
         out: &str,
         start: u32,
         software_gpu: bool,
+        gpu_encoder: Option<&str>,
     ) -> Result<Self> {
         let final_path = PathBuf::from(out);
         // A PNG sequence's path is a pattern; its files appear one by one.
@@ -949,59 +1057,30 @@ impl FrameSink {
                 }
             }
             OutputFormat::Encoded(Format::Mp4) => {
-                let in_pix_fmt = match pipe {
-                    PixelPipe::Yuv420p => "yuv420p",
-                    PixelPipe::Bgra | PixelPipe::StraightBgra => "bgra",
-                };
-                let is_yuv = !matches!(config.quality, Quality::Lossless);
-                let bt709_tags = [
-                    "-colorspace",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                    "-color_range",
-                    "tv",
-                ];
-                let mut cmd = Command::new("ffmpeg");
-                cmd.args([
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    in_pix_fmt,
-                ])
-                .args(["-s", &format!("{}x{}", meta.width, meta.height)])
-                .args(["-r", &meta.fps.to_string()]);
-                if is_yuv {
-                    // Tag raw YUV input as BT.709 tv-range so ffmpeg does not insert a
-                    // BT.601->BT.709 swscale conversion and propagates all VUI/colr tags.
-                    cmd.args(bt709_tags);
+                let mut cmd = ffmpeg_raw(meta, pipe);
+                if let Some(args) = gpu_encoder {
+                    cmd.args(args.split_whitespace());
+                } else {
+                    let (codec, preset, crf, pix_fmt) = match config.quality {
+                        Quality::Draft => ("libx264", "ultrafast", "23", "yuv420p"),
+                        Quality::Standard => ("libx264", "veryfast", "18", "yuv420p"),
+                        Quality::High => ("libx264", "veryfast", "16", "yuv420p"),
+                        Quality::Lossless => ("libx264rgb", "ultrafast", "0", "bgr24"),
+                    };
+                    if config.preset.is_none() && preset == "veryfast" {
+                        // Its finer motion search is for filmed pictures. Drawn ones look no
+                        // better for it, take 40 to 90% more CPU and often come out larger.
+                        cmd.args(["-x264-params", "subme=1:me=dia"]);
+                    }
+                    let preset = config.preset.unwrap_or(preset);
+                    cmd.args(["-c:v", codec, "-preset", preset, "-crf", crf]);
+                    cmd.args(["-pix_fmt", pix_fmt]);
+                    cmd.args(["-threads", &x264_threads(software_gpu).to_string()]);
                 }
-                cmd.args(["-i", "-"]);
-
-                let (codec, preset, crf, pix_fmt) = match config.quality {
-                    Quality::Draft => ("libx264", "ultrafast", "23", "yuv420p"),
-                    Quality::Standard => ("libx264", "veryfast", "18", "yuv420p"),
-                    Quality::High => ("libx264", "veryfast", "16", "yuv420p"),
-                    Quality::Lossless => ("libx264rgb", "ultrafast", "0", "bgr24"),
-                };
-                if config.preset.is_none() && preset == "veryfast" {
-                    // Its finer motion search is for filmed pictures. Drawn ones look no better for
-                    // it, take 40 to 90% more CPU and often come out larger.
-                    cmd.args(["-x264-params", "subme=1:me=dia"]);
+                if pipe == PixelPipe::Yuv420p {
+                    cmd.args(BT709_TAGS);
                 }
-                let preset = config.preset.unwrap_or(preset);
-                cmd.args(["-c:v", codec, "-preset", preset, "-crf", crf]);
-                cmd.args(["-pix_fmt", pix_fmt]);
-                if is_yuv {
-                    cmd.args(bt709_tags);
-                }
-                cmd.args(["-threads", &x264_threads(software_gpu).to_string()]);
-                cmd.arg(target_path).stdin(Stdio::piped());
+                cmd.arg(target_path);
 
                 spawn_ffmpeg(&mut cmd)?
             }
@@ -1218,10 +1297,17 @@ pub fn render_video(
     let project = project_dir(scene_path);
     let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
 
-    let mut sink = FrameSink::open(meta, config, out, frames.start, renderer.software)?;
+    let (out_path, start) = (out.to_owned(), frames.start);
+    let (vendor, software) = (renderer.vendor, renderer.software);
     let writer_handle = thread::Builder::new()
         .name("gve-writer".into())
-        .spawn(move || -> Result<Duration> {
+        .spawn(move || -> Result<(Duration, Option<String>)> {
+            // Found out here, while the first frames draw.
+            let gpu_encoder = config
+                .gpu_encoder(vendor)
+                .filter(|args| encodes(args, meta));
+            let encoder = gpu_encoder.as_deref();
+            let mut sink = FrameSink::open(meta, config, &out_path, start, software, encoder)?;
             let mut pipe_write = Duration::ZERO;
             let mut last = Vec::new();
             while let Ok(msg) = done_rx.recv() {
@@ -1232,7 +1318,7 @@ pub fn render_video(
                     WriterMsg::Repeat => {}
                     WriterMsg::Finish(soundtrack) => {
                         sink.finish(soundtrack)?;
-                        return Ok(pipe_write);
+                        return Ok((pipe_write, gpu_encoder));
                     }
                 }
                 let t0 = Instant::now();
@@ -1243,7 +1329,7 @@ pub fn render_video(
                 pipe_write += t0.elapsed();
             }
             sink.abort();
-            Ok(pipe_write)
+            Ok((pipe_write, gpu_encoder))
         })
         .context("spawning writer thread")?;
 
@@ -1329,7 +1415,7 @@ pub fn render_video(
         .map_err(|_| anyhow!("writer thread panicked"))?;
 
     render_result?;
-    renderer.timings.pipe_write = writer_res?;
+    (renderer.timings.pipe_write, renderer.timings.gpu_encoder) = writer_res?;
     renderer.timings.size = (meta.width, meta.height);
     renderer.timings.svg = renderer.cx.update(|cx| cx.global::<Assets>().svg_stats);
     Ok(renderer.timings)
@@ -2216,6 +2302,48 @@ mod tests {
     }
 
     #[test]
+    fn should_pick_a_gpu_encoder_by_itself_only_where_it_won() {
+        let mp4 = RenderConfig {
+            quality: Quality::Standard,
+            preset: None,
+            encoder: None,
+            format: OutputFormat::Encoded(Format::Mp4),
+            blur: None,
+        };
+        let draft = RenderConfig {
+            quality: Quality::Draft,
+            ..mp4
+        };
+        let asked = |config| RenderConfig {
+            encoder: Some(Encoder::Gpu),
+            ..config
+        };
+        let picks = |config: RenderConfig, vendor| config.gpu_encoder(vendor).is_some();
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(picks(mp4, INTEL), linux);
+        assert_eq!(picks(asked(draft), INTEL), linux);
+        assert!(picks(asked(mp4), NVIDIA));
+        for (config, vendor) in [
+            (mp4, NVIDIA),
+            (draft, INTEL),
+            (RenderConfig { preset: Some("slow"), ..mp4 }, INTEL),
+            (RenderConfig { encoder: Some(Encoder::Cpu), ..mp4 }, INTEL),
+            (RenderConfig { format: OutputFormat::Raw, ..mp4 }, INTEL),
+        ] {
+            assert!(!picks(config, vendor), "{config:?} {vendor:#x}");
+        }
+    }
+
+    #[test]
+    fn should_tell_an_encoder_that_works_from_one_that_doesnt() {
+        let meta = scene("encodes", &format!("{META}; export default () => null")).meta;
+        assert!(encodes("-c:v libx264", meta));
+        assert!(!encodes("-c:v no_such_encoder", meta));
+        // One that's there but can't open.
+        assert!(!encodes("-c:v libx264 -preset nonsense", meta));
+    }
+
+    #[test]
     fn should_convert_frames_on_the_gpu_exactly_as_on_the_cpu() {
         // Given every kind of color a gradient makes
         let source = format!(
@@ -2564,6 +2692,7 @@ mod tests {
             let config = RenderConfig {
                 quality: Quality::Standard,
                 preset: None,
+                encoder: None,
                 format: OutputFormat::Raw,
                 blur: flags,
             };
