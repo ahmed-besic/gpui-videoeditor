@@ -2,6 +2,8 @@
 //! Press the ruler to scrub. Press the tracks to seek (a clip to its start, a tick to its note),
 //! or drag across them to select a section, which shows as a band (the transport says its times).
 
+use std::ops::Range;
+
 use gpui::{Context, MouseButton, MouseDownEvent, canvas, div, prelude::*, px, relative};
 
 use super::{Section, Studio, first_frame, theme, worker::Track};
@@ -52,6 +54,10 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     .size_full(),
             )
             .children(studio.meta.map(|meta| ruler(meta.duration, width)))
+            .children(studio.meta.into_iter().flat_map(|meta| {
+                let spans = studio.ready_line.1.iter().cloned();
+                spans.map(move |span| ready(span, meta))
+            }))
             .children(studio.meta.into_iter().flat_map(move |meta| {
                 tracks
                     .iter()
@@ -120,6 +126,19 @@ fn ruler(duration: f64, width: f32) -> impl IntoElement {
                     )
                 })
         }))
+}
+
+/// The ruler's edge, brighter where frames are drawn ahead: there the video plays at full speed.
+fn ready(frames: Range<u32>, meta: Meta) -> impl IntoElement {
+    let at = |frame: u32| (f64::from(frame) / meta.fps / meta.duration).min(1.) as f32;
+    let (start, end) = (at(frames.start), at(frames.end));
+    div()
+        .absolute()
+        .top(px(RULER - 2.))
+        .h(px(2.))
+        .left(relative(start))
+        .w(relative(end - start))
+        .bg(theme::FAINT)
 }
 
 /// A sequence as a quiet bar with a coloured edge and its name; pressing it seeks to its start.

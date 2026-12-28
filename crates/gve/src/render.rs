@@ -496,7 +496,8 @@ pub struct Renderer {
     scale: f32,
     /// The last frame was a motion-blurred one, so it isn't what the root's tree draws.
     blurred: bool,
-    software: bool,
+    /// Frames draw on the CPU (llvmpipe, WARP).
+    pub software: bool,
     /// The GPU's PCI vendor.
     vendor: u32,
     /// Whether the GPU converts frames to yuv420p. A software GPU could, but slower than

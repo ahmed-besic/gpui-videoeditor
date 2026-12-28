@@ -61,6 +61,7 @@ pub struct Parsed {
 ## One renderer everywhere (Linux and macOS)
 - Frames are always rendered by GPUI's **wgpu headless renderer**: Vulkan (llvmpipe here) on Linux, Metal through wgpu on macOS. Our GPUI patches (transforms, letter-spacing) only need wgpu shaders.
 - Studio does **not** draw the video with the window's native renderer. It shows the exact frame the export path produces (rendered offscreen with wgpu, displayed as an image). Preview pixels = export pixels, and GPUI's Metal renderer never needs patching.
+- Studio draws ahead: between requests its render thread draws the rest of the video at the window's size and keeps it LZ4-packed in memory (`studio/ready.rs`, 256 MB at most), and the window shows those frames without waiting for it. A picture is found by a digest of its node tree, so after a save the unchanged frames are ready again and a changed one can't show its old picture. An image, a font or another video size starts over. Paused frames (full size) and smaller previews each have their own renderer: one that changes size decodes and uploads everything again.
 - `meta.fps` is a number and may be fractional (29.97, 23.976). Frame `i` is at `t = i / fps`.
 
 ## Build rules
@@ -68,4 +69,4 @@ pub struct Parsed {
 - Fonts: bundled or project `fonts/` only, never system fonts.
 - To see Studio without a display: `scripts/studio-shot <scene> <seconds> <WxH> <out.png>` (Linux, Xvfb).
 - GPUI is vendored in `vendor/gpui`. Patches land as separate commits there.
-- Performance budget: every merge runs `scripts/bench-check <base gve> <candidate gve>`, the target branch's build against the PR's, both built on the same box. It compares render, check and Studio's render thread (reload, paused frame, playback). More than 10% slower on any of them blocks the merge (a failure is run once more: boats are noisy, a real slowdown fails both times), unless the change adds a feature that inherently costs time and the PR says why.
+- Performance budget: every merge runs `scripts/bench-check <base gve> <candidate gve>`, the target branch's build against the PR's, both built on the same box. It compares render, check and Studio without a window (reload, paused frame, playback). More than 10% slower on any of them blocks the merge (a failure is run once more: boats are noisy, a real slowdown fails both times), unless the change adds a feature that inherently costs time and the PR says why.

@@ -3,6 +3,10 @@
 //! `gve frame` and `gve render` produce. It also watches the project folder and reloads on saves,
 //! and the scene's notes file, which it reads again on its own without reloading the scene.
 //! After a reload, a still frame comes with the one shown before it and what changed since.
+//!
+//! It does one thing at a time, the most useful first, and looks for requests and saves between
+//! them: the frame the window waits for, that frame at full size when paused, and then the
+//! frames ahead of the playhead at the preview's size, until the whole video is `ready`.
 
 use std::{
     any::Any,
@@ -11,7 +15,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -19,8 +23,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gpui::{Bounds, ImageFrame, Pixels, Point, RenderImage};
+use gpui::{Bounds, Pixels, Point, RenderImage};
 
+use super::{
+    first_frame,
+    ready::{Picture, ROOM, Ready, digest, image, lock},
+};
 use crate::{
     bridge::Measured,
     js::{Meta, Scene},
@@ -34,32 +42,51 @@ pub(super) const FAST_POLL: Duration = Duration::from_millis(25);
 /// How often the rest of the project folder is scanned for added or removed files.
 const FULL_POLL: Duration = Duration::from_secs(1);
 
-/// A frame to render.
+/// A paused frame that takes longer than this to draw at full size shows at the preview's size
+/// first.
+const SLOW: Duration = Duration::from_millis(50);
+
+/// How many seconds ahead to stay while playing; the rest of the machine is the window's then.
+const AHEAD: f64 = 2.;
+
+/// The frame the window is on, and the size it shows frames at: `scale` times the video size.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Want {
-    /// Paused: the export frame, with the boxes of its elements.
-    Still(u32),
-    /// Playing or scrubbing: rasterized at `scale` times the video size, without boxes.
-    Moving { frame: u32, scale: f32 },
+pub struct Want {
+    pub frame: u32,
+    pub scale: f32,
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// Paused: also the export frame, at full size with the boxes of its elements.
+    Still,
+    /// Dragging the playhead: this frame, though it may be late.
+    Scrub,
+    /// Playing: the frames after this one, in time for their turn.
+    Play,
 }
 
 pub enum Event {
     Loaded(Meta),
+    /// The wanted frame, just drawn. Frames drawn ahead are in `ready` instead.
     Frame(Frame),
-    /// A load or render failed, or panicked. The message has the file:line:col and code frame.
+    /// The scene doesn't load, or the renderer panicked. The message has the file:line:col and
+    /// code frame. What a frame can't be drawn for is in `ready`.
     Failed(String),
     /// The notes file at start and after each change: its notes, or why it can't be read.
     Notes(Result<Vec<Note>, String>),
 }
 
 pub struct Frame {
-    /// The request this frame answers.
-    pub want: Want,
+    pub index: u32,
+    /// It's the export frame, with its targets; otherwise it's drawn at the preview's size.
+    pub sharp: bool,
     pub image: Arc<RenderImage>,
     pub tracks: Vec<Track>,
-    /// What a click can land on, in drawing order; only on a still frame.
+    /// What a click can land on, in drawing order; only on a sharp frame.
     pub targets: Vec<Target>,
-    /// Only on the first still frame after a reload, when it's the frame shown before it.
+    /// Only on the first sharp frame after a reload, when it's the frame shown before it.
     pub before: Option<Before>,
 }
 
@@ -83,7 +110,7 @@ pub struct Target {
 
 impl Frame {
     /// The innermost element under `point` (video px): the last one drawn there. None on empty
-    /// space, or on a moving frame.
+    /// space, or on a preview.
     pub fn target_at(&self, point: Point<Pixels>) -> Option<&Target> {
         self.targets
             .iter()
@@ -105,13 +132,17 @@ pub struct Track {
 pub struct RenderThread {
     pub requests: Sender<Want>,
     pub events: Receiver<Event>,
+    /// The frames drawn so far at the preview's size.
+    pub ready: Arc<Mutex<Ready>>,
     pub thread: JoinHandle<()>,
 }
 
-/// Starts the render thread, which loads the scene first.
-pub fn spawn(scene: &Path) -> Result<RenderThread> {
+/// Starts the render thread, which loads the scene and draws its frame `at` seconds first.
+pub fn spawn(scene: &Path, at: f64) -> Result<RenderThread> {
     let (requests, inbox) = mpsc::channel();
     let (outbox, events) = mpsc::channel();
+    let ready = Arc::new(Mutex::new(Ready::new(ROOM)));
+    let shared = ready.clone();
     let path = fs::canonicalize(scene).unwrap_or_else(|_| scene.to_path_buf());
     let project_path = render::project_dir(&scene.to_string_lossy()).to_path_buf();
     let project = fs::canonicalize(&project_path).unwrap_or(project_path);
@@ -122,11 +153,16 @@ pub fn spawn(scene: &Path) -> Result<RenderThread> {
                 path,
                 project,
                 scene: None,
-                renderer: None,
-                want: Want::Still(0),
-                reloaded: false,
+                renderers: None,
+                start: at,
+                want: None,
+                resting: false,
+                loads: 0,
                 failed: None,
                 last_still: None,
+                sharp_took: None,
+                preview_took: (Duration::ZERO, 1.),
+                ready: shared,
                 events: outbox,
             }
             .run(&inbox);
@@ -135,6 +171,7 @@ pub fn spawn(scene: &Path) -> Result<RenderThread> {
     Ok(RenderThread {
         requests,
         events,
+        ready,
         thread,
     })
 }
@@ -158,21 +195,43 @@ struct Worker {
     scene: Option<Scene>,
     /// Kept across reloads while the video size stays the same, so a save repaints quickly.
     /// None until the first load and after a panic: the next request starts over.
-    renderer: Option<(Renderer, [u32; 2])>,
-    /// The last requested frame, re-rendered after a reload.
-    want: Want,
-    /// The scene reloaded since the last render.
-    reloaded: bool,
+    renderers: Option<Renderers>,
+    /// Where the first frame drawn is, in seconds.
+    start: f64,
+    /// The window's last request; None until the scene first loads.
+    want: Option<Want>,
+    /// There's nothing left to draw until the next request or reload.
+    resting: bool,
+    /// How many times the scene loaded.
+    loads: u32,
     /// The last reload's error, shown at the next poll unless a file changed again by then: a
     /// save read half-written reloads when the rest lands, without flashing an error.
     failed: Option<String>,
-    /// The last still frame drawn, for "before" after a reload; dropped while moving.
+    /// The last sharp frame drawn, for "before" after a reload; dropped while moving.
     last_still: Option<Still>,
+    /// How long the last sharp frame took, and the last preview, at what scale.
+    sharp_took: Option<Duration>,
+    preview_took: (Duration, f32),
+    ready: Arc<Mutex<Ready>>,
     events: Sender<Event>,
+}
+
+/// One for each size frames are drawn at: a renderer that changes size decodes and uploads
+/// everything again.
+struct Renderers {
+    size: [u32; 2],
+    /// Paused frames, at full size.
+    sharp: Renderer,
+    /// Smaller previews; made for the first one.
+    preview: Option<Renderer>,
 }
 
 struct Still {
     index: u32,
+    /// The `loads` it was drawn in.
+    load: u32,
+    /// None once an image, a font or the video's size changed: the same tree may look different.
+    digest: Option<u64>,
     image: Arc<RenderImage>,
     targets: Vec<Target>,
 }
@@ -195,15 +254,15 @@ impl Worker {
         watched.insert(self.path.clone(), stamp(&self.path));
         let mut fast_checked = Instant::now();
         let mut full_checked = Instant::now();
-        self.guarded(|worker| {
-            worker.reload(true);
-            worker.render();
-        });
+        self.guarded(|worker| worker.reload(true));
         self.sync_watched(&mut watched, &files);
         loop {
-            let wait = FAST_POLL
-                .saturating_sub(fast_checked.elapsed())
-                .min(FULL_POLL.saturating_sub(full_checked.elapsed()));
+            let wait = match self.resting {
+                true => FAST_POLL
+                    .saturating_sub(fast_checked.elapsed())
+                    .min(FULL_POLL.saturating_sub(full_checked.elapsed())),
+                false => Duration::ZERO,
+            };
             let wanted = match inbox.recv_timeout(wait) {
                 // Only the latest frame matters: while playing, frames that are already late are
                 // skipped instead of queueing up.
@@ -269,19 +328,17 @@ impl Worker {
                 self.send(Event::Failed(error));
             }
             if let Some(want) = wanted {
-                self.want = want;
+                self.request(want);
                 // Nothing to draw with (after a panic): load again.
-                if self.renderer.is_none() {
+                if self.renderers.is_none() {
                     reload = Some(true);
                 }
             }
-            if wanted.is_some() || reload.is_some() {
-                self.guarded(|worker| {
-                    if let Some(assets) = reload {
-                        worker.reload(assets);
-                    }
-                    worker.render();
-                });
+            if let Some(assets) = reload {
+                self.guarded(|worker| worker.reload(assets));
+            }
+            if !self.resting {
+                self.guarded(Self::step);
                 self.sync_watched(&mut watched, &files);
             }
         }
@@ -306,9 +363,9 @@ impl Worker {
         for p in scene.watched_files() {
             add(p);
         }
-        if let Some((renderer, _)) = &mut self.renderer {
-            for p in renderer.watched_files() {
-                add(p);
+        if let Some(Renderers { sharp, preview, .. }) = &mut self.renderers {
+            for renderer in [Some(sharp), preview.as_mut()].into_iter().flatten() {
+                renderer.watched_files().into_iter().for_each(&mut add);
             }
         }
         *watched = next;
@@ -319,7 +376,8 @@ impl Worker {
     fn guarded(&mut self, work: impl FnOnce(&mut Self)) {
         if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| work(self))) {
             self.scene = None;
-            self.renderer = None;
+            self.renderers = None;
+            self.resting = true;
             let message = panic_message(payload.as_ref());
             self.send(Event::Failed(format!("the renderer panicked: {message}")));
         }
@@ -330,84 +388,209 @@ impl Worker {
         self.failed = None;
         // Free the old runtime before making the new one.
         self.scene = None;
+        // From here on the window can't take a frame of the old scene.
+        lock(&self.ready).restart(0, true);
+        // Renderers keep images and fonts, so they go even if the scene doesn't load now.
+        if assets {
+            self.renderers = None;
+        }
         let loaded = Scene::load(&self.path).and_then(|scene| {
             let size = [scene.meta.width, scene.meta.height];
-            if assets || !matches!(&self.renderer, Some((_, s)) if *s == size) {
-                self.renderer = None;
-                self.renderer = Some((Renderer::new(scene.meta, &self.project, false)?, size));
+            let keep = matches!(&self.renderers, Some(r) if r.size == size);
+            if !keep {
+                self.renderers = None;
+                self.renderers = Some(Renderers {
+                    size,
+                    sharp: Renderer::new(scene.meta, &self.project, false)?,
+                    preview: None,
+                });
+                if let Some(last) = &mut self.last_still {
+                    last.digest = None;
+                }
             }
+            lock(&self.ready).restart(scene.meta.total_frames(), keep);
             Ok(scene)
         });
         match loaded {
             Ok(scene) => {
+                self.want.get_or_insert(Want {
+                    frame: first_frame(self.start, scene.meta.fps),
+                    // Studio's default window on a 1080p video; the window says what it needs.
+                    scale: 0.5,
+                    mode: Mode::Still,
+                });
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
-                self.reloaded = true;
+                self.loads += 1;
                 self.failed = None;
+                self.resting = false;
             }
-            Err(e) => self.failed = Some(format!("{e:#}")),
+            Err(e) => {
+                self.failed = Some(format!("{e:#}"));
+                self.resting = true;
+            }
         }
     }
 
-    fn render(&mut self) {
-        let reloaded = std::mem::take(&mut self.reloaded);
-        let (Some(scene), Some((renderer, _))) = (&self.scene, &mut self.renderer) else {
+    fn request(&mut self, want: Want) {
+        if self.want.is_some_and(|w| w.scale != want.scale) {
+            let frames = self.scene.as_ref().map_or(0, |s| s.meta.total_frames());
+            lock(&self.ready).restart(frames, false);
+        }
+        if want.mode != Mode::Still {
+            self.last_still = None;
+        }
+        self.want = Some(want);
+        self.resting = false;
+    }
+
+    /// Does the most useful thing left to do; rests when there's none.
+    fn step(&mut self) {
+        let (Some(scene), Some(want)) = (&self.scene, self.want) else {
+            self.resting = true;
             return;
         };
-        let (frame, scale) = match self.want {
-            Want::Still(frame) => (frame, 1.),
-            Want::Moving { frame, scale } => (frame, scale),
+        let total = scene.meta.total_frames();
+        let frame = want.frame.min(total - 1);
+        let ready = lock(&self.ready).is_ready(frame);
+        let last = self.last_still.as_ref();
+        let sharp = last.is_some_and(|l| l.index == frame && l.load == self.loads);
+        let (at, more) = match want.mode {
+            Mode::Still if !sharp => (frame, self.still(frame, want, ready)),
+            Mode::Scrub if !ready => (frame, self.draw(frame, want, true)),
+            mode => match self.next_ahead(frame, total, scene.meta.fps, mode) {
+                Some(next) => (next, self.draw(next, want, false)),
+                None => (frame, Ok(false)),
+            },
         };
-        let index = frame.min(scene.meta.total_frames() - 1);
-        let meta = scene.meta;
-        let rendered = (|| {
-            let tree = scene.frame(f64::from(index) / meta.fps)?;
-            let tracks = tracks(&tree);
-            renderer.set_scale(scale);
-            let (image, targets) = match self.want {
-                Want::Still(_) => {
-                    let (image, boxes) = renderer.render_measured(tree)?;
-                    (image, targets(&boxes, meta))
-                }
-                Want::Moving { .. } => (renderer.render_frame(tree)?, Vec::new()),
-            };
-            let image = ImageFrame {
-                image,
-                delay: Duration::ZERO,
-            };
-            anyhow::Ok(Frame {
-                want: self.want,
-                image: Arc::new(RenderImage::from_frames([image])),
-                tracks,
-                targets,
-                before: None,
-            })
-        })();
-        let frame = rendered.map(|mut frame| {
-            match self.want {
-                Want::Still(_) => {
-                    let last = self.last_still.replace(Still {
-                        index,
-                        image: frame.image.clone(),
-                        targets: frame.targets.clone(),
-                    });
-                    frame.before = last
-                        .filter(|l| reloaded && l.index == index)
-                        .map(|l| Before {
-                            changed: changed_since(&l.targets, &frame.targets)
-                                .map(|t| t.bounds)
-                                .collect(),
-                            image: l.image,
-                        });
-                }
-                Want::Moving { .. } => self.last_still = None,
+        let more = more.unwrap_or_else(|e| {
+            lock(&self.ready).fail(at, format!("{e:#}"));
+            false
+        });
+        self.resting = !more;
+    }
+
+    /// The next frame to draw ahead with the playhead at `frame`, if there's one.
+    fn next_ahead(&self, frame: u32, total: u32, fps: f64, mode: Mode) -> Option<u32> {
+        let mut ready = lock(&self.ready);
+        if mode != Mode::Play {
+            let next = ready.next_missing(frame);
+            if next.is_none() {
+                ready.forget_old();
             }
-            frame
+            return next;
+        }
+        // Drawn now, a frame is ready when the playhead gets there, not after.
+        let late = (self.preview_took.0.as_secs_f64() * fps).ceil() as u32;
+        let next = ready.next_missing((frame + late) % total)?;
+        let ahead = (next + total - frame) % total;
+        (f64::from(ahead) <= AHEAD * fps).then_some(next)
+    }
+
+    /// The next picture of paused `frame`: the export frame, or a preview first if that's slow and
+    /// the frame isn't up yet.
+    fn still(&mut self, frame: u32, want: Want, ready: bool) -> Result<bool> {
+        let (Some(scene), Some(renderers)) = (&self.scene, &self.renderers) else {
+            return Ok(false);
+        };
+        let fps = scene.meta.fps;
+        let small = preview_scale(want.scale, self.preview_took, fps) < 1.;
+        // Without a GPU it's slow until it turns out not to be.
+        let slow = self.sharp_took.map_or(renderers.sharp.software, |t| t > SLOW);
+        if small && !ready && slow {
+            let tree = scene.frame(f64::from(frame) / fps)?;
+            let last = self.last_still.as_ref().and_then(|l| l.digest);
+            // A save that didn't change the frame has it at full size already.
+            if last != Some(digest(&tree)) {
+                return self.draw(frame, want, true);
+            }
+        }
+        self.sharpen(frame)
+    }
+
+    /// Makes `frame` ready at the preview's size, and sends it if it's the `wanted` one. False if
+    /// there was no room to keep it.
+    fn draw(&mut self, frame: u32, want: Want, wanted: bool) -> Result<bool> {
+        let (Some(scene), Some(renderers)) = (&self.scene, &mut self.renderers) else {
+            return Ok(false);
+        };
+        let scale = preview_scale(want.scale, self.preview_took, scene.meta.fps);
+        let start = Instant::now();
+        let tree = scene.frame(f64::from(frame) / scene.meta.fps)?;
+        let (digest, tracks) = (digest(&tree), tracks(&tree));
+        let mut drawn = None;
+        if !lock(&self.ready).has_picture(digest) {
+            let renderer = match &mut renderers.preview {
+                _ if scale == 1. => &mut renderers.sharp,
+                Some(preview) => preview,
+                none => none.insert(Renderer::new(scene.meta, &self.project, false)?),
+            };
+            renderer.set_scale(scale);
+            drawn = Some(Arc::new(image(renderer.render_frame(tree)?)));
+        }
+        if wanted && let Some(image) = &drawn {
+            self.send(Event::Frame(Frame {
+                index: frame,
+                sharp: false,
+                image: image.clone(),
+                tracks: tracks.clone(),
+                targets: Vec::new(),
+                before: None,
+            }));
+        }
+        if drawn.is_some() {
+            self.preview_took = (start.elapsed(), scale);
+        }
+        let picture = drawn.map(|image| Picture::pack(&image));
+        let kept = lock(&self.ready).add(frame, digest, tracks, picture, want.frame);
+        Ok(kept || wanted)
+    }
+
+    /// Sends the export frame, with its elements' boxes. The last one again if a save didn't
+    /// change it.
+    fn sharpen(&mut self, frame: u32) -> Result<bool> {
+        let (Some(scene), Some(Renderers { sharp, .. })) = (&self.scene, &mut self.renderers)
+        else {
+            return Ok(false);
+        };
+        let tree = scene.frame(f64::from(frame) / scene.meta.fps)?;
+        let (digest, tracks) = (digest(&tree), tracks(&tree));
+        let (image, targets) = match &self.last_still {
+            Some(last) if last.digest == Some(digest) => (last.image.clone(), last.targets.clone()),
+            _ => {
+                let start = Instant::now();
+                let (drawn, boxes) = sharp.render_measured(tree)?;
+                // The first one also gets the GPU ready.
+                if sharp.timings.frames > 1 {
+                    self.sharp_took = Some(start.elapsed());
+                }
+                (Arc::new(image(drawn)), targets(&boxes, scene.meta))
+            }
+        };
+        let last = self.last_still.replace(Still {
+            index: frame,
+            load: self.loads,
+            digest: Some(digest),
+            image: image.clone(),
+            targets: targets.clone(),
         });
-        self.send(match frame {
-            Ok(frame) => Event::Frame(frame),
-            Err(e) => Event::Failed(format!("{e:#}")),
-        });
+        let before = last
+            .filter(|l| l.index == frame && l.load != self.loads)
+            .map(|l| Before {
+                changed: changed_since(&l.targets, &targets)
+                    .map(|t| t.bounds)
+                    .collect(),
+                image: l.image,
+            });
+        self.send(Event::Frame(Frame {
+            index: frame,
+            sharp: true,
+            image,
+            tracks,
+            targets,
+            before,
+        }));
+        Ok(true)
     }
 
     fn send_notes(&self) {
@@ -418,6 +601,17 @@ impl Worker {
     fn send(&self, event: Event) {
         // The window closed; the thread ends at the next `recv_timeout`.
         let _ = self.events.send(event);
+    }
+}
+
+/// The scale previews draw at, after the last one took `took` at scale `at`. Where they can't be
+/// drawn in real time at the window's size (`wanted`), they're at most half the video's: ready
+/// sooner, and only softer while moving in a big window.
+fn preview_scale(wanted: f32, (took, at): (Duration, f32), fps: f64) -> f32 {
+    let full = took.mul_f32((wanted / at).powi(2));
+    match full.as_secs_f64() * fps > 1. {
+        true => wanted.min(0.5),
+        false => wanted,
     }
 }
 
