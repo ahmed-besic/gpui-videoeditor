@@ -13,7 +13,7 @@ pub(crate) const MAX_LEVEL: usize = 6;
 
 /// The standard deviation, in texels, below which a level isn't halved again: wide enough
 /// that the 2x2 averages and the bilinear stretch don't show.
-const MIN_LEVEL_SIGMA: f32 = 3.0;
+const MIN_LEVEL_SIGMA: f32 = 2.0;
 
 /// Which edges of a blurred region reflect what's inside it when the blur reads past them,
 /// as a bit per edge (left, top, right, bottom): as browsers blur a backdrop, and where a

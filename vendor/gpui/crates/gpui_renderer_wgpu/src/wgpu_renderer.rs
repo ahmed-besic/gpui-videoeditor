@@ -394,8 +394,8 @@ fn offscreen_batch(batch: &PrimitiveBatch) -> OffscreenBatch {
 type EffectLayerRun<'a> = SmallVec<[([i32; 4], &'a EffectLayer); 4]>;
 
 /// Partitions a batch's drawable effect layers into runs, so each run costs only one
-/// render-pass break. Layers that only fade what's in them share a run if they don't overlap;
-/// a layer is always in a later run than those it overlaps that are below it.
+/// render-pass break. Layers that only fade or move what's in them share a run if they don't
+/// overlap; a layer is always in a later run than those it overlaps that are below it.
 fn effect_layer_runs(
     layers: &[EffectLayer],
     size: Size<DevicePixels>,

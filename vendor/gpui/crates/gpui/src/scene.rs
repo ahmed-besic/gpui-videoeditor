@@ -238,7 +238,8 @@ impl Scene {
         if effect.opacity <= 0. {
             return;
         }
-        if effect.is_only_opacity() && scene.fades_apart() {
+        let still = effect.offset == Point::default();
+        if still && effect.is_only_opacity() && scene.fades_apart() {
             self.insert_faded(scene, &effect);
             return;
         }
@@ -1410,10 +1411,9 @@ pub struct LayerEffect {
 }
 
 impl LayerEffect {
-    /// Whether the layer is only faded and clipped.
+    /// Whether the layer is only faded, moved and clipped.
     pub fn is_only_opacity(&self) -> bool {
         self.blur_radius.0 <= 0.
-            && self.offset == Point::default()
             && self.color_filter == ColorFilter::default()
             && self.blend_mode == BlendMode::Normal
     }
