@@ -1,0 +1,1 @@
+gpui: Move elements by fractions of a pixel. A `translate` that isn't a whole number of device pixels used to be rounded to one, so slow movement stood still and jumped, and text shifted inside its box. Percentages are rounded, so that what they center stays sharp.

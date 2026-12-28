@@ -3901,14 +3901,20 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
         let underline = self.underline(origin, width, style);
-        // Exclusions clip in device space, which a transformed underline isn't in.
-        if exclusions.is_empty() || !self.is_translation_only() {
+        // Exclusions clip in device space, which an underline that isn't only moved isn't in.
+        let Some(moved) = self.translation().filter(|_| !exclusions.is_empty()) else {
             self.next_frame.scene.insert_primitive(underline);
             return;
-        }
-        let shift = ScaledPixels(self.paint_offset().x.0 * self.scale_factor);
+        };
+        let shift = ScaledPixels(moved.x.0 * self.scale_factor);
 
-        let bounds = underline.bounds.intersect(&underline.content_mask.bounds);
+        let moved = underline.transformation.transform_bounds(underline.bounds);
+        // All the pixels it touches, if it lies between them.
+        let bounds = Bounds::from_corners(
+            moved.origin.map(|v| ScaledPixels(v.0.floor())),
+            moved.bottom_right().map(|v| ScaledPixels(v.0.ceil())),
+        )
+        .intersect(&underline.content_mask.bounds);
         if bounds.is_empty() {
             return;
         }
@@ -5138,37 +5144,48 @@ impl Window {
         self.element_transformation == TransformationMatrix::unit()
     }
 
-    /// Whether the transformation only moves what is painted. Then it moves where things are
-    /// painted instead of being carried by their primitives, so they are drawn like
-    /// untransformed content: snapped to device pixels, with subpixel text.
-    #[inline]
-    fn is_translation_only(&self) -> bool {
-        self.element_transformation.rotation_scale == TransformationMatrix::unit().rotation_scale
-            && self.element_transformation.is_affine()
-            && self.element_transformation.translation.iter().all(|v| (v - v.round()).abs() < 1e-3)
+    /// How far the transformation moves what is painted, if moving is all it does.
+    fn translation(&self) -> Option<Point<Pixels>> {
+        let transformation = &self.element_transformation;
+        let only_moves = transformation.rotation_scale
+            == TransformationMatrix::unit().rotation_scale
+            && transformation.is_affine();
+        only_moves.then(|| {
+            let [x, y] = transformation.translation;
+            point(px(x / self.scale_factor), px(y / self.scale_factor))
+        })
     }
 
-    /// How far what is painted moves, when the transformation only moves it.
+    /// Whether the transformation only moves what is painted, by whole device pixels. Then it
+    /// moves where things are painted instead of being carried by their primitives, so they are
+    /// drawn like untransformed content: snapped to device pixels, with subpixel text. By a
+    /// fraction of a pixel, that would hold slow movement still and then jump.
+    #[inline]
+    fn is_whole_translation(&self) -> bool {
+        let whole = |v: &f32| (v - v.round()).abs() < 1e-3;
+        self.element_transformation.translation.iter().all(whole) && self.translation().is_some()
+    }
+
+    /// How far what is painted moves, by [`Self::is_whole_translation`].
     #[inline]
     fn paint_offset(&self) -> Point<Pixels> {
-        if !self.is_translation_only() {
-            return Point::default();
+        match self.is_whole_translation() {
+            true => self.translation().unwrap_or_default(),
+            false => Point::default(),
         }
-        let [x, y] = self.element_transformation.translation;
-        point(px(x / self.scale_factor), px(y / self.scale_factor))
     }
 
     /// The content mask in the coordinates elements are laid out in, which a transformation
     /// that only translates offsets from the window's; `None` if it rotates or scales.
     pub(crate) fn local_content_mask(&self) -> Option<Bounds<Pixels>> {
-        self.is_translation_only()
-            .then(|| self.content_mask().bounds - self.paint_offset())
+        self.translation()
+            .map(|offset| self.content_mask().bounds - offset)
     }
 
-    /// The transformation primitives carry. See [`Self::is_translation_only`].
+    /// The transformation primitives carry. See [`Self::is_whole_translation`].
     #[inline]
     fn primitive_transformation(&self) -> TransformationMatrix {
-        if self.is_translation_only() {
+        if self.is_whole_translation() {
             TransformationMatrix::unit()
         } else {
             self.element_transformation
@@ -5179,7 +5196,7 @@ impl Window {
     /// axis, rounded to an eighth so that animating it reuses rasterized glyphs and SVGs.
     /// Under perspective, that scale varies, and this is the scale at `at`.
     fn raster_scale(&self, at: Point<Pixels>) -> f32 {
-        if self.is_translation_only() {
+        if self.is_whole_translation() {
             return 1.;
         }
         let [x, y] = self
@@ -5791,7 +5808,7 @@ impl Window {
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
         // The strips below are cut with content masks, which are in device space, so a
         // transformed quad is drawn whole.
-        if (has_background && is_rectangle) || !self.is_translation_only() {
+        if (has_background && is_rectangle) || !self.is_whole_translation() {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -5938,7 +5955,8 @@ impl Window {
             }
             None => None,
         };
-        let gradient_box = (gradient_box + self.paint_offset()).scale(scale_factor);
+        let gradient_box =
+            (gradient_box + self.translation().unwrap_or_default()).scale(scale_factor);
         let painted = PaintedPath::new(path, scale_factor, content_mask, color.opacity(opacity))
             .with_svg_paint(gradient_box, clip.as_ref(), scale_factor);
         self.next_frame.scene.insert_primitive(painted);
@@ -6037,7 +6055,7 @@ impl Window {
             state.resolved_font = Some((font_id, font_size));
             // Subpixel coverage is only right on the device pixel grid it was rendered for.
             state.subpixel_rendering = self.can_use_subpixel_rendering
-                && self.is_translation_only()
+                && self.is_whole_translation()
                 && match self.text_rendering_mode.get() {
                     TextRenderingMode::PlatformDefault => self
                         .text_system()
@@ -11992,10 +12010,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn translation_paints_like_content_laid_out_where_it_moves(cx: &mut TestAppContext) {
+    fn translation_by_whole_pixels_paints_like_content_laid_out_there(cx: &mut TestAppContext) {
         test_paint_at_scales(cx, |window| {
             let bounds = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
-            let offset = point(px(5.3), px(-2.));
+            let offset = point(px(5.), px(-2.)).map(|v| v / window.scale_factor());
             let translation =
                 crate::TransformationMatrix::unit().translate(offset.scale(window.scale_factor()));
 
@@ -12013,6 +12031,26 @@ mod tests {
                 crate::TransformationMatrix::unit()
             );
             assert_eq!(translated.bounds, laid_out.bounds);
+        });
+    }
+
+    #[gpui::test]
+    fn translation_by_a_fraction_of_a_pixel_moves_what_is_painted(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            let bounds = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
+            let moved = [0.2, 0.4, 0.6].map(|y| {
+                let y = point(ScaledPixels(0.), ScaledPixels(y));
+                let translation = crate::TransformationMatrix::unit().translate(y);
+                window.next_frame.scene.clear();
+                window.with_transformation(translation, |window| {
+                    window.paint_quad(crate::fill(bounds, crate::red()))
+                });
+                let quad = window.next_frame.scene.quads[0];
+                quad.transformation.transform_bounds(quad.bounds).origin.y.0
+            });
+            for (step, y) in moved.windows(2).map(|w| w[1] - w[0]).zip([0.2, 0.2]) {
+                assert!((step - y).abs() < 1e-3, "{moved:?}");
+            }
         });
     }
 

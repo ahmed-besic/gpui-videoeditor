@@ -1106,6 +1106,52 @@ fn a_moved_or_faded_svg_draws_the_same_pixels_in_cells_as_in_one_piece() {
 }
 
 #[test]
+fn slow_movement_shows_every_step_between_two_pixels() {
+    let dir = TempDir::new("slow-movement");
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255; 4]))
+        .save(dir.0.join("white.png"))
+        .unwrap();
+    // White, 40px apart, moving down by a tenth of a pixel per frame.
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 60, fps: 10, duration: 1.1 }
+           const at = "absolute top-[20px] w-[30px] h-[20px]"
+           export default ({ t }: { t: number }) => <div class="size-full bg-black">
+             <div class={`${at} left-[0px] bg-white`} style={{ y: t }} />
+             <div class={`${at} left-[40px] bg-white rounded-lg`} style={{ y: t }} />
+             <div class={`${at} left-[80px] border-4 border-white`} style={{ y: t }} />
+             <div class={`${at} left-[120px]`} style={{ y: t }}><div class="size-full bg-linear-to-r from-white to-white" /></div>
+             <img src="white.png" class={`${at} left-[160px]`} style={{ y: t }} />
+             <svg viewBox="0 0 30 20" class={`${at} left-[200px]`} style={{ y: t }}><rect width="30" height="20" fill="white" /></svg>
+           </div>"#,
+    );
+    let out = dir.0.join("out.bgra");
+    // SVGs as rasters, and as GPU paths.
+    for svg_gpu in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", svg_gpu)
+            .args(["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frames = fs::read(&out).unwrap();
+        for (i, name) in ["box", "rounded", "border", "gradient", "image", "svg"].iter().enumerate() {
+            for frame in 0..=10_usize {
+                let row = |y| f64::from(frames[((frame * 60 + y) * 320 + i * 40 + 15) * 4]);
+                let moved = frame as f64 / 10.;
+                let expected = [255. * (1. - moved), 255. * moved];
+                let edges = [row(20), row(40)];
+                let near = edges.iter().zip(expected).all(|(a, b)| (a - b).abs() < 6.);
+                assert!(
+                    near,
+                    "{name} (GVE_SVG_GPU={svg_gpu}) {moved}px down: its top and bottom edges are \
+                     {edges:?}, not {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_static_svg_with_a_fractional_size_is_not_drawn_again_as_it_moves() {
     let dir = TempDir::new("svg-moves");
     // 40.5px high in its box, so moving it changes how many pixels high it lands.

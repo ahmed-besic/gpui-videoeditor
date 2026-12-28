@@ -1181,8 +1181,7 @@ impl gpui::Element for MediaContent {
                 // As GPU paths (#82), unless corners are rounded or the transformation does more
                 // than move it (its gradients would stay put).
                 let moved = window.element_transformation();
-                let plain = moved.translation.iter().all(|v| (v - v.round()).abs() < 1e-3)
-                    && moved.is_affine()
+                let plain = moved.is_affine()
                     && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
                     && self.radii == Corners::default();
                 // Into whole device pixels, where GPUI paints the raster: halves round toward
@@ -1195,12 +1194,22 @@ impl gpui::Element for MediaContent {
                     Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
                 };
                 let snapped = snap(target);
+                let offset =
+                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
                 if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
                     let start = Instant::now();
                     // Like the raster, it shows only in both its viewport and the element's box
-                    // (object-fit cover and object-position can push it past the box).
+                    // (object-fit cover and object-position can push it past the box): in all
+                    // the pixels that touches, once moved, for the edges of what fills it.
+                    let shown = snap(target.intersect(&bounds)) + offset;
+                    let whole = |p: Point<Pixels>, round: fn(f32) -> f32| {
+                        p.map(|v| px(round((f32::from(v) * scale * 64.).round() / 64.) / scale))
+                    };
                     let mask = ContentMask {
-                        bounds: snap(target.intersect(&bounds)),
+                        bounds: Bounds::from_corners(
+                            whole(shown.origin, f32::floor) - offset,
+                            whole(shown.bottom_right(), f32::ceil) - offset,
+                        ),
                     };
                     window.with_content_mask(Some(mask), |window| {
                         for shape in shapes.iter() {
@@ -1223,11 +1232,13 @@ impl gpui::Element for MediaContent {
                 // In cells, if the whole raster shows and its pixels are the frame's own where
                 // it lands, once moved. While an SVG with a fractional size moves, that comes and
                 // goes: once in one piece, it stays so, rather than being drawn again each time.
-                let offset =
-                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
                 let landed = snap(target + offset);
                 let in_px = |v: DevicePixels| px(v.0 as f32 / scale);
-                let whole = landed == snap(target.intersect(&bounds) + offset)
+                let whole = moved
+                    .translation
+                    .iter()
+                    .all(|v| (v - v.round()).abs() < 1e-3)
+                    && landed == snap(target.intersect(&bounds) + offset)
                     && landed.size.map(|l| (f32::from(l) * scale).round() as i32)
                         == device.map(|l| l.0)
                     && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;

@@ -1013,10 +1013,11 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
             straight_border_inner_corner_to_point.y > 0;
 
     // Whether the point is far enough inside the quad, such that the pixels are
-    // not affected by the straight border.
+    // not affected by the straight border, or without one by the quad's own
+    // edge, which is antialiased where it doesn't lie between pixels.
     let is_within_inner_straight_border =
-        straight_border_inner_corner_to_point.x < -antialias_threshold &&
-        straight_border_inner_corner_to_point.y < -antialias_threshold;
+        corner_to_point.x + border.x <= -antialias_threshold &&
+        corner_to_point.y + border.y <= -antialias_threshold;
 
     // Fast path for points that must be part of the background.
     //
