@@ -51,6 +51,7 @@ fn status(status: Status) -> impl IntoElement {
     let (mark, label, color) = match status {
         Status::Loading => (theme::FAINT, "Loading…".to_owned(), theme::FAINT),
         Status::Failed => (theme::ERROR, "Error".to_owned(), theme::TEXT),
+        Status::Before => (theme::MUTED, "Before the reload".to_owned(), theme::TEXT),
         Status::Reloaded => (theme::ACCENT, "Reloaded".to_owned(), theme::TEXT),
         Status::Playing { shown, fps } => (
             theme::FAINT,
