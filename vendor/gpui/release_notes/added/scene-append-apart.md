@@ -1,1 +1,0 @@
-gpui: Add `Scene::append_apart`, which adds what another scene draws within a mask, and make `LayerEffect::is_only_opacity` public. The wgpu renderer uses them to draw effect layers that only fade and don't overlap in one offscreen pass, so many small faded elements no longer cost a pass each.

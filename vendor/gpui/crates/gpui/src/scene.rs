@@ -1368,7 +1368,7 @@ pub struct LayerEffect {
 
 impl LayerEffect {
     /// Whether the layer is only faded, moved and clipped.
-    pub fn is_only_opacity(&self) -> bool {
+    fn is_only_opacity(&self) -> bool {
         self.blur_radius.0 <= 0.
             && self.color_filter == ColorFilter::default()
             && self.blend_mode == BlendMode::Normal
