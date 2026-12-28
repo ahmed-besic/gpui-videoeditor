@@ -124,7 +124,7 @@ What `gve check` reports, and the fix:
 | `style`, `asset` | Unknown class or style key; missing image, media or font. | The warning names the replacement or the path. |
 | `sequence` (error) | A `<Sequence>` starts after `meta.duration`. | `from`/`duration` are seconds, not frames. |
 | `nondeterminism` (error) | Rendering the frames in reverse order gives a different frame, or throws. | Remove module-level state (counters, arrays pushed to, caches keyed by call order). |
-| `playback-rate`, `rotated-clip`, `audio-cut`, `slow` | A clip's rate changes; `overflow-hidden` on a rotated box; audio playing at the end; over 25 ms of JS and layout a frame. | Cut into two sequences; clip on an unrotated wrapper; fade `volume` to 0; draw repeating marks as one SVG. |
+| `playback-rate`, `rotated-clip`, `audio-cut`, `slow` | A clip's rate changes; `overflow-hidden` on a rotated box; audio playing at the end; over 25 ms of JS and layout a frame. | Cut into two sequences; clip on an unrotated wrapper; fade `volume` to 0; draw repeating marks as one SVG, and what holds still in an SVG of its own. |
 
 Not reported, but they bite:
 - **Block = flex column.** A `div` without `flex`/`grid` stacks its children and stretches them across. `items-*`, `justify-*` and `gap-*` need `flex` or `grid` on the same element.
