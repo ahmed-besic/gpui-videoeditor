@@ -1,6 +1,6 @@
 use crate::{Point, Size};
 use anyhow::{Context as _, bail};
-use gpui_util::canonical_float_bits;
+use gpui_util::{canonical_float_bits, collections::FxHashMap};
 use schemars::{JsonSchema, json_schema};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -812,8 +812,9 @@ pub struct Background {
     pub(crate) colors: [LinearColorStop; MAX_GRADIENT_STOPS],
     /// A radial gradient's center (x, y) and radii (x, y), as fractions of the bounds' size.
     pub(crate) radial: [f32; 4],
-    /// Padding for alignment for repr(C) layout.
-    pad: u32,
+    /// The row a renderer draws a multi-stop or radial gradient's colors in, among its scene's
+    /// (see [`crate::Scene::finish`]).
+    ramp: u32,
 }
 
 impl std::fmt::Debug for Background {
@@ -856,7 +857,7 @@ impl PartialEq for Background {
             gradient_angle_or_pattern_height,
             colors,
             radial,
-            pad,
+            ramp: _,
         } = self;
         *tag == other.tag
             && *color_space == other.color_space
@@ -865,7 +866,30 @@ impl PartialEq for Background {
                 == canonical_float_bits(other.gradient_angle_or_pattern_height)
             && *colors == other.colors
             && radial.map(canonical_float_bits) == other.radial.map(canonical_float_bits)
-            && *pad == other.pad
+    }
+}
+
+impl Background {
+    /// If it's a multi-stop or radial gradient, takes a row of its own for its colors, or the one
+    /// that `rows` has for the same colors on boxes that are as `small` (see `vs_ramp` in
+    /// `shaders.wgsl`).
+    pub(crate) fn share_ramp(&mut self, small: bool, rows: &mut FxHashMap<[u32; 22], u32>) {
+        match self.tag {
+            BackgroundTag::Solid
+            | BackgroundTag::LinearGradient
+            | BackgroundTag::PatternSlash
+            | BackgroundTag::Checkerboard => return,
+            BackgroundTag::MultiStopLinearGradient | BackgroundTag::RadialGradient => {}
+        }
+        let mut colors = [0; 22];
+        let kind = self.tag as u32 | u32::from(small) << 8;
+        colors[..2].copy_from_slice(&[kind, self.color_space as u32]);
+        for (stop, to) in self.colors.iter().zip(colors[2..].chunks_exact_mut(5)) {
+            let Hsla { h, s, l, a } = stop.color;
+            to.copy_from_slice(&[h, s, l, a, stop.percentage].map(f32::to_bits));
+        }
+        let next = rows.len() as u32;
+        self.ramp = *rows.entry(colors).or_insert(next);
     }
 }
 
@@ -879,7 +903,7 @@ impl Default for Background {
             gradient_angle_or_pattern_height: 0.0,
             colors: [LinearColorStop::default(); MAX_GRADIENT_STOPS],
             radial: [0.0; 4],
-            pad: 0,
+            ramp: 0,
         }
     }
 }

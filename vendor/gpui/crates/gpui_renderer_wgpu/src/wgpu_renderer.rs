@@ -74,14 +74,36 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
+    ramp_base: u32,
+    ramp_rows: u32,
     pad: u32,
     origin: [f32; 2],
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// `RAMP_WIDTH` in `shaders.wgsl`.
+const RAMP_WIDTH: u32 = 2048;
+const RAMP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 /// How many vertices a quad's triangle strip has: enough for a frame around its middle.
 const QUAD_VERTICES: u32 = 10;
+
+/// The texture that holds the colors along each of a frame's gradients, in a row each.
+struct Ramps {
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    rows: u32,
+}
+
+/// How many rows of [`Ramps`] a scene takes, with its effect layers.
+fn ramp_rows(scene: &Scene) -> u32 {
+    let layers = scene
+        .effect_layers
+        .iter()
+        .map(|layer| ramp_rows(&layer.scene));
+    scene.ramps + layers.sum::<u32>()
+}
 
 struct DepthTexture {
     texture: wgpu::Texture,
@@ -134,6 +156,7 @@ pub struct WgpuSurfaceConfig {
 }
 
 struct WgpuPipelines {
+    ramps: Compiled<wgpu::RenderPipeline>,
     quads: Compiled<wgpu::RenderPipeline>,
     opaque_quads: Compiled<wgpu::RenderPipeline>,
     shadows: Compiled<wgpu::RenderPipeline>,
@@ -509,6 +532,8 @@ struct FrameEncoder {
     instance_offset: u64,
     /// How many effect layers' scenes are written so far, each with its own globals.
     layers: usize,
+    /// How many rows of the ramp texture the scenes so far take.
+    ramps: u32,
 }
 
 fn bounds_array(bounds: Bounds<ScaledPixels>) -> [f32; 4] {
@@ -585,6 +610,7 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    ramps: Option<Ramps>,
     /// Created the first time a frame has backdrop blurs or effect layers.
     effect_textures: Option<EffectTextures>,
     /// Globals for the scenes of effect layers, each drawn with its own; reused across frames.
@@ -1272,7 +1298,7 @@ impl WgpuRendererCore {
             "fs_quad",
             &layouts.globals,
             &layouts.instances,
-            None,
+            Some(&layouts.texture),
             wgpu::PrimitiveTopology::TriangleStrip,
             color_target.clone(),
             false,
@@ -1428,7 +1454,43 @@ impl WgpuRendererCore {
             )
         });
 
+        let ramps_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ramps_layout"),
+            bind_group_layouts: &[Some(&layouts.globals), Some(&layouts.instances)],
+            immediate_size: 0,
+        });
+        let ramps = {
+            let (device, module) = (device.clone(), shader_module.clone());
+            compiled(false, move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("ramps"),
+                    layout: Some(&ramps_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_ramp"),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_ramp"),
+                        targets: &[Some(RAMP_FORMAT.into())],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            })
+        };
+
         WgpuPipelines {
+            ramps,
             quads,
             opaque_quads,
             shadows,
@@ -1753,6 +1815,7 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            ramps: None,
             effect_textures: None,
             layer_globals: Vec::new(),
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
@@ -1854,7 +1917,8 @@ impl WgpuRendererCore {
     ) -> Result<wgpu::CommandEncoder> {
         let mut instance_offset = 0;
         let instance_bindings = self.write_scene_instances(scene, &mut instance_offset)?;
-        let globals = self.scene_globals(scene, &instance_bindings, size, [0, 0]);
+        self.ensure_ramps(ramp_rows(scene))?;
+        let globals = self.scene_globals(scene, &instance_bindings, size, 0, [0, 0]);
         self.resources().queue.write_buffer(
             &self.resources().globals_buffer,
             0,
@@ -1879,6 +1943,7 @@ impl WgpuRendererCore {
         let mut frame = FrameEncoder {
             instance_offset,
             layers: 0,
+            ramps: scene.ramps,
         };
         let (layers, layer_textures) = self.prepare_layers(&mut frame, scene, size)?;
         let prepared = PreparedScene {
@@ -1888,6 +1953,7 @@ impl WgpuRendererCore {
             layers,
             layer_textures,
         };
+        self.draw_ramps(&mut encoder, &prepared, &mut queries)?;
         let target = SceneTarget {
             texture: target,
             view: frame_view,
@@ -1936,9 +2002,10 @@ impl WgpuRendererCore {
                 true => [0, 0],
                 false => [left - at[0], top - at[1]],
             };
-            let globals = self.scene_globals(scene, &bindings, size, origin);
+            let globals = self.scene_globals(scene, &bindings, size, frame.ramps, origin);
             let globals = self.layer_globals(frame.layers, &globals);
             frame.layers += 1;
+            frame.ramps += scene.ramps;
             let (layers_in_it, layer_textures) = self.prepare_layers(frame, scene, size)?;
             layers.push(PlacedLayer {
                 index,
@@ -1964,6 +2031,7 @@ impl WgpuRendererCore {
         scene: &Scene,
         bindings: &InstanceBindings,
         size: Size<DevicePixels>,
+        ramp_base: u32,
         origin: [i32; 2],
     ) -> GlobalParams {
         GlobalParams {
@@ -1973,6 +2041,8 @@ impl WgpuRendererCore {
             depth_scale: quad_depth_scale(scene.quads.len()),
             quad_count: scene.quads.len() as u32,
             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
+            ramp_base,
+            ramp_rows: self.ramps.as_ref().map_or(1, |ramps| ramps.rows),
             pad: 0,
             origin: origin.map(|side| side as f32),
         }
@@ -2197,10 +2267,12 @@ impl WgpuRendererCore {
         match batch {
             PrimitiveBatch::Quads(range) => {
                 cursor.quads += range.len() as u32;
+                let ramps = self.ramps.as_ref().context("ramp texture missing")?;
                 let first = bindings.quads.first_instance;
                 let Range { start, end } = instance_range(range);
                 pass.set_pipeline(&pipelines.quads);
                 pass.set_bind_group(1, &bindings.quads.bind_group, &[]);
+                pass.set_bind_group(2, &ramps.bind_group, &[]);
                 pass.draw(0..QUAD_VERTICES, first + start..first + end);
             }
             PrimitiveBatch::Shadows(range) => self.draw_instances(
@@ -2282,6 +2354,96 @@ impl WgpuRendererCore {
             | PrimitiveBatch::NativeViews(_)
             | PrimitiveBatch::BackdropBlurs(_) => {}
         }
+        Ok(())
+    }
+
+    /// Draws the colors along each gradient of a scene's quads and its layers' into their rows.
+    fn draw_ramps(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        prepared: &PreparedScene<'_>,
+        queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+    ) -> Result<()> {
+        if ramp_rows(prepared.scene) == 0 {
+            return Ok(());
+        }
+        let ramps = self.ramps.as_ref().context("ramp texture missing")?;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ramp_pass"),
+            timestamp_writes: queries
+                .as_deref_mut()
+                .and_then(|queries| queries.timestamp_writes()),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &ramps.view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    // Every row that's read is drawn, so nothing has to be cleared.
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_began(&mut pass);
+        }
+        let mut scenes = vec![prepared];
+        while let Some(prepared) = scenes.pop() {
+            if prepared.scene.ramps > 0 {
+                pass.set_bind_group(0, &prepared.globals, &[]);
+                self.draw_instances(
+                    &prepared.bindings.quads,
+                    &self.resources().pipelines.ramps,
+                    instance_range(0..prepared.scene.quads.len()),
+                    &mut pass,
+                );
+            }
+            scenes.extend(prepared.layers.iter().map(|placed| &placed.content));
+        }
+        if let Some(queries) = queries.as_deref_mut() {
+            queries.pass_ending(&mut pass);
+        }
+        Ok(())
+    }
+
+    /// Makes room for `rows` gradients.
+    fn ensure_ramps(&mut self, rows: u32) -> Result<()> {
+        if self.ramps.as_ref().is_some_and(|ramps| ramps.rows >= rows) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            rows <= self.max_texture_size,
+            "scene too large: {rows} different gradients, at most {}",
+            self.max_texture_size
+        );
+        let rows = rows.next_power_of_two().max(16).min(self.max_texture_size);
+        let texture = self
+            .resources()
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ramp_texture"),
+                size: wgpu::Extent3d {
+                    width: RAMP_WIDTH,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: RAMP_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.create_texture_bind_group("ramp_bind_group", &view);
+        self.ramps = Some(Ramps {
+            view,
+            bind_group,
+            rows,
+        });
         Ok(())
     }
 

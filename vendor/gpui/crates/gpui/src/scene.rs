@@ -12,6 +12,7 @@ use crate::{
     Path, PathCurve, PathTile, Pixels, Point, ScaledPixels, TimedTransformation,
     TransformationMatrix, path::PathTiles,
 };
+use gpui_util::collections::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
@@ -96,6 +97,9 @@ pub struct Scene {
     pub native_views: Vec<PaintNativeView>,
     pub backdrop_blurs: Vec<BackdropBlur>,
     pub effect_layers: Vec<EffectLayer>,
+    /// How many rows the colors of the quads' multi-stop and radial gradients take, without the
+    /// effect layers'.
+    pub ramps: u32,
     animations: Vec<SpriteAnimation>,
     /// The scenes that the effect layers being painted interrupted, innermost last.
     effect_parents: Vec<Scene>,
@@ -563,6 +567,13 @@ impl Scene {
         self.keep_first_painted_native_views();
         self.backdrop_blurs.sort_by_key(|blur| blur.order);
         self.effect_layers.sort_by_key(|layer| layer.order);
+
+        let mut ramps = FxHashMap::default();
+        for quad in &mut self.quads {
+            let small = quad.bounds.size.width.0.max(quad.bounds.size.height.0) <= 128.;
+            quad.background.share_ramp(small, &mut ramps);
+        }
+        self.ramps = ramps.len() as u32;
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {

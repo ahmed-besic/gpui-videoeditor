@@ -84,6 +84,9 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
+    // The first row of this scene's gradients in the ramp texture, and how many rows it has.
+    ramp_base: u32,
+    ramp_rows: u32,
     pad: u32,
     // The device pixel at the target's top left: a layer is drawn elsewhere in its texture.
     origin: vec2<f32>,
@@ -115,8 +118,6 @@ const PROJECTIVE_PRIMITIVE_FLAG: u32 = 0x20000000u;
 // Untransformed quad with no rounded corners or borders, but a non-solid background (gradient
 // or pattern): skips clip, projective and SDF math in `fs_quad`.
 const UNSHAPED_PRIMITIVE_FLAG: u32 = 0x10000000u;
-// The instance index under the flags above.
-const INSTANCE_ID_MASK: u32 = 0x0fffffffu;
 
 struct Bounds {
     origin: vec2<f32>,
@@ -175,7 +176,8 @@ struct Background {
     colors: array<LinearColorStop, 4>,
     // A radial gradient's center and radii, as fractions of the bounds' size.
     radial: array<f32, 4>,
-    pad: u32,
+    // A quad's gradient's row among its scene's ramps (see `vs_ramp`).
+    ramp: u32,
 }
 
 struct AtlasTextureId {
@@ -636,7 +638,7 @@ fn linear_gradient_params(angle_deg: f32, stop0: f32, stop1: f32, bounds_size: v
 
     if (direction_length != 0.0 && extent != 0.0) {
         if (span == 0.0) {
-            const STEP: f32 = 1e30;
+            const STEP: f32 = 1e6;
             return vec3<f32>(direction / (direction_length * extent) * STEP, offset * STEP);
         } else {
             return vec3<f32>(direction / (direction_length * extent * span), offset / span);
@@ -654,12 +656,20 @@ fn eval_linear_gradient(
 ) -> vec4<f32> {
     let center = bounds.origin + bounds.size * 0.5;
     let t = saturate(dot(position - center, gradient.xy) + gradient.z);
-    var color = mix(prepared.color0, prepared.color1, t);
-    if (color_space == 1u) {
-        color = linear_to_srgba(oklab_to_linear_srgb(color));
-    }
+    return dithered(two_stops_color(prepared, color_space, t), position);
+}
 
-    // Dither to reduce banding in gradients (especially dark/alpha).
+// The color `t` of the way from a two-stop gradient's first stop to its second.
+fn two_stops_color(prepared: PreparedBackground, color_space: u32, t: f32) -> vec4<f32> {
+    let color = mix(prepared.color0, prepared.color1, t);
+    if (color_space == 1u) {
+        return linear_to_srgba(oklab_to_linear_srgb(color));
+    }
+    return color;
+}
+
+// Dithers to reduce banding in gradients (especially dark/alpha).
+fn dithered(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
     let dither = dither_offset(position);
     return vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
 }
@@ -673,7 +683,8 @@ fn gradient_stop_color(stop: LinearColorStop, color_space: u32) -> vec4<f32> {
     return vec4<f32>(color.rgb * color.a, color.a);
 }
 
-// Multi-stop linear and radial gradients, evaluated per fragment from the whole background.
+// Multi-stop linear and radial gradients of paths, evaluated per fragment from the whole
+// background.
 fn eval_stops_gradient(background: Background, bounds: Bounds, position: vec2<f32>) -> vec4<f32> {
     // Where the fragment is along the gradient: 0 at the first stop's 0%, 1 at 100%.
     var t: f32;
@@ -686,23 +697,47 @@ fn eval_stops_gradient(background: Background, bounds: Bounds, position: vec2<f3
             bounds.size);
         t = dot(position - (bounds.origin + bounds.size * 0.5), line.xy) + line.z;
     }
-    // The segment between stops k - 1 and k; at a hard stop (equal positions) the later wins.
+    return dithered(stops_color(background, t), position);
+}
+
+// The color of a multi-stop or radial gradient at `t`: 0 at 0%, 1 at 100%.
+fn stops_color(background: Background, t: f32) -> vec4<f32> {
     var stops = background.colors;
-    let k = 1u + u32(t >= stops[1].percentage) + u32(t >= stops[2].percentage);
-    let start = stops[k - 1u].percentage;
-    let end = stops[k].percentage;
-    let s = select(step(end, t), saturate((t - start) / (end - start)), end > start);
+    let segment = gradient_segment(vec4<f32>(stops[0].percentage, stops[1].percentage,
+        stops[2].percentage, stops[3].percentage), t);
+    let k = segment.stop;
     let color_space = background.color_space;
-    var color = mix(gradient_stop_color(stops[k - 1u], color_space),
-        gradient_stop_color(stops[k], color_space), s);
+    return unmix(mix(gradient_stop_color(stops[k - 1u], color_space),
+        gradient_stop_color(stops[k], color_space), segment.along), color_space);
+}
+
+struct GradientSegment {
+    // It's between this stop and the one before.
+    stop: u32,
+    along: f32,
+}
+
+// The segment of a gradient with stops `at` those positions that `t` is in; at a hard stop (equal
+// positions) the later wins.
+fn gradient_segment(at: vec4<f32>, t: f32) -> GradientSegment {
+    var positions = array<f32, 4>(at.x, at.y, at.z, at.w);
+    let k = 1u + u32(t >= at.y) + u32(t >= at.z);
+    let start = positions[k - 1u];
+    let end = positions[k];
+    return GradientSegment(k,
+        select(step(end, t), saturate((t - start) / (end - start)), end > start));
+}
+
+// The straight sRGB color of one that was mixed premultiplied in `color_space`.
+fn unmix(mixed: vec4<f32>, color_space: u32) -> vec4<f32> {
+    var color = mixed;
     if (color.a > 0.0) {
         color = vec4<f32>(color.rgb / color.a, color.a);
     }
     if (color_space == 1u) {
         color = linear_to_srgba(oklab_to_linear_srgb(color));
     }
-    let dither = dither_offset(position);
-    return vec4<f32>(color.rgb + dither * 1.0 / 255.0, color.a + dither * 1.5 / 255.0);
+    return color;
 }
 
 fn background_color_with_params(
@@ -817,9 +852,13 @@ struct QuadVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) border_color: vec4<f32>,
     @location(1) @interpolate(flat) quad_id: u32,
-    // Inter-stage values can't be structs, so `PreparedBackground` is flattened.
+    // A solid's or a pattern's color, or a two-stop gradient's first one, ready to mix; or another
+    // gradient's row in the ramp texture and how much of it its ramp takes.
     @location(2) @interpolate(flat) background_color0: vec4<f32>,
-    @location(3) @interpolate(flat) background_color1: vec4<f32>,
+    // A two-stop gradient's second color.
+    @location(14) @interpolate(flat) background_color1: vec4<f32>,
+    // Where along its colors a gradient is: x, or for a radial one the length.
+    @location(3) gradient: vec2<f32>,
     @location(4) @interpolate(flat) background_tag: u32,
     // What the fragment stage needs of the instance, so that it doesn't read the
     // instance again for every pixel: where instances travel in a texture, that is a
@@ -827,8 +866,7 @@ struct QuadVarying {
     @location(5) @interpolate(flat) bounds: vec4<f32>,
     @location(6) @interpolate(flat) corner_radii: vec4<f32>,
     @location(7) @interpolate(flat) border_widths: vec4<f32>,
-    // The gradient angle or pattern height, and the two color stops' percentages.
-    @location(8) @interpolate(flat) background_params: vec3<f32>,
+    @location(8) @interpolate(flat) pattern_height: f32,
     // The background's color space and the border style.
     @location(9) @interpolate(flat) styles: vec2<u32>,
     @location(10) local_position: vec2<f32>,
@@ -869,11 +907,14 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     }
 
     var scale = vec2<f32>(1.0);
+    // Where the vertex is, in the space `out.bounds` is in.
+    var position: vec2<f32>;
     if (is_projective(quad.transformation)) {
         let transformed = projective_vertex(unit_vertex, bounds, quad.content_mask,
             quad.transformation);
         out.position = transformed.position;
         out.local_position = transformed.local_position;
+        position = transformed.local_position;
         out.clip_distances = transformed.clip_distances;
         out.quad_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG | PROJECTIVE_PRIMITIVE_FLAG;
         out.projection_matrix = projection_matrix(quad.transformation);
@@ -883,11 +924,12 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
             quad.transformation);
         out.position = transformed.position;
         out.local_position = transformed.local_position;
+        position = transformed.local_position;
         out.clip_distances = transformed.clip_distances;
         out.quad_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG;
         scale = transformed.scale;
     } else {
-        var position = clip_to_mask(unit_vertex, bounds, quad.content_mask).position;
+        position = clip_to_mask(unit_vertex, bounds, quad.content_mask).position;
         if (is_inner) {
             let mask = quad.content_mask;
             position = clamp(bounds.origin + unit_vertex * bounds.size, mask.origin,
@@ -905,26 +947,25 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.position.z = quad_depth(instance_id) * out.position.w;
 
     out.border_color = hsla_to_rgba(quad.border_color);
-    let background = prepare_background(quad.background);
-    out.background_color0 = background.color0;
-    out.background_color1 = background.color1;
-    out.background_tag = background.tag;
     out.bounds = scale_bounds(quad.bounds, scale);
     out.corner_radii = corners_to_vec4(quad.corner_radii) * radius_scale(scale);
     out.border_widths = vec4<f32>(quad.border_widths.top, quad.border_widths.right,
         quad.border_widths.bottom, quad.border_widths.left) * scale.yxyx;
-    if (background.tag == 1u && (out.quad_id & PROJECTIVE_PRIMITIVE_FLAG) == 0u) {
-        out.background_params = linear_gradient_params(
-            quad.background.gradient_angle_or_pattern_height,
-            quad.background.colors[0].percentage,
-            quad.background.colors[1].percentage,
-            out.bounds.zw,
-        );
-    } else {
-        out.background_params = vec3<f32>(quad.background.gradient_angle_or_pattern_height,
-            quad.background.colors[0].percentage, quad.background.colors[1].percentage);
-    }
+    out.background_tag = quad.background.tag;
+    out.pattern_height = quad.background.gradient_angle_or_pattern_height;
     out.styles = vec2<u32>(quad.background.color_space, quad.border_style);
+    if (has_ramp(quad.background)) {
+        out.background_color0.x = f32(globals.ramp_base + quad.background.ramp);
+        out.background_color0.y = ramp_width(quad.bounds);
+    } else {
+        let background = prepare_background(quad.background);
+        out.background_color0 = background.color0;
+        out.background_color1 = background.color1;
+    }
+    if (has_ramp(quad.background) || quad.background.tag == 1u) {
+        out.gradient = gradient_position(quad.background, Bounds(out.bounds.xy, out.bounds.zw),
+            position);
+    }
     return out;
 }
 
@@ -952,17 +993,24 @@ fn inner_box(quad: Quad, margin: f32) -> Bounds {
     return Bounds(bounds.origin + start, bounds.size - start - end);
 }
 
-// The quad's background color at `position`. Multi-stop and radial gradients need more than
-// the varyings carry, so their fragments read the instance.
-fn quad_background(input: QuadVarying, params: vec3<f32>, bounds: Bounds, position: vec2<f32>)
-    -> vec4<f32> {
-    if (input.background_tag >= 4u) {
-        let quad = load_quad(input.quad_id & INSTANCE_ID_MASK);
-        return eval_stops_gradient(quad.background, bounds, position);
-    }
+// The quad's background color at `position`.
+fn quad_background(input: QuadVarying, bounds: Bounds, position: vec2<f32>) -> vec4<f32> {
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
-    return background_color_with_params(prepared, input.styles.x, params, bounds, position);
+    if (input.background_tag == 1u) {
+        let color = two_stops_color(prepared, input.styles.x, saturate(input.gradient.x));
+        return dithered(color, position);
+    }
+    if (input.background_tag >= 4u) {
+        let t = select(input.gradient.x, length(input.gradient), input.background_tag == 5u);
+        // The sliver more keeps what's right at a hard stop on its far side.
+        let width = input.background_color0.y;
+        let column = i32(min(saturate(t) * width + 0.02, width - 1.0));
+        let color = textureLoad(t_sprite, vec2<i32>(column, i32(input.background_color0.x)), 0);
+        return dithered(color, position);
+    }
+    return background_color_with_params(prepared, 0u, vec3<f32>(input.pattern_height), bounds,
+        position);
 }
 
 @fragment
@@ -971,8 +1019,8 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         return blend_color(input.background_color0, 1.0);
     }
     if ((input.quad_id & UNSHAPED_PRIMITIVE_FLAG) != 0u) {
-        let background = quad_background(input, input.background_params,
-            Bounds(input.bounds.xy, input.bounds.zw), device_xy(input.position));
+        let background = quad_background(input, Bounds(input.bounds.xy, input.bounds.zw),
+            device_xy(input.position));
         return blend_color(background, 1.0);
     }
     if (is_clipped(input.clip_distances)) {
@@ -982,7 +1030,6 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     var bounds = input.bounds;
     var corner_radii = input.corner_radii;
     var border_widths = input.border_widths;
-    var bg_params = input.background_params;
     if ((input.quad_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
         let scale = projective_scale(input.projection_matrix, input.projection_row,
             device_xy(input.position), position, rounded_rect_normal(position, bounds, corner_radii));
@@ -990,14 +1037,6 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         bounds *= scale;
         corner_radii *= scale;
         border_widths *= scale;
-        if (input.background_tag == 1u) {
-            bg_params = linear_gradient_params(
-                bg_params.x,
-                bg_params.y,
-                bg_params.z,
-                bounds.zw,
-            );
-        }
     }
 
     var quad: Quad;
@@ -1006,7 +1045,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     quad.border_widths = Edges(border_widths.x, border_widths.y, border_widths.z,
         border_widths.w);
     quad.border_style = input.styles.y;
-    let background = quad_background(input, bg_params, quad.bounds, position);
+    let background = quad_background(input, quad.bounds, position);
     let unrounded = !has_rounded_corners(quad.corner_radii);
 
     let size = quad.bounds.size;
@@ -1416,6 +1455,95 @@ fn vs_opaque_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 @fragment
 fn fs_opaque_quad(input: OpaqueQuadVarying) -> @location(0) vec4<f32> {
     return input.color;
+}
+
+// --- gradient ramps --- //
+
+// The colors along each quad's multi-stop or radial gradient are computed once a frame, into a row
+// of a texture that its fragments then look their color up in: finding the stops, mixing them in
+// Oklab and coming back takes ten times as long, and such gradients often fill the frame. A
+// two-stop gradient's fragments mix its colors themselves, which is about as fast as looking it
+// up on a GPU, and faster without one.
+const RAMP_WIDTH: f32 = 2048.0;
+
+// A small box's ramp is shorter, or it would take longer than the box. `Scene::finish` has boxes
+// share a row by the same measure.
+fn ramp_width(bounds: Bounds) -> f32 {
+    return select(RAMP_WIDTH, RAMP_WIDTH / 8.0, all(bounds.size <= vec2<f32>(128.0)));
+}
+
+fn has_ramp(background: Background) -> bool {
+    return background.tag >= 4u;
+}
+
+// Where a ramp starts and ends in its gradient: stops can be before 0% and after 100%.
+fn ramp_range(background: Background) -> vec2<f32> {
+    let first = select(min(background.colors[0].percentage, 0.0), 0.0, background.tag == 5u);
+    return vec2<f32>(first, max(background.colors[3].percentage, 1.0));
+}
+
+// Where along its colors a gradient is at `position`, which interpolates linearly: from its first
+// stop, at 0, to its second, at 1, or through its ramp.
+fn gradient_position(background: Background, bounds: Bounds, position: vec2<f32>) -> vec2<f32> {
+    let range = ramp_range(background);
+    if (background.tag == 5u) {
+        let r = background.radial;
+        let center = bounds.origin + bounds.size * vec2<f32>(r[0], r[1]);
+        return (position - center) / (bounds.size * vec2<f32>(r[2], r[3]) * range.y);
+    }
+    let stops = select(range,
+        vec2<f32>(background.colors[0].percentage, background.colors[1].percentage),
+        background.tag == 1u);
+    let line = linear_gradient_params(background.gradient_angle_or_pattern_height, stops.x,
+        stops.y, bounds.size);
+    return vec2<f32>(dot(position - (bounds.origin + bounds.size * 0.5), line.xy) + line.z, 0.0);
+}
+
+struct RampVarying {
+    @builtin(position) position: vec4<f32>,
+    // Where it is in the gradient: 0 at 0%, 1 at 100%.
+    @location(0) t: f32,
+    // The stops' positions and premultiplied colors, ready to mix.
+    @location(1) @interpolate(flat) at: vec4<f32>,
+    @location(2) @interpolate(flat) color0: vec4<f32>,
+    @location(3) @interpolate(flat) color1: vec4<f32>,
+    @location(4) @interpolate(flat) color2: vec4<f32>,
+    @location(5) @interpolate(flat) color3: vec4<f32>,
+    @location(6) @interpolate(flat) color_space: u32,
+}
+
+@vertex
+fn vs_ramp(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> RampVarying {
+    let quad = load_quad(instance_id);
+    let background = quad.background;
+    var out = RampVarying();
+    out.position = CULLED_POSITION;
+    if (!has_ramp(background)) {
+        return out;
+    }
+    let range = ramp_range(background);
+    let end = f32(vertex_id & 1u);
+    let row = f32(globals.ramp_base + background.ramp) + 0.5 * f32(vertex_id & 2u);
+    out.position = vec4<f32>(2.0 * end * ramp_width(quad.bounds) / RAMP_WIDTH - 1.0,
+        1.0 - 2.0 * row / f32(globals.ramp_rows), 0.0, 1.0);
+    out.t = mix(range.x, range.y, end);
+    out.color_space = background.color_space;
+    var stops = background.colors;
+    out.at = vec4<f32>(stops[0].percentage, stops[1].percentage, stops[2].percentage,
+        stops[3].percentage);
+    out.color0 = gradient_stop_color(stops[0], background.color_space);
+    out.color1 = gradient_stop_color(stops[1], background.color_space);
+    out.color2 = gradient_stop_color(stops[2], background.color_space);
+    out.color3 = gradient_stop_color(stops[3], background.color_space);
+    return out;
+}
+
+@fragment
+fn fs_ramp(input: RampVarying) -> @location(0) vec4<f32> {
+    let segment = gradient_segment(input.at, input.t);
+    var colors = array<vec4<f32>, 4>(input.color0, input.color1, input.color2, input.color3);
+    return unmix(mix(colors[segment.stop - 1u], colors[segment.stop], segment.along),
+        input.color_space);
 }
 
 // --- shadows --- //
