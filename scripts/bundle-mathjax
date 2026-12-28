@@ -14,18 +14,25 @@ import { TeX } from "mathjax-full/js/input/tex.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
 import "mathjax-full/js/input/tex/newcommand/NewcommandConfiguration.js";
 import "mathjax-full/js/input/tex/html/HtmlConfiguration.js";
+import "mathjax-full/js/input/tex/boldsymbol/BoldsymbolConfiguration.js";
+import "mathjax-full/js/input/tex/cancel/CancelConfiguration.js";
 import { SVG } from "mathjax-full/js/output/svg.js";
 import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
 import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
-const InputJax = new TeX({
-  packages: ["base", "ams", "newcommand", "html"],
-  formatError: (_, error) => { throw error; },
-});
-const doc = mathjax.document("", { InputJax, OutputJax: new SVG({ fontCache: "none" }) });
-/** The root `<svg>` of a display equation, as MathJax's plain element objects. */
-export const typeset = (source) => adaptor.firstChild(doc.convert(source, { display: true }));
+/**
+ * The root `<svg>` of a display equation, as MathJax's plain element objects. A TeX reader per
+ * equation: macros and labels it defines would otherwise change those typeset after it.
+ */
+export const typeset = (source) => {
+  const InputJax = new TeX({
+    packages: ["base", "ams", "newcommand", "html", "boldsymbol", "cancel"],
+    formatError: (_, error) => { throw error; },
+  });
+  const doc = mathjax.document("", { InputJax, OutputJax: new SVG({ fontCache: "none" }) });
+  return adaptor.firstChild(doc.convert(source, { display: true }));
+};
 JS
 npx esbuild entry.js --bundle --format=esm --minify --legal-comments=none --log-level=warning \
   --banner:js="// MathJax 3.2.2 (https://www.mathjax.org), Apache License 2.0. Built by scripts/bundle-mathjax; do not edit." \

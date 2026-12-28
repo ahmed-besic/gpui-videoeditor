@@ -33,7 +33,18 @@ type Place = (x: number, y: number) => [number, number];
 /** What MathJax's stylesheet draws table lines and frames with. */
 const TABLE_LINE = 70;
 
-const cache = new Map<string, Glyph[]>();
+/** The result of `make` for `key`, kept: scenes ask for the same equations every frame. */
+function cached<T>(cache: Map<string, T>, key: string, make: () => T): T {
+  let value = cache.get(key);
+  if (value === undefined) {
+    if (cache.size >= 512) cache.clear();
+    cache.set(key, (value = make()));
+  }
+  return value;
+}
+/** Equations as MathJax sets them, which takes far longer than placing one. */
+const equations = new Map<string, Shape>();
+const placed = new Map<string, Glyph[]>();
 
 /**
  * Typesets a LaTeX equation (with the `amsmath` commands) as glyphs to draw with `<Write>` and
@@ -44,22 +55,18 @@ const cache = new Map<string, Glyph[]>();
  */
 export function tex(source: string, options: TexOptions = {}): Glyph[] {
   const { x = 0, y = 0, size = 96, align = "center" } = options;
-  const key = JSON.stringify([source, x, y, size, align]);
-  let glyphs = cache.get(key);
-  if (!glyphs) {
-    if (cache.size >= 512) cache.clear();
-    cache.set(key, (glyphs = outlines(source, x, y, size, align)));
-  }
-  return glyphs;
+  return cached(placed, JSON.stringify([source, x, y, size, align]), () => outlines(source, x, y, size, align));
 }
 
 function outlines(source: string, x: number, y: number, size: number, align: "center" | "left"): Glyph[] {
   let root: Shape;
   try {
-    root = typeset(source);
+    root = cached(equations, source, () => typeset(source));
   } catch (error) {
     throw new Error(`tex(${JSON.stringify(source)}): ${error instanceof Error ? error.message : (error as { message?: string }).message ?? error}`);
   }
+  // An equation with a number spans the page, which has no width here.
+  if (!root.attributes.viewBox) throw new Error(`tex(${JSON.stringify(source)}): \\tag isn't supported; draw the number as text next to the equation`);
   const width = numbers(root.attributes.viewBox)[2]!;
   const k = size / 1000;
   const left = align === "center" ? x - (width * k) / 2 : x;
@@ -87,8 +94,7 @@ function outlines(source: string, x: number, y: number, size: number, align: "ce
       add(named || "line", line ? [rectangle(place, ...box, line / 2), rectangle(place, ...box, -line / 2).reverse().map(reversed)] : [rectangle(place, ...box)]);
     }
     if (kind === "line") {
-      const half = TABLE_LINE / 2;
-      add(named || "line", [rectangle(place, n("x1"), n("y1"), n("x2") - n("x1"), n("y2") - n("y1"), half)]);
+      add(named || "line", [stroke(place, n("x1"), n("y1"), n("x2"), n("y2"), (a["data-line"] ? TABLE_LINE : n("stroke-width")) / 2)]);
     }
     if (kind === "text") {
       throw new Error(`tex(${JSON.stringify(source)}): the maths font has no "${children[0]?.value}"; draw it as text next to the equation`);
@@ -108,16 +114,28 @@ function outlines(source: string, x: number, y: number, size: number, align: "ce
 
 const numbers = (text: unknown): number[] => (String(text).match(/-?[\d.]+(?:e-?\d+)?/g) ?? []).map(Number);
 const middle = (values: number[]): number => (Math.min(...values) + Math.max(...values)) / 2;
-/** The character of a code point in hex, without its maths style: 𝑥 is x. */
-const character = (hex: unknown): string => String.fromCodePoint(parseInt(String(hex), 16) || 32).normalize("NFKC");
+/** The character of a code point in hex, without its maths style: 𝑥 is x (and ℎ, which sits apart from the rest, h). */
+function character(hex: unknown): string {
+  const code = parseInt(String(hex), 16) || 32;
+  const styled = (code >= 0x1d400 && code <= 0x1d7ff) || code === 0x210e;
+  return styled ? String.fromCodePoint(code).normalize("NFKC") : String.fromCodePoint(code);
+}
 const reversed = ([a, b, c, d, e, f]: Quad): Quad => [e, f, c, d, a, b];
 
 /** A box as one contour, `grow` larger on every side. */
 function rectangle(place: Place, x: number, y: number, w: number, h: number, grow = 0): Quad[] {
   const [l, t, r, b] = [x - grow, y - grow, x + w + grow, y + h + grow];
-  const corners = [place(l, t), place(r, t), place(r, b), place(l, b)];
-  return corners.map((from, i) => straight(from, corners[(i + 1) % 4]!));
+  return polygon([place(l, t), place(r, t), place(r, b), place(l, b)]);
 }
+
+/** A line that reaches `half` to either side. */
+function stroke(place: Place, x1: number, y1: number, x2: number, y2: number, half: number): Quad[] {
+  const length = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const dx = ((x2 - x1) / length) * half, dy = ((y2 - y1) / length) * half;
+  return polygon([place(x1 + dy, y1 - dx), place(x2 + dy, y2 - dx), place(x2 - dy, y2 + dx), place(x1 - dy, y1 + dx)]);
+}
+
+const polygon = (corners: [number, number][]): Quad[] => corners.map((from, i) => straight(from, corners[(i + 1) % corners.length]!));
 
 const straight = ([x, y]: [number, number], [ex, ey]: [number, number]): Quad => [x, y, (x + ex) / 2, (y + ey) / 2, ex, ey];
 

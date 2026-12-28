@@ -393,12 +393,12 @@ const colors = { a: "#58c4dd", b: "#83c167" }
 </svg>
 ```
 
-- `tex` takes the LaTeX MathJax does, with `amsmath` and `\newcommand` (within one call). Write it with `String.raw`, or double every backslash. It returns glyphs in the coordinates of the `<svg>` they're drawn in, and throws on LaTeX it can't read.
+- `tex` takes display-math LaTeX with `amsmath`, `\boldsymbol`, `\cancel` and `\newcommand` (for that one call). Not `\color` (use `colors`) or `\tag`. Write it with `String.raw`, or double every backslash. It returns glyphs in the coordinates of the `<svg>` they're drawn in, and throws on LaTeX it can't read. Dashed table lines draw solid.
 - `<Write>` stays once written, and `<Morph>` shows `from` until its `delay` and `to` when it's done. So show one of them at a time, and give each step of a derivation the `from` it had as `to`: the `math` template does that from a list.
 - **Parts** have names: the character they show (`x`, `2`, `=`; a minus is `−`, U+2212), `line` for fraction bars, roofs of roots and frames, or a name you give, `\class{lhs}{2x+1}`. `colors` and `<Morph pairs>` go by them.
 - `<Morph>` pairs parts of the same name by itself: in reading order if both sides have as many, otherwise the nearest. `pairs={[["y", "f"]]}` sends one name to another. Parts left over fade out, new ones are written.
 - For anything else, a glyph is `{ part, contours, x, y }`: draw it yourself with `<path d={glyphPath(glyph)} />`.
-- Letters come from the maths font: Latin, Greek and symbols. Draw other scripts as text beside the equation.
+- Letters come from the maths font: Latin without accents (`\acute{e}` for é), Greek by command (`\alpha`) and symbols. Draw other text beside the equation.
 - Give graphs and whatever else holds still an `<svg>` of their own, so the moving equation doesn't redraw them.
 
 ## Templates

@@ -1,6 +1,6 @@
 /** Draws the glyphs of `tex` inside an `<svg>`: written stroke by stroke, or turning into others. */
 
-import { useTime } from "gve";
+import { interpolateColors, useTime } from "gve";
 import type { GveElement } from "gve";
 import { arc, between, contourPath, glyphPath, match } from "./tex.ts";
 import type { Glyph, Quad } from "./tex.ts";
@@ -41,6 +41,12 @@ const smooth = (x: number): number => {
   return p * p * p * (10 + p * (6 * p - 15));
 };
 
+/** How far through `duration` it is, from `delay` on. */
+function progress({ delay = 0, duration = 1.5 }: { delay?: number; duration?: number }): number {
+  const t = useTime() - delay;
+  return duration > 0 ? clamp01(t / duration) : t < 0 ? 0 : 1;
+}
+
 /**
  * Writes an equation by hand: each glyph's outline draws itself, then fills in, one after another.
  * Goes inside an `<svg>`, and stays once written.
@@ -49,8 +55,8 @@ const smooth = (x: number): number => {
  *   <Write glyphs={tex("a^2 + b^2 = c^2", { x: 960, y: 560 })} delay={0.5} colors={{ c: "#fc6255" }} />
  * </svg>
  */
-export function Write({ glyphs, delay = 0, duration = 1.5, ...look }: WriteProps): GveElement {
-  return <g>{written(glyphs, (useTime() - delay) / duration, look)}</g>;
+export function Write({ glyphs, delay, duration, ...look }: WriteProps): GveElement {
+  return <g>{written(glyphs, progress({ delay, duration }), look)}</g>;
 }
 
 /**
@@ -60,8 +66,8 @@ export function Write({ glyphs, delay = 0, duration = 1.5, ...look }: WriteProps
  * const at = { x: 960, y: 560 }
  * <Morph from={tex("a^2 - b^2", at)} to={tex("(a+b)(a-b)", at)} delay={2} />
  */
-export function Morph({ from, to, pairs, delay = 0, duration = 1.5, ...look }: MorphProps): GveElement {
-  const p = clamp01((useTime() - delay) / duration);
+export function Morph({ from, to, pairs, delay, duration, ...look }: MorphProps): GveElement {
+  const p = progress({ delay, duration });
   if (p === 0 || p === 1) return <g>{written(p === 0 ? from : to, 1, look)}</g>;
   const { moving, leaving, arriving } = match(from, to, pairs);
   const e = smooth(p), { opacity = 1 } = look;
@@ -70,7 +76,11 @@ export function Morph({ from, to, pairs, delay = 0, duration = 1.5, ...look }: M
       {leaving.map((g) => filled(glyphPath(g), color(g, look), opacity * (1 - smooth(p / 0.4))))}
       {moving.map(([a, b]) => {
         const d = between(a, b, e);
-        if (d !== undefined) return <path d={d} transform="scale(0.01)" fill={color(b, look)} fillOpacity={opacity} />;
+        if (d !== undefined) {
+          const [start, end] = [color(a, look), color(b, look)];
+          const fill = start === end ? end : interpolateColors(e, [0, 1], [start, end]);
+          return <path d={d} transform="scale(0.01)" fill={fill} fillOpacity={opacity} />;
+        }
         // Different shapes: one fades into the other on the way.
         const x = a.x + (b.x - a.x) * e, y = a.y + (b.y - a.y) * e - arc(a, b, e);
         return [a, b].map((g) => (

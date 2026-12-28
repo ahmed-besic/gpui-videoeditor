@@ -15,6 +15,7 @@ test("glyphs are named after their character, or the class around them", () => {
   assert.equal(parts(tex("x + 2y")), "x + 2 y");
   assert.equal(parts(tex(String.raw`\frac{a}{b}`)), "a b line");
   assert.equal(parts(tex(String.raw`\class{term}{2x} + 1`)), "term term + 1");
+  assert.equal(parts(tex(String.raw`h \ell \dot{x} \iint`)), "h ℓ x ˙ ∬");
 });
 
 test("an equation is centred on x and stands on y, at its size", () => {
@@ -33,6 +34,11 @@ test("fraction bars, frames and stretched brackets are drawn where MathJax puts 
   assert.equal(box([bar]).bottom - box([bar]).top, 60);
   const frame = tex(String.raw`\boxed{x}`, { size }).find((g) => g.part === "line")!;
   assert.equal(frame.contours.length, 2, "hollow");
+  // A strike runs from corner to corner, about as thick as a fraction's bar.
+  const strike = tex(String.raw`\cancel{x}`, { size }).find((g) => g.part === "line")!;
+  const [x0, y0, , , x1, y1] = strike.contours[0]![0]!, [, , , , x2, y2] = strike.contours[0]![1]!;
+  assert.ok(Math.abs(y1 - y0) > 300 && Math.abs(x1 - x0) > 300);
+  assert.ok(Math.abs(Math.hypot(x2 - x1, y2 - y1) - 67) < 1, `${Math.hypot(x2 - x1, y2 - y1)} thick`);
   // The middle of a tall bracket is cut to the gap between its ends.
   const bracket = tex(String.raw`\left(\begin{matrix}1\\2\\3\\4\\5\\6\end{matrix}\right.`, { size }).filter((g) => "⎛⎜⎝".includes(g.part));
   assert.equal(parts(bracket), "⎛ ⎝ ⎜");
@@ -44,6 +50,16 @@ test("invalid LaTeX and characters the font lacks throw with the reason", () => 
   assert.throws(() => tex(String.raw`\frac{1}{`), /Missing close brace/);
   assert.throws(() => tex(String.raw`\foo`), /Undefined control sequence \\foo/);
   assert.throws(() => tex(String.raw`\text{漢}`), /no "漢"/);
+  assert.throws(() => tex(String.raw`E = mc^2 \tag{1}`), /\\tag isn't supported/);
+});
+
+test("what one equation defines doesn't reach the next, so frames can come in any order", () => {
+  const plain = parts(tex(String.raw`\pi + 1`));
+  assert.equal(parts(tex(String.raw`\renewcommand{\pi}{x}\pi`)), "x");
+  assert.equal(parts(tex(String.raw`\pi + 1`, { x: 1 })), plain);
+  tex(String.raw`\newcommand{\v}{x}\v`);
+  assert.throws(() => tex(String.raw`\v`), /Undefined control sequence/);
+  for (const x of [1, 2]) tex(String.raw`x\label{a}`, { x });
 });
 
 test("symbols of the same name pair up: in order, or the nearest when there are more on one side", () => {
