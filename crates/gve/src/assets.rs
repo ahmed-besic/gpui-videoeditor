@@ -681,7 +681,7 @@ impl Assets {
             let part = |part| match part {
                 svg_gpu::Part::Shape(shape) => Some(Part::Shape(shape)),
                 svg_gpu::Part::Raster(nodes) => Some(Part::Raster(Vector {
-                    key: svg_gpu::key(&nodes)?,
+                    key: svg_gpu::key(vector.tree.tree().size(), &nodes)?,
                     tree: Rc::new(vector.tree.only(nodes)),
                     ..vector.clone()
                 })),

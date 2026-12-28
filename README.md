@@ -113,7 +113,7 @@ Run `gve studio scene.tsx` to watch your video while you or your agent edits it.
 
 ### Render speed
 
-1080p at 30 fps, wall time including encoding, with v0.1.4's default MP4 settings (x264 superfast, CRF 21; now veryfast, CRF 19). The short video is `bench/scene.tsx`; the long one is `bench/long.sh` (three templates back to back, twice).
+1080p at 30 fps, wall time including encoding, with v0.1.4's default MP4 settings (x264 superfast, CRF 21; now veryfast, CRF 18). The short video is `bench/scene.tsx`; the long one is `bench/long.sh` (three templates back to back, twice).
 
 | Machine | 10 s video (300 frames) | 1 min 42 s video (3,060 frames) | Speed |
 |---|---|---|---|
