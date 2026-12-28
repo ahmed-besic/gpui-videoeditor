@@ -797,7 +797,7 @@ fn quad_depth(quad_id: u32) -> f32 {
     return saturate(f32(quad_id + 1u) * globals.depth_scale);
 }
 
-// Opaque rectangles are drawn by the opaque pass instead of the quad pass.
+// Opaque rectangles are drawn wholly by the opaque pass instead of the quad pass.
 fn is_opaque_rectangle(quad: Quad) -> bool {
     return quad.background.tag == 0u
         && quad.background.solid.a >= 1.0
@@ -1371,15 +1371,37 @@ fn vs_opaque_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let quad = load_quad(quad_id);
 
     var out = OpaqueQuadVarying();
-    if (!is_opaque_rectangle(quad)) {
-        out.position = CULLED_POSITION;
+    out.position = CULLED_POSITION;
+    if (quad.background.tag != 0u || quad.background.solid.a < 1.0) {
         return out;
+    }
+    // Of a quad with a border, round corners or a transformation, only the box inside is drawn
+    // here, which hides what's under it. The quad pass draws the rest.
+    var bounds = quad.bounds;
+    if (!is_opaque_rectangle(quad)) {
+        bounds = inner_box(quad, 1.5);
+        if (any(bounds.size <= vec2<f32>(0.0))) {
+            return out;
+        }
     }
 
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
-    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
-    out.position = to_device_position_impl(clipped.position);
-    out.position.z = quad_depth(quad_id);
+    if (is_transformed(quad.transformation)) {
+        // Fragments aren't clipped here, so the content mask has to hold all of it.
+        for (var i = 0u; i < 4u; i++) {
+            let corner = bounds.origin + bounds.size * vec2<f32>(f32(i & 1u), f32(i >> 1u));
+            if (is_clipped(clip_distances_projective(corner, quad.content_mask,
+                quad.transformation))) {
+                return out;
+            }
+        }
+        out.position = to_clip_position_projective(bounds.origin + unit_vertex * bounds.size,
+            quad.transformation);
+    } else {
+        let clipped = clip_to_mask(unit_vertex, bounds, quad.content_mask);
+        out.position = to_device_position_impl(clipped.position);
+    }
+    out.position.z = quad_depth(quad_id) * out.position.w;
     out.color = blend_color(hsla_to_rgba(quad.background.solid), 1.0);
     return out;
 }

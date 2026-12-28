@@ -2023,11 +2023,12 @@ impl WgpuRendererCore {
         for batch in scene.batches() {
             let batch_copy = offscreen_batch(&batch);
             // Quad shaders assign each quad its own depth.
-            // In every other batch type, the depth is fixed to the position of the quad cursor.
+            // In every other batch type, the depth is fixed to above the quads drawn so far: halfway
+            // to the next one, whose depth a perspective division can round down.
             let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
                 (0.0, 1.0)
             } else {
-                let depth = quad_depth(quad_cursor, depth_scale);
+                let depth = quad_depth(quad_cursor, depth_scale) - depth_scale / 2.;
                 (depth, depth)
             };
             pass.set_viewport(
