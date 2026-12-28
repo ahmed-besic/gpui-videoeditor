@@ -289,25 +289,30 @@ fn clip_distances_projective(local: vec2<f32>, content_mask: Bounds,
     return vec4<f32>(top_left.x, bottom_right.x, top_left.y, bottom_right.y);
 }
 
+// How far a device pixel reaches across each local axis's edges at `local`, which has to be in
+// front of the viewer.
+fn device_pixel(local: vec2<f32>, transform: TransformationMatrix) -> vec2<f32> {
+    let matrix = transpose(transform.rotation_scale);
+    let w = dot(transform.perspective, local) + transform.w;
+    let device = (matrix * local + transform.translation) / w;
+    // The images of the local axes there: the derivative of (M p + t) / w(p).
+    let x_axis = (matrix[0] - device * transform.perspective.x) / w;
+    let y_axis = (matrix[1] - device * transform.perspective.y) / w;
+    let area = abs(x_axis.x * y_axis.y - x_axis.y * y_axis.x);
+    return vec2<f32>(length(y_axis), length(x_axis)) / max(area, 1e-12);
+}
+
 // A vertex of a primitive transformed with perspective. Its local position isn't scaled
 // (`scale` is one): how many device pixels a local one covers varies across it, so fragments
 // scale it themselves, with `projective_scale`.
 fn projective_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Bounds,
     transform: TransformationMatrix) -> TransformedVertex {
-    let matrix = transpose(transform.rotation_scale);
     let corner = bounds.origin + unit_vertex * bounds.size;
     // Outset by a device pixel across each edge, as measured at this corner, so that edges are
     // antialiased on both sides. A corner behind the viewer is clipped anyway.
     var margin = vec2<f32>(0.0);
-    let w = dot(transform.perspective, corner) + transform.w;
-    if (w > 0.0) {
-        let device = (matrix * corner + transform.translation) / w;
-        // The images of the local axes there: the derivative of (M p + t) / w(p).
-        let x_axis = (matrix[0] - device * transform.perspective.x) / w;
-        let y_axis = (matrix[1] - device * transform.perspective.y) / w;
-        let area = abs(x_axis.x * y_axis.y - x_axis.y * y_axis.x);
-        margin = min(vec2<f32>(length(y_axis), length(x_axis)) / max(area, 1e-12),
-            bounds.size + 1.0);
+    if (dot(transform.perspective, corner) + transform.w > 0.0) {
+        margin = min(device_pixel(corner, transform), bounds.size + 1.0);
     }
     let local = corner + (unit_vertex * 2.0 - 1.0) * margin;
 
@@ -836,10 +841,29 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
         return out;
     }
 
-    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    // The first four of the strip's vertices are the corners, and the rest repeat the last. But a
+    // border without a background is drawn as a frame around the box that nothing is drawn in:
+    // its vertices alternate between the outer and the inner corners, clockwise.
+    var bounds = quad.bounds;
+    var corner = min(vertex_id, 3u);
+    var unit_vertex = vec2<f32>(f32(corner & 1u), 0.5 * f32(corner & 2u));
+    var is_inner = false;
+    if (quad.background.tag == 0u && quad.background.solid.a == 0.0) {
+        // Two device pixels in, as transformed vertices are moved out by one.
+        let inner = inner_box(quad, 2.5);
+        if (all(inner.size > vec2<f32>(0.0))) {
+            corner = (vertex_id / 2u) % 4u;
+            unit_vertex = vec2<f32>(f32(corner == 1u || corner == 2u), f32(corner / 2u));
+            is_inner = (vertex_id & 1u) != 0u;
+            if (is_inner) {
+                bounds = inner;
+            }
+        }
+    }
+
     var scale = vec2<f32>(1.0);
     if (is_projective(quad.transformation)) {
-        let transformed = projective_vertex(unit_vertex, quad.bounds, quad.content_mask,
+        let transformed = projective_vertex(unit_vertex, bounds, quad.content_mask,
             quad.transformation);
         out.position = transformed.position;
         out.local_position = transformed.local_position;
@@ -848,7 +872,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
         out.projection_matrix = projection_matrix(quad.transformation);
         out.projection_row = projection_row(quad.transformation);
     } else if (is_transformed(quad.transformation)) {
-        let transformed = transformed_vertex(unit_vertex, quad.bounds, quad.content_mask,
+        let transformed = transformed_vertex(unit_vertex, bounds, quad.content_mask,
             quad.transformation);
         out.position = transformed.position;
         out.local_position = transformed.local_position;
@@ -856,8 +880,13 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
         out.quad_id = instance_id | TRANSFORMED_PRIMITIVE_FLAG;
         scale = transformed.scale;
     } else {
-        let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
-        out.position = to_device_position_impl(clipped.position);
+        var position = clip_to_mask(unit_vertex, bounds, quad.content_mask).position;
+        if (is_inner) {
+            let mask = quad.content_mask;
+            position = clamp(bounds.origin + unit_vertex * bounds.size, mask.origin,
+                mask.origin + mask.size);
+        }
+        out.position = to_device_position_impl(position);
         out.clip_distances = vec4<f32>(1.0);
         if (!is_shaped(quad)) {
             out.quad_id = instance_id | select(UNSHAPED_PRIMITIVE_FLAG, SIMPLE_PRIMITIVE_FLAG, quad.background.tag == 0u);
@@ -890,6 +919,30 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     }
     out.styles = vec2<u32>(quad.background.color_space, quad.border_style);
     return out;
+}
+
+// The box in a quad's bounds that its border and round corners don't reach, `margin` device
+// pixels further in. It has no size if there's none, or part of the quad is behind the viewer.
+fn inner_box(quad: Quad, margin: f32) -> Bounds {
+    let bounds = quad.bounds;
+    var pixel = vec2<f32>(1.0);
+    if (is_transformed(quad.transformation)) {
+        pixel = vec2<f32>(0.0);
+        for (var i = 0u; i < 4u; i++) {
+            let corner = bounds.origin + bounds.size * vec2<f32>(f32(i & 1u), f32(i >> 1u));
+            if (dot(quad.transformation.perspective, corner) + quad.transformation.w <= 1e-3) {
+                return Bounds(bounds.origin, vec2<f32>(0.0));
+            }
+            pixel = max(pixel, device_pixel(corner, quad.transformation));
+        }
+    }
+    // Inside a circle's corner, a box starts 1 - 1 / sqrt(2) of the radius from either edge.
+    let radii = corners_to_vec4(quad.corner_radii);
+    let round = 0.293 * max(max(radii.x, radii.y), max(radii.z, radii.w));
+    let border = quad.border_widths;
+    let start = vec2<f32>(border.left, border.top) + round + margin * pixel;
+    let end = vec2<f32>(border.right, border.bottom) + round + margin * pixel;
+    return Bounds(bounds.origin + start, bounds.size - start - end);
 }
 
 // The quad's background color at `position`. Multi-stop and radial gradients need more than

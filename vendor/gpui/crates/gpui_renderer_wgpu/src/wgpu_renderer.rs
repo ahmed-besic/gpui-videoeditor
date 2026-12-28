@@ -79,6 +79,9 @@ struct GlobalParams {
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// How many vertices a quad's triangle strip has: enough for a frame around its middle.
+const QUAD_VERTICES: u32 = 10;
+
 struct DepthTexture {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -2039,12 +2042,11 @@ impl WgpuRendererCore {
             match batch {
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_instances(
-                        &bindings.quads,
-                        &self.resources().pipelines.quads,
-                        instance_range(range),
-                        &mut pass,
-                    )
+                    let first = bindings.quads.first_instance;
+                    let Range { start, end } = instance_range(range);
+                    pass.set_pipeline(&self.resources().pipelines.quads);
+                    pass.set_bind_group(1, &bindings.quads.bind_group, &[]);
+                    pass.draw(0..QUAD_VERTICES, first + start..first + end);
                 }
                 PrimitiveBatch::Shadows(range) => self.draw_instances(
                     &bindings.shadows,
