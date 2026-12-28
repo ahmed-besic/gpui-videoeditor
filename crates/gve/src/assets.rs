@@ -745,18 +745,11 @@ fn vector(
             let at = markup.find("<svg").map_or(0, |i| i + "<svg".len());
             markup.to_mut().insert_str(at, &missing);
         }
-        // GPUI's parsed tree hides its size (reading it needs a vendored GPUI getter); a
-        // font-less usvg parse reads it cheaply.
-        let tree = usvg::Tree::from_data(
-            markup.as_bytes(),
-            &usvg::Options::default(),
-            &usvg::Resolvers::default(),
-        )
-        .map_err(|e| format!("invalid SVG: {e}"))?;
-        let size = size(tree.size().width(), tree.size().height());
         let tree = svg
             .parse_svg(markup.as_bytes())
             .map_err(|e| format!("invalid SVG: {e}"))?;
+        let natural = tree.tree().size();
+        let size = size(natural.width(), natural.height());
         Ok(Vector {
             key,
             tree: Rc::new(tree),

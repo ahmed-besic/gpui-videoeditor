@@ -46,7 +46,7 @@ const USAGE: &str = "usage:
   Every command takes --json for machine-readable output on stdout, and --help.
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
   mp4's --quality sets its x264 settings; --preset (an x264 preset: ultrafast…veryslow, placebo)
-  overrides the quality's preset (high uses fast), slower for smaller files at the same quality.
+  overrides the quality's preset (veryfast), slower for smaller files at the same quality.
   mov-prores4444, webm-vp9-alpha, png-seq and gif have alpha: what the scene doesn't paint is
   transparent. Each writes its own extension (.mov, .webm, .gif); png-seq's -o is a pattern
   (out-%05d.png) numbered by frame.

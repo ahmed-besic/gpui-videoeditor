@@ -1152,6 +1152,36 @@ fn slow_movement_shows_every_step_between_two_pixels() {
 }
 
 #[test]
+fn still_frames_come_out_like_frames_drawn_alone() {
+    let dir = TempDir::new("still");
+    // Still, moving (blurred), still where it stopped, a cut, still to the end.
+    let scene = dir.scene(
+        r#"import { interpolate } from "gve"
+           export const meta = { width: 64, height: 32, fps: 10, duration: 1.2 }
+           export default ({ t }: { t: number }) => <div class="size-full bg-black">
+             <div class="absolute size-[16px] bg-white" style={{
+               x: interpolate(t, [0.3, 0.6], [0, 40], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }),
+               y: t < 0.85 ? 0 : 8,
+             }} />
+           </div>"#,
+    );
+    let out = dir.0.join("out.bgra");
+    let render = |range: &str| {
+        let out = out.to_str().unwrap();
+        let args = ["render", &scene, "--range", range, "--motion-blur", "4"];
+        let output = gve(&[&args[..], &["--format", "raw", "-o", out]].concat());
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        fs::read(out).unwrap()
+    };
+    let video = render("0..12");
+    let frames: Vec<_> = video.chunks(64 * 32 * 4).collect();
+    assert_eq!(frames.len(), 12);
+    for (i, frame) in frames.iter().enumerate() {
+        assert!(*frame == render(&format!("{i}..{}", i + 1)), "frame {i}");
+    }
+}
+
+#[test]
 fn what_moves_together_moves_as_one_picture() {
     let dir = TempDir::new("one-picture");
     // Half a pixel down and right: every edge covers half of the pixels it crosses.
