@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// How often files the scene actually loaded are checked for saves.
-pub(super) const FAST_POLL: Duration = Duration::from_millis(25);
+pub(super) const FAST_POLL: Duration = Duration::from_millis(10);
 /// How often the rest of the project folder is scanned for added or removed files.
 const FULL_POLL: Duration = Duration::from_secs(1);
 

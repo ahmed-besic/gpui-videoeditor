@@ -81,7 +81,7 @@ actions!(
 );
 
 /// How often the window picks up rendered frames and advances the playhead.
-const TICK: Duration = Duration::from_millis(16);
+const TICK: Duration = Duration::from_millis(8);
 /// How often the timeline's ready line catches up while frames are drawn ahead.
 const READY_LINE: Duration = Duration::from_millis(250);
 /// How long the header says "Reloaded" after a save.
