@@ -1,4 +1,6 @@
-//! The transport: one control group (step, play/pause, step, time, loop) and quiet key hints.
+//! The transport: the frame number, one control group (step, play/pause, step, time, loop)
+//! centred under the video, and a quiet `?` that lists the keys. With a section selected, the
+//! loop control says its times: that's what L loops.
 
 use gpui::{Context, Rgba, SharedString, div, prelude::*, px, svg};
 
@@ -20,6 +22,10 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
         ),
         None => (clock(0.), clock(0.), String::new()),
     };
+    let section = studio
+        .meta
+        .zip(studio.section)
+        .map(|(meta, s)| span(f64::from(s.from) / meta.fps, f64::from(s.to) / meta.fps));
     div()
         .flex()
         .flex_none()
@@ -29,14 +35,26 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
         .px(px(theme::GUTTER))
         .border_t_1()
         .border_color(theme::LINE)
+        // Equal sides, so the group sits in the middle.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::MONO)
+                .text_size(px(theme::SMALL))
+                .text_color(theme::FAINT)
+                .child(frame),
+        )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .h(px(32.))
                 .px(px(3.))
                 .gap(px(2.))
-                .rounded_md()
+                .rounded(px(theme::RADIUS))
                 .border_1()
                 .border_color(theme::LINE)
                 .bg(theme::PANEL)
@@ -83,27 +101,32 @@ pub fn render(studio: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
                         },
                     )
                     .when(studio.looping, |b| b.bg(theme::alpha(theme::ACCENT, 0.15)))
+                    .when_some(section, |b, times| {
+                        b.w_auto()
+                            .gap_1p5()
+                            .px_2()
+                            .font_family(theme::MONO)
+                            .text_size(px(theme::SMALL))
+                            .text_color(match studio.looping {
+                                true => theme::ACCENT,
+                                false => theme::MUTED,
+                            })
+                            .child(times)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx))),
                 ),
         )
-        .child(
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(theme::SMALL))
-                .text_color(theme::FAINT)
-                .child(frame),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .gap_4()
-                .text_size(px(theme::SMALL))
-                .text_color(theme::FAINT)
-                .child(hint("Space", "play"))
-                .child(hint("← →", "frame"))
-                .child(hint("L", "loop")),
-        )
+        .child(div().flex().flex_1().min_w_0().justify_end().child(keys()))
+}
+
+/// A note's time, `8.00s`, as `check` and the ruler say it; the playhead has the `clock`.
+pub fn seconds(t: f64) -> String {
+    format!("{t:.2}s")
+}
+
+/// A section's times, `3.00–5.47s`, wherever one is shown.
+pub fn span(from: f64, to: f64) -> String {
+    format!("{from:.2}–{to:.2}s")
 }
 
 /// `mm:ss.cc`.
@@ -119,7 +142,7 @@ fn button(id: &'static str, icon: &'static [u8], color: Rgba) -> gpui::Stateful<
         .items_center()
         .justify_center()
         .size(px(26.))
-        .rounded(px(4.))
+        .rounded(px(theme::RADIUS_SM))
         .cursor_pointer()
         .hover(|s| s.bg(theme::RAISED))
         .child(svg().data(icon).size(px(14.)).text_color(color))
@@ -129,10 +152,64 @@ fn divider() -> impl IntoElement {
     div().w(px(1.)).h(px(16.)).mx_1().bg(theme::LINE_STRONG)
 }
 
-fn hint(key: &'static str, what: &'static str) -> impl IntoElement {
+/// A `?` that, hovered, shows the keys above it.
+fn keys() -> impl IntoElement {
     div()
-        .flex()
-        .gap_1p5()
-        .child(div().text_color(theme::MUTED).child(key))
-        .child(what)
+        .id("keys")
+        .group("keys")
+        .relative()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme::LINE_STRONG)
+                .text_size(px(theme::TINY))
+                .text_color(theme::FAINT)
+                .group_hover("keys", |s| {
+                    s.text_color(theme::TEXT).border_color(theme::FAINT)
+                })
+                .child("?"),
+        )
+        .child(
+            div()
+                .invisible()
+                .group_hover("keys", |s| s.visible())
+                .absolute()
+                .bottom(px(28.))
+                .right_0()
+                .w(px(250.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(theme::RADIUS))
+                .border_1()
+                .border_color(theme::LINE_STRONG)
+                .bg(theme::PANEL)
+                .shadow_md()
+                .text_size(px(theme::SMALL))
+                .text_color(theme::MUTED)
+                .child(hint("Space", "Play / pause"))
+                .child(hint("← →", "Step a frame"))
+                .child(hint("Home End", "Start / end"))
+                .child(hint("Drag clips", "Select a section"))
+                .child(hint("L", "Loop (the section)"))
+                .child(hint("Esc", "Clear the section"))
+                .child(hint("N", "Notes panel"))
+                .child(hint("Click", "Note on the paused video"))
+                .child(hint("Hold B", "Before a reload")),
+        )
+}
+
+fn hint(key: &'static str, what: &'static str) -> impl IntoElement {
+    div().flex().justify_between().child(what).child(
+        div()
+            .font_family(theme::MONO)
+            .text_color(theme::FAINT)
+            .child(key),
+    )
 }

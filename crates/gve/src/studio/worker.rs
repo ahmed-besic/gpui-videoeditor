@@ -1,6 +1,8 @@
 //! The render thread. The scene (QuickJS) and the headless renderer can't leave the thread that
 //! made them, so one thread owns both and turns frame requests into images: the exact frames
-//! `gve frame` and `gve render` produce. It also watches the project folder and reloads on saves.
+//! `gve frame` and `gve render` produce. It also watches the project folder and reloads on saves,
+//! and the scene's notes file, which it reads again on its own without reloading the scene.
+//! After a reload, a still frame comes with the one shown before it and what changed since.
 
 use std::{
     any::Any,
@@ -17,24 +19,28 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gpui::{ImageFrame, RenderImage};
+use gpui::{Bounds, ImageFrame, Pixels, Point, RenderImage};
 
 use crate::{
+    bridge::Measured,
     js::{Meta, Scene},
+    notes::{self, Note},
     render::{self, Renderer},
     tree::{Element, Kind, Node},
 };
 
 /// How often files the scene actually loaded are checked for saves.
-const FAST_POLL: Duration = Duration::from_millis(25);
+pub(super) const FAST_POLL: Duration = Duration::from_millis(25);
 /// How often the rest of the project folder is scanned for added or removed files.
 const FULL_POLL: Duration = Duration::from_secs(1);
 
-/// A frame to render, rasterized at `scale` times the video size (1.0 is the export frame).
+/// A frame to render.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Want {
-    pub frame: u32,
-    pub scale: f32,
+pub enum Want {
+    /// Paused: the export frame, with the boxes of its elements.
+    Still(u32),
+    /// Playing or scrubbing: rasterized at `scale` times the video size, without boxes.
+    Moving { frame: u32, scale: f32 },
 }
 
 pub enum Event {
@@ -42,11 +48,48 @@ pub enum Event {
     Frame(Frame),
     /// A load or render failed, or panicked. The message has the file:line:col and code frame.
     Failed(String),
+    /// The notes file at start and after each change: its notes, or why it can't be read.
+    Notes(Result<Vec<Note>, String>),
 }
 
 pub struct Frame {
+    /// The request this frame answers.
+    pub want: Want,
     pub image: Arc<RenderImage>,
     pub tracks: Vec<Track>,
+    /// What a click can land on, in drawing order; only on a still frame.
+    pub targets: Vec<Target>,
+    /// Only on the first still frame after a reload, when it's the frame shown before it.
+    pub before: Option<Before>,
+}
+
+/// The same frame as it was before the last reload, and what the reload changed on it.
+pub struct Before {
+    pub image: Arc<RenderImage>,
+    /// Where the elements that moved, resized, changed text or appeared are now, in video px.
+    pub changed: Vec<Bounds<Pixels>>,
+}
+
+/// An element or text block of a still frame, where it shows, in video px.
+#[derive(Clone)]
+pub struct Target {
+    /// The path `inspect` and `check` print: `#title` or `div[0] > text[1]`.
+    pub path: String,
+    /// Its text, or its first text child's: what a note says it's on.
+    pub text: Option<String>,
+    /// Its box after transforms (a text block's lines), cut by its ancestors' clips.
+    pub bounds: Bounds<Pixels>,
+}
+
+impl Frame {
+    /// The innermost element under `point` (video px): the last one drawn there. None on empty
+    /// space, or on a moving frame.
+    pub fn target_at(&self, point: Point<Pixels>) -> Option<&Target> {
+        self.targets
+            .iter()
+            .rev()
+            .find(|t| t.bounds.contains(&point))
+    }
 }
 
 /// A `sequence` marker in the frame's tree. `depth` counts the sequences around it.
@@ -80,10 +123,10 @@ pub fn spawn(scene: &Path) -> Result<RenderThread> {
                 project,
                 scene: None,
                 renderer: None,
-                want: Want {
-                    frame: 0,
-                    scale: 1.0,
-                },
+                want: Want::Still(0),
+                reloaded: false,
+                failed: None,
+                last_still: None,
                 events: outbox,
             }
             .run(&inbox);
@@ -118,11 +161,35 @@ struct Worker {
     renderer: Option<(Renderer, [u32; 2])>,
     /// The last requested frame, re-rendered after a reload.
     want: Want,
+    /// The scene reloaded since the last render.
+    reloaded: bool,
+    /// The last reload's error, shown at the next poll unless a file changed again by then: a
+    /// save read half-written reloads when the rest lands, without flashing an error.
+    failed: Option<String>,
+    /// The last still frame drawn, for "before" after a reload; dropped while moving.
+    last_still: Option<Still>,
     events: Sender<Event>,
+}
+
+struct Still {
+    index: u32,
+    image: Arc<RenderImage>,
+    targets: Vec<Target>,
 }
 
 impl Worker {
     fn run(&mut self, inbox: &Receiver<Want>) {
+        let notes = notes::path(&self.path);
+        // The notes file as last seen, and as last read.
+        let mut notes_seen = stamp(&notes);
+        let mut notes_read = notes_seen;
+        self.send_notes();
+        // The notes file is read on its own: a note never reloads the scene.
+        let snapshot = |project: &Path| {
+            let mut files = snapshot(project);
+            files.remove(&notes);
+            files
+        };
         let mut files = snapshot(&self.project);
         let mut watched = Watched::new();
         watched.insert(self.path.clone(), stamp(&self.path));
@@ -147,6 +214,7 @@ impl Worker {
             // `Some(assets)`: files changed; `assets` if anything but a script did (an image, a
             // font), so the renderer's caches start over too.
             let mut reload = None;
+            let polled = fast_checked.elapsed() >= FAST_POLL;
             if full_checked.elapsed() >= FULL_POLL {
                 full_checked = Instant::now();
                 fast_checked = full_checked;
@@ -182,6 +250,23 @@ impl Worker {
                 if any_changed {
                     reload = Some(asset_changed);
                 }
+            }
+            // Read once a change has held still for a poll: a plain write creates the file
+            // empty before writing it, and reading it then says it's malformed.
+            if polled {
+                let now = stamp(&notes);
+                if now == notes_seen && now != notes_read {
+                    notes_read = now;
+                    self.send_notes();
+                }
+                notes_seen = now;
+            }
+            // Nothing changed since the reload failed, so reloading again would fail the same way.
+            if polled
+                && reload.is_none()
+                && let Some(error) = self.failed.take()
+            {
+                self.send(Event::Failed(error));
             }
             if let Some(want) = wanted {
                 self.want = want;
@@ -241,6 +326,8 @@ impl Worker {
     }
 
     fn reload(&mut self, assets: bool) {
+        // An error held from an earlier attempt is stale now; a panic here reports its own.
+        self.failed = None;
         // Free the old runtime before making the new one.
         self.scene = None;
         let loaded = Scene::load(&self.path).and_then(|scene| {
@@ -255,39 +342,131 @@ impl Worker {
             Ok(scene) => {
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
+                self.reloaded = true;
+                self.failed = None;
             }
-            Err(e) => self.send(Event::Failed(format!("{e:#}"))),
+            Err(e) => self.failed = Some(format!("{e:#}")),
         }
     }
 
     fn render(&mut self) {
+        let reloaded = std::mem::take(&mut self.reloaded);
         let (Some(scene), Some((renderer, _))) = (&self.scene, &mut self.renderer) else {
             return;
         };
-        let index = self.want.frame.min(scene.meta.total_frames() - 1);
+        let (frame, scale) = match self.want {
+            Want::Still(frame) => (frame, 1.),
+            Want::Moving { frame, scale } => (frame, scale),
+        };
+        let index = frame.min(scene.meta.total_frames() - 1);
+        let meta = scene.meta;
         let rendered = (|| {
-            let tree = scene.frame(f64::from(index) / scene.meta.fps)?;
+            let tree = scene.frame(f64::from(index) / meta.fps)?;
             let tracks = tracks(&tree);
-            renderer.set_scale(self.want.scale);
+            renderer.set_scale(scale);
+            let (image, targets) = match self.want {
+                Want::Still(_) => {
+                    let (image, boxes) = renderer.render_measured(tree)?;
+                    (image, targets(&boxes, meta))
+                }
+                Want::Moving { .. } => (renderer.render_frame(tree)?, Vec::new()),
+            };
             let image = ImageFrame {
-                image: renderer.render_frame(tree)?,
+                image,
                 delay: Duration::ZERO,
             };
             anyhow::Ok(Frame {
+                want: self.want,
                 image: Arc::new(RenderImage::from_frames([image])),
                 tracks,
+                targets,
+                before: None,
             })
         })();
-        self.send(match rendered {
+        let frame = rendered.map(|mut frame| {
+            match self.want {
+                Want::Still(_) => {
+                    let last = self.last_still.replace(Still {
+                        index,
+                        image: frame.image.clone(),
+                        targets: frame.targets.clone(),
+                    });
+                    frame.before = last
+                        .filter(|l| reloaded && l.index == index)
+                        .map(|l| Before {
+                            changed: changed_since(&l.targets, &frame.targets)
+                                .map(|t| t.bounds)
+                                .collect(),
+                            image: l.image,
+                        });
+                }
+                Want::Moving { .. } => self.last_still = None,
+            }
+            frame
+        });
+        self.send(match frame {
             Ok(frame) => Event::Frame(frame),
             Err(e) => Event::Failed(format!("{e:#}")),
         });
+    }
+
+    fn send_notes(&self) {
+        let notes = notes::load(&self.path).map_err(|e| format!("{e:#}"));
+        self.send(Event::Notes(notes.map(|n| n.notes)));
     }
 
     fn send(&self, event: Event) {
         // The window closed; the thread ends at the next `recv_timeout`.
         let _ = self.events.send(event);
     }
+}
+
+/// The boxes a click can land on: drawn, and not the background. A box covering the whole frame
+/// (the page, a sequence, a backdrop) counts as empty space.
+fn targets(boxes: &[Measured], meta: Meta) -> Vec<Target> {
+    let covers = |b: Bounds<Pixels>| {
+        f32::from(b.left()) <= 0.5
+            && f32::from(b.top()) <= 0.5
+            && f32::from(b.right()) >= meta.width as f32 - 0.5
+            && f32::from(b.bottom()) >= meta.height as f32 - 0.5
+    };
+    // A box's children follow it, so its first text child is the next box with text that names
+    // it as the parent.
+    let text = |i: usize| {
+        boxes[i].text.clone().or_else(|| {
+            boxes[i + 1..]
+                .iter()
+                .find(|c| c.parent == Some(i) && c.text.is_some())
+                .and_then(|c| c.text.clone())
+        })
+    };
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.opacity > 0.)
+        .filter_map(|(i, b)| {
+            let bounds = b.ink.unwrap_or(b.bounds).intersect(&b.mask);
+            let shows = !bounds.is_empty() && !covers(b.bounds);
+            shows.then(|| Target {
+                path: b.path.clone(),
+                text: text(i),
+                bounds,
+            })
+        })
+        .collect()
+}
+
+/// The targets of `after` that moved, resized, changed text or are new since `before`: those
+/// with no box before at the same place and size with the same text. Matched by what shows, not
+/// by path, because inserting an element shifts the paths of everything after it. Removed ones
+/// aren't in `after`, so they're never flagged.
+pub fn changed_since<'a>(
+    before: &'a [Target],
+    after: &'a [Target],
+) -> impl Iterator<Item = &'a Target> {
+    after
+        .iter()
+        .filter(move |t| !before.iter().any(|b| b.bounds == t.bounds && b.text == t.text))
 }
 
 /// The tree's sequence markers, outermost first.

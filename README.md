@@ -80,7 +80,7 @@ gve render scene.tsx -o hello.mp4
 
 ## Preview live in Studio
 
-Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`.
+Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`. Pause and click the video to pin a note on what's under the pointer (Enter saves it to `scene.notes.json`); notes show as pins on the video, in a notes panel (N) and on the timeline. Tell your agent to do your notes, and when it answers one, accept it or reopen it.
 
 ![Studio playing the product-launch template; the chart's title and last bar change live when scene.tsx is saved](docs/media/studio.webp)
 
@@ -230,7 +230,7 @@ Every command takes `--json` for machine-readable output.
 ```sh
 cargo test --release                        # Rust tests, including golden frames
 node --test js/*.test.ts js/*/*.test.ts     # JS library tests
-scripts/bench-check                         # performance budget against bench/baseline.txt
+scripts/bench-check <base gve> <new gve>    # performance budget: two builds on one machine
 ```
 
 Known gaps and planned work are in [docs/review-followups.md](docs/review-followups.md).

@@ -1,16 +1,25 @@
-//! The timeline: a ruler in seconds, sequences as clips, a lane kept for note marks, and the
-//! playhead. Press anywhere but on a clip to scrub; press a clip to jump to its start.
+//! The timeline: a ruler in seconds, sequences as clips, a tick per note, and the playhead.
+//! Press the ruler to scrub. Press the tracks to seek (a clip to its start, a tick to its note),
+//! or drag across them to select a section, which shows as a band (the transport says its times).
 
 use gpui::{Context, MouseButton, MouseDownEvent, canvas, div, prelude::*, px, relative};
 
-use super::{Studio, first_frame, theme, worker::Track};
-use crate::js::Meta;
+use super::{Section, Studio, first_frame, theme, worker::Track};
+use crate::{
+    js::Meta,
+    notes::{Note, Status},
+};
 
 const RULER: f32 = 22.;
 const ROW: f32 = 24.;
 const CLIP: f32 = 20.;
-/// Room under the clips for note marks (#44).
+/// The lane under the clips with a tick per note.
 const NOTES: f32 = 14.;
+/// A section note's bar, and the step between bars of overlapping sections.
+const BAR: f32 = 3.;
+const BAR_STEP: f32 = 4.;
+/// Overlapping section bars stack this deep in the lane; deeper ones share the last row.
+const BAR_ROWS: usize = 3;
 /// The least room between two ruler labels.
 const LABEL_ROOM: f32 = 56.;
 
@@ -29,7 +38,13 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
             .h(px(RULER + ROW * rows as f32 + NOTES))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| this.start_scrub(e.position.x, cx)),
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let top = this.timeline_bounds.get().origin.y;
+                    match e.position.y < top + px(RULER) {
+                        true => this.press_ruler(e.position.x, cx),
+                        false => this.press_tracks(e.position.x, None, cx),
+                    }
+                }),
             )
             .child(
                 canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
@@ -43,7 +58,25 @@ pub fn render(studio: &Studio, cx: &Context<Studio>) -> impl IntoElement {
                     .enumerate()
                     .map(move |(i, track)| clip(i, track, meta, cx))
             }))
-            .when(studio.meta.is_some(), |d| d.child(playhead(at))),
+            .children(
+                studio
+                    .meta
+                    .zip(studio.section)
+                    .map(|(meta, section)| selection(section, meta)),
+            )
+            .when(studio.meta.is_some(), |d| d.child(playhead(at)))
+            // Over the playhead, so a note on the current frame still shows.
+            .children(studio.meta.into_iter().flat_map(|meta| {
+                let top = RULER + ROW * rows as f32;
+                let (bar_rows, depth) = section_rows(&studio.notes);
+                let notes = studio.notes.iter().zip(bar_rows).enumerate();
+                notes
+                    .map(|(i, (note, row))| {
+                        let bar = bar_top(row, depth);
+                        tick(i, note, top, bar, depth > 1, meta, studio, cx)
+                    })
+                    .collect::<Vec<_>>()
+            })),
     )
 }
 
@@ -111,7 +144,7 @@ fn clip(i: usize, track: &Track, meta: Meta, cx: &Context<Studio>) -> impl IntoE
                 .gap_1p5()
                 .pr_1p5()
                 .overflow_hidden()
-                .rounded(px(4.))
+                .rounded(px(theme::RADIUS_SM))
                 .border_1()
                 .border_color(theme::LINE)
                 .bg(theme::RAISED)
@@ -133,12 +166,141 @@ fn clip(i: usize, track: &Track, meta: Meta, cx: &Context<Studio>) -> impl IntoE
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.seek(frame);
-                cx.notify();
+                this.press_tracks(e.position.x, Some(frame), cx);
             }),
         )
+}
+
+/// The selected section: a band across the tracks with accent edges, tinted on the ruler.
+fn selection(section: Section, meta: Meta) -> impl IntoElement {
+    let at = |frame: u32| (f64::from(frame) / meta.fps / meta.duration).clamp(0., 1.) as f32;
+    let (start, end) = (at(section.from), at(section.to));
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(relative(start))
+        .w(relative(end - start))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .h(px(RULER))
+                .left_0()
+                .right_0()
+                .bg(theme::alpha(theme::ACCENT, 0.12)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(RULER))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .border_x_1()
+                .border_color(theme::ACCENT)
+                .bg(theme::alpha(theme::ACCENT, 0.08)),
+        )
+}
+
+/// Note `i`'s tick in the lane at `top`: a mark at its time, or a bar across its section `bar` px
+/// down the lane. Lit with its pin and card; pressing it pauses on the note. When sections stack
+/// (`stacked`), a bar takes presses only in its own row, so the bar you see is the bar you hit.
+#[allow(clippy::too_many_arguments)]
+fn tick(
+    i: usize,
+    note: &Note,
+    top: f32,
+    bar: f32,
+    stacked: bool,
+    meta: Meta,
+    studio: &Studio,
+    cx: &Context<Studio>,
+) -> impl IntoElement {
+    let start = (note.t / meta.duration).clamp(0., 1.) as f32;
+    let end = note
+        .until()
+        .map(|u| (u / meta.duration).clamp(0., 1.) as f32);
+    let lit = studio.lit(&note.id);
+    let color = theme::note(note.status == Status::Done, lit);
+    let (hover_id, click_id) = (note.id.clone(), note.id.clone());
+    // A stacked section's row: its bar and half the gap to the next on each side.
+    let (hit_top, hit_h) = match (end, stacked) {
+        (Some(_), true) => (top + bar - (BAR_STEP - BAR) / 2., BAR_STEP),
+        _ => (top, NOTES),
+    };
+    div()
+        .id(("tick", i))
+        .absolute()
+        .top(px(hit_top))
+        .h(px(hit_h))
+        .left(relative(start))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .map(|d| match end {
+            // A section: a bar from its start to its end, in its row.
+            Some(end) => d.w(relative(end - start)).min_w(px(2.)).child(
+                div()
+                    .absolute()
+                    .top(px(bar - (hit_top - top)))
+                    .w_full()
+                    .h(px(BAR))
+                    .rounded_full()
+                    .bg(color),
+            ),
+            // A wider target than the mark, centred on it.
+            None => d.w(px(9.)).ml(px(-4.)).justify_center().child(
+                div()
+                    .w(px(2.))
+                    .h(px(if lit { 12. } else { 10. }))
+                    .rounded_full()
+                    .bg(color),
+            ),
+        })
+        .on_hover(
+            cx.listener(move |this, hovered: &bool, _, cx| {
+                this.hover_note(&hover_id, *hovered, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.press_note(&click_id, e.position.x, cx);
+            }),
+        )
+}
+
+/// Each note's row among overlapping section bars (0 for a single-frame note), and how many rows
+/// there are: a section goes in the first row free by its start. `notes` are in time order.
+pub fn section_rows(notes: &[Note]) -> (Vec<usize>, usize) {
+    let mut ends: Vec<f64> = Vec::new();
+    let rows = notes
+        .iter()
+        .map(|note| {
+            let Some(until) = note.until() else { return 0 };
+            let row = match ends.iter().position(|&end| end <= note.t) {
+                Some(row) => row,
+                None => {
+                    ends.push(until);
+                    ends.len() - 1
+                }
+            };
+            ends[row] = until;
+            row
+        })
+        .collect();
+    (rows, ends.len())
+}
+
+/// How far down the lane a section bar in `row` of `depth` rows sits: the rows centred together.
+fn bar_top(row: usize, depth: usize) -> f32 {
+    let depth = depth.clamp(1, BAR_ROWS);
+    let stack = BAR + BAR_STEP * (depth - 1) as f32;
+    (NOTES - stack) / 2. + BAR_STEP * row.min(BAR_ROWS - 1) as f32
 }
 
 /// A white line through the ruler, clips and notes lane, with a small head on the ruler.

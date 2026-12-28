@@ -2365,6 +2365,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ttf-parser",
+ "unicode-segmentation",
  "usvg",
  "wuff",
 ]
