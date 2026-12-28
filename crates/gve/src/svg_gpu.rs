@@ -56,6 +56,10 @@ pub fn parts(tree: &usvg::Tree, target: Bounds<Pixels>) -> Option<Vec<Part>> {
         f32::from(target.origin.x),
         f32::from(target.origin.y),
     );
+    // A blend mode needs what's under it in the same raster.
+    if blends(tree.root()) {
+        return None;
+    }
     let mut parts = Vec::new();
     split(tree.root(), base, Transform::identity(), &mut parts)?;
     let shapes = parts.iter().any(|p| matches!(p, Part::Shape(_)));
@@ -86,6 +90,13 @@ fn split(g: &usvg::Group, base: Transform, parent: Transform, parts: &mut Vec<Pa
         }
     }
     Some(())
+}
+
+fn blends(g: &usvg::Group) -> bool {
+    g.children().iter().any(|node| {
+        matches!(node, usvg::Node::Group(g)
+            if g.blend_mode() != usvg::BlendMode::Normal || blends(g))
+    })
 }
 
 /// Tells `nodes` from any others drawn, so that their raster can be kept while the rest of their
@@ -433,6 +444,9 @@ mod tests {
         ] {
             assert_eq!(drawn(&body), Some(expected), "{body}");
         }
+        // What blends needs what's under it, so it's all one raster.
+        let blended = r#"<g><rect width="9" height="9" style="mix-blend-mode:screen"/></g>"#;
+        assert_eq!(drawn(&format!("{line}{blended}")), None);
     }
 
     #[test]

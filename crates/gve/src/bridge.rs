@@ -1239,10 +1239,14 @@ impl MediaContent {
             true => cx.global_mut::<Assets>().parts(vector, placed),
             false => None,
         };
-        // A gradient would stay put in a zoom.
+        // In a zoom, a gradient would stay put, and a raster over another part would get dark edges:
+        // its transparent pixels are black.
         let parts = parts.filter(|parts| {
-            let plain = |p: &Part| !matches!(p, Part::Shape(s) if s.gradient_box != Bounds::default());
-            only_moves || parts.iter().all(plain)
+            let zooms = |(i, part): (usize, &Part)| match part {
+                Part::Shape(shape) => shape.gradient_box == Bounds::default(),
+                Part::Raster(_) => i == 0,
+            };
+            only_moves || parts.iter().enumerate().all(zooms)
         });
         let Some(parts) = parts else {
             return self.paint_svg_raster(vector, target, bounds, window, cx);
