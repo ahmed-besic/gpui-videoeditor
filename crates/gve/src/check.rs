@@ -170,8 +170,7 @@ impl Problem {
                  [v, 0], clamp)}, or end its sequence earlier"
             }
             Problem::Slow => {
-                "draw repeating marks as one inline <svg>, put what holds still in an <svg> of its \
-                 own, avoid markup that changes every frame, and keep node counts down"
+                "draw repeating marks as one inline <svg>, and keep node counts down"
             }
             Problem::Note => {
                 "do what it asks, then set its status to \"done\" and a one-line reply (what \

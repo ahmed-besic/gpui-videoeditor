@@ -1140,6 +1140,34 @@ fn a_moved_or_faded_svg_draws_the_same_pixels_in_cells_as_in_one_piece() {
 }
 
 #[test]
+fn svgs_that_differ_only_in_their_view_box_draw_at_their_own_scale() {
+    let dir = TempDir::new("svg-view-box");
+    // The faded square fills the first SVG and a quarter of the second.
+    let scene = dir.scene(
+        r#"export const meta = { width: 200, height: 100, fps: 30, duration: 1 }
+           const Mark = ({ side, left }: { side: number; left: number }) =>
+             <svg viewBox={`0 0 ${side} ${side}`} class="absolute top-0 size-[100px]" style={{ left }}>
+               <g opacity={0.5}><rect width="24" height="24" fill="white" /><rect width="9" height="9" fill="white" /></g>
+               <circle cx="4" cy="4" r="2" fill="red" />
+             </svg>
+           export default () => <div class="size-full bg-black"><Mark side={24} left={0} /><Mark side={48} left={100} /></div>"#,
+    );
+    let out = dir.0.join("frame.png");
+    // SVGs as rasters, and as GPU paths.
+    for svg_gpu in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", svg_gpu)
+            .args(["frame", &scene, "--t", "0", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frame = image::open(&out).unwrap().into_rgb8();
+        let lit = [80, 130, 180].map(|x| frame.get_pixel(x, x % 100)[0] > 60);
+        assert_eq!(lit, [true, true, false], "GVE_SVG_GPU={svg_gpu}");
+    }
+}
+
+#[test]
 fn slow_movement_shows_every_step_between_two_pixels() {
     let dir = TempDir::new("slow-movement");
     image::RgbaImage::from_pixel(40, 20, image::Rgba([255; 4]))

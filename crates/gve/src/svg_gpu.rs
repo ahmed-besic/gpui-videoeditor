@@ -100,8 +100,9 @@ fn blends(g: &usvg::Group) -> bool {
 }
 
 /// Tells `nodes` from any others drawn, so that their raster can be kept while the rest of their
-/// SVG changes. `None` with an embedded image, which `Debug` doesn't show.
-pub fn key(nodes: &[(usvg::Node, Transform)]) -> Option<u64> {
+/// SVG changes: with the SVG's `size`, which they're scaled from. `None` with an embedded image,
+/// which `Debug` doesn't show.
+pub fn key(size: usvg::Size, nodes: &[(usvg::Node, Transform)]) -> Option<u64> {
     fn has_image(node: &usvg::Node) -> bool {
         let mut found = matches!(node, usvg::Node::Image(_));
         node.subroots(|root| found |= root.children().iter().any(has_image));
@@ -114,7 +115,7 @@ pub fn key(nodes: &[(usvg::Node, Transform)]) -> Option<u64> {
         return None;
     }
     let mut hasher = DefaultHasher::new();
-    format!("{nodes:?}").hash(&mut hasher);
+    format!("{size:?}{nodes:?}").hash(&mut hasher);
     Some(hasher.finish())
 }
 
