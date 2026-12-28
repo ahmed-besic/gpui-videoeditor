@@ -1220,7 +1220,8 @@ impl gpui::Element for MediaContent {
                 }
                 let svg = cx.svg_renderer();
                 // In cells, if the whole raster shows and its pixels are the frame's own where
-                // it lands, once moved.
+                // it lands, once moved. While an SVG with a fractional size moves, that comes and
+                // goes: once in one piece, it stays so, rather than being drawn again each time.
                 let offset =
                     point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
                 let landed = snap(target + offset);
@@ -1229,7 +1230,8 @@ impl gpui::Element for MediaContent {
                     && landed.size.map(|l| (f32::from(l) * scale).round() as i32)
                         == device.map(|l| l.0)
                     && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;
-                if plain && whole {
+                let in_one_piece = cx.global::<Assets>().has_raster(vector, device);
+                if plain && whole && !in_one_piece {
                     let Some(cells) = cx.global_mut::<Assets>().cells(vector, device, &svg) else {
                         return;
                     };

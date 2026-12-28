@@ -1072,16 +1072,16 @@ fn render_json_counts_svg_cache_hits() {
 }
 
 #[test]
-fn a_moved_svg_lands_on_the_same_pixels_in_cells_as_whole() {
+fn a_moved_or_faded_svg_draws_the_same_pixels_in_cells_as_in_one_piece() {
     // Rounded corners too small to show keep an SVG's raster in one piece. Centered in a box 1px
     // wider, it starts half a pixel in, so rounding before the move lands it 1px off.
-    let draw = |class: &str| {
+    let draw = |class: &str, opacity: f32| {
         let dir = TempDir::new(&format!("svg-cells{}", class.len()));
         let scene = dir.scene(&format!(
             r#"export const meta = {{ width: 400, height: 300, fps: 30, duration: 1 }}
                export default () => <div class="size-full bg-black">
                  <svg viewBox="0 0 300 200" class="absolute left-[10px] top-[20px] w-[301px] h-[200px] {class}"
-                   style={{{{ x: 0.3, y: 7.4 }}}}>
+                   style={{{{ x: 0.3, y: 7.4, opacity: {opacity} }}}}>
                    <circle cx="130" cy="90" r="60.5" fill="orange" fill-opacity="0.7" />
                    <path d="M5 190L290 12" stroke="white" stroke-width="3" />
                  </svg>
@@ -1100,7 +1100,33 @@ fn a_moved_svg_lands_on_the_same_pixels_in_cells_as_whole() {
         );
         image::open(out).unwrap().into_rgba8()
     };
-    assert!(draw("") == draw("rounded-[0.001px]"));
+    for opacity in [1., 0.45] {
+        let in_one_piece = draw("rounded-[0.001px]", opacity);
+        assert!(draw("", opacity) == in_one_piece, "at opacity {opacity}");
+    }
+}
+
+#[test]
+fn a_static_svg_with_a_fractional_size_is_not_drawn_again_as_it_moves() {
+    let dir = TempDir::new("svg-moves");
+    // 40.5px high in its box, so moving it changes how many pixels high it lands.
+    let scene = dir.scene(
+        r#"import { useFrame } from "gve"
+           export const meta = { width: 200, height: 200, fps: 30, duration: 1 }
+           export default () => <div class="size-full">
+             <svg class="absolute w-[81px] h-[60px]" viewBox="0 0 40 20" style={{ y: useFrame() * 1.3 }}>
+               <rect width="40" height="20" fill="red" />
+             </svg>
+           </div>"#,
+    );
+    let out = dir.0.join("out.mp4");
+    let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+        .env("GVE_SVG_GPU", "0")
+        .args(["render", &scene, "-o", out.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(json["svg"]["rasters"].as_u64().unwrap() <= 2, "{}", json["svg"]);
 }
 
 #[test]

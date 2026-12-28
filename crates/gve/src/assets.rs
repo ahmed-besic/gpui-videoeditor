@@ -669,6 +669,11 @@ impl Assets {
         })
     }
 
+    /// Whether this frame or the last drew `vector` with `raster`.
+    pub fn has_raster(&self, vector: &Vector, size: Size<DevicePixels>) -> bool {
+        self.rasters.contains_key(&(vector.key, size))
+    }
+
     /// Like `raster`, in cells and without the empty ones. They only look the same where each
     /// pixel of the raster is one of the frame's.
     pub fn cells(
