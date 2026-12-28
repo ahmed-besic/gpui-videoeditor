@@ -12,8 +12,9 @@ mod studio;
 mod style;
 mod svg_gpu;
 mod tree;
+mod update;
 
-use std::{path::Path, time::Instant};
+use std::{path::Path, process::ExitCode, time::Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::BgraImage;
@@ -39,6 +40,7 @@ const USAGE: &str = "usage:
              [--motion-blur [S]] [--shutter DEG]
   gve probe <media>
   gve studio <scene.tsx> [--at SECONDS]
+  gve update
   gve --version
 
   Every command takes --json for machine-readable output on stdout, and --help.
@@ -60,6 +62,7 @@ const HELP: &[(&str, &str)] = &[
     (
         "new",
         "  Creates a video project: scene.tsx, the agent guide (AGENTS.md, REFERENCE.md) and gve.d.ts.
+  Updates gve first if there's a newer release; GVE_NO_UPDATE=1 turns that off.
 
   --template NAME     the project to start from (default: blank)
   --json              print the folder, template and files written as JSON",
@@ -155,6 +158,15 @@ const HELP: &[(&str, &str)] = &[
     Cmd+Q / Ctrl+Q    quit (Cmd on macOS, Ctrl elsewhere); closing the window quits too
   Click or drag on the timeline's ruler to seek; click a sequence to go to its start.",
     ),
+    (
+        "update",
+        "  Installs the newest release in place of this gve. A new version can change how a video looks.
+
+  --json              print the versions before and after as JSON
+
+  Other commands say when there's a newer release, at most once a day; GVE_NO_UPDATE=1 turns
+  that off.",
+    ),
     ("--version", "  Prints gve's version."),
 ];
 
@@ -165,7 +177,7 @@ const FONT_RENDERING_ENV_VARS: &[&str] = &[
     "GPUI_FONTS_SUBPIXEL_ENHANCED_CONTRAST",
 ];
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     // Clear font-rendering overrides before GPUI initializes so output pixels are deterministic.
     for var in FONT_RENDERING_ENV_VARS {
         // SAFETY: called on the main thread before spawning any threads.
@@ -188,10 +200,19 @@ fn main() -> Result<()> {
                 usage(topic).with_context(|| format!("unknown command '{topic}'\n\n{USAGE}"))?
             ),
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
+    let result = run(command, rest);
+    if let "check" | "frame" | "inspect" | "render" | "sheet" | "studio" = command.as_str() {
+        update::notice();
+    }
+    result
+}
+
+/// Runs one command. `FAILURE` is for a command that did its work and found errors.
+fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
     let parse = |options, switches| Args::parse(rest, options, switches);
-    match command.as_str() {
+    match command {
         "--version" | "-V" => println!("gve {}", env!("CARGO_PKG_VERSION")),
         "new" => {
             let args = parse(&["--template"], &[])?;
@@ -200,6 +221,7 @@ fn main() -> Result<()> {
                 false => args.positional("a folder")?,
             };
             let template = args.option("--template").unwrap_or("blank");
+            update::update_and_rerun();
             let files = scaffold::new(Path::new(dir), template)?;
             match args.json {
                 true => print_json(&json!({ "dir": dir, "template": template, "files": files })),
@@ -378,7 +400,7 @@ fn main() -> Result<()> {
                 }
             }
             if tiles.iter().any(|tile| tile.error.is_some()) {
-                std::process::exit(1);
+                return Ok(ExitCode::FAILURE);
             }
         }
         "inspect" => {
@@ -418,7 +440,7 @@ fn main() -> Result<()> {
                 false => print!("{}", report.human(scene)),
             }
             if report.errors > 0 {
-                std::process::exit(1);
+                return Ok(ExitCode::FAILURE);
             }
         }
         "probe" => {
@@ -459,9 +481,25 @@ fn main() -> Result<()> {
             let at = args.option("--at").map(seconds).transpose()?;
             studio::run(Path::new(args.positional("a scene")?), at.unwrap_or(0.))?;
         }
+        "update" => {
+            let args = parse(&[], &[])?;
+            ensure!(
+                args.positional.is_empty(),
+                "update takes no arguments\n\n{USAGE}"
+            );
+            let (from, to) = (update::CURRENT, update::update()?);
+            match args.json {
+                true => print_json(&json!({ "from": from, "to": to })),
+                false if from == to => println!("gve {from} is the newest version"),
+                false => println!(
+                    "updated gve {from} to {to}. What's new: {}/tag/v{to}",
+                    update::RELEASES
+                ),
+            }
+        }
         _ => bail!("unknown command '{command}'\n\n{USAGE}"),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// One command's lines of `USAGE`, then its `HELP`; `None` for an unknown command.
