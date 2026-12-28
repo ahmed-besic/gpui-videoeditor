@@ -473,10 +473,11 @@ fn should_keep_a_frames_error_with_that_frame() {
     studio.requests.send(want(7, Mode::Still)).unwrap();
     let error = picture(&studio.ready, 7).err().expect("it can't be drawn");
 
-    // Then that frame says why, and the good ones still get drawn
+    // Then that frame says why, and drawing ahead goes on past it and the others
     assert!(error.contains("too late"), "{error}");
     studio.requests.send(want(2, Mode::Still)).unwrap();
     assert!(picture(&studio.ready, 4).is_ok());
+    wait_ready(&studio.ready);
 
     drop(studio.requests);
     assert!(studio.thread.join().is_ok());

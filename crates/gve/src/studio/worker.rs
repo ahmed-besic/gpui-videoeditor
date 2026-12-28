@@ -465,7 +465,8 @@ impl Worker {
         };
         let more = more.unwrap_or_else(|e| {
             lock(&self.ready).fail(at, format!("{e:#}"));
-            false
+            // A frame drawn ahead that throws doesn't keep the ones after it waiting.
+            at != frame
         });
         self.resting = !more;
     }
