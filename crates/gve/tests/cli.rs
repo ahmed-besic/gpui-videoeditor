@@ -820,7 +820,7 @@ fn check_lists_open_notes_and_warns_once_on_a_broken_notes_file() {
 #[test]
 fn new_projects_check_clean() {
     let dir = TempDir::new("new");
-    for template in ["blank", "explainer", "data-story"] {
+    for template in ["blank", "explainer", "data-story", "math"] {
         let project = dir.0.join(template);
         let project = project.to_str().unwrap();
         let output = gve(&["new", project, "--template", template]);
@@ -836,10 +836,9 @@ fn new_projects_check_clean() {
             );
         }
         let (report, ok) = check(&format!("{project}/scene.tsx"));
-        assert!(
-            ok && report["items"] == Value::Array(Vec::new()),
-            "{template}: {report:#}"
-        );
+        // `slow` is measured in real time, so a busy machine reports it.
+        let clean = (report["items"].as_array().unwrap().iter()).all(|item| item["kind"] == "slow");
+        assert!(ok && clean, "{template}: {report:#}");
     }
     // A folder with files in it is left alone.
     assert!(

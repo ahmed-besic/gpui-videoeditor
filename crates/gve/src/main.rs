@@ -26,7 +26,7 @@ use crate::{
 };
 
 const USAGE: &str = "usage:
-  gve new [dir] [--template blank|explainer|vertical-short|product-launch|data-story]
+  gve new [dir] [--template blank|explainer|vertical-short|product-launch|data-story|math]
           (dir must be new or empty; default: the current folder)
   gve types [-o gve.d.ts]
   gve check <scene.tsx>

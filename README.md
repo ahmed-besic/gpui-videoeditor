@@ -99,7 +99,7 @@ Run `gve studio scene.tsx` to watch your video while you or your agent edits it.
 ### What's included
 
 - **TSX + Tailwind v4:** React-like API in seconds (`useTime`, `<Sequence>`, `interpolate`, `spring`, easing, transitions, captions), source-mapped errors, no Node or bundler.
-- **Kit, templates & imports:** built-in component kit (titles, charts, counters, code blocks, backgrounds), 5 templates (`blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`), ESM/CJS npm packages, and JSON/CSV/SRT/VTT imports.
+- **Kit, templates & imports:** built-in component kit (titles, charts, counters, code blocks, backgrounds), LaTeX equations that write themselves and morph (`gve/math`), 6 templates (`blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`, `math`), ESM/CJS npm packages, and JSON/CSV/SRT/VTT imports.
 - **Deterministic & sandboxed:** seeded `Math.random`, frozen `Date`, no network or filesystem access from scripts. Same frame always produces the same bytes.
 - **Visuals & media:** 2D and perspective transforms, gradients, shadows, text shadows, element & backdrop blur, inline SVG, images, motion blur, frame-accurate video decoding, sample-accurate audio mixer, and A/V mux.
 - **Outputs:** MP4 (H.264, BT.709), ProRes 4444, WebM VP9 with alpha, PNG sequence, GIF.
@@ -194,7 +194,7 @@ cargo build --release          # the first build compiles GPUI and takes a few m
 ./target/release/gve studio my-video/scene.tsx
 ```
 
-Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`.
+Templates: `blank`, `explainer`, `vertical-short`, `product-launch`, `data-story`, `math`.
 
 ## Commands
 
@@ -219,7 +219,7 @@ Every command takes `--json` for machine-readable output.
 | Path | What |
 |---|---|
 | `crates/gve` | The `gve` binary: CLI, JS runtime, Tailwind parser, bridge to GPUI, renderer, media, Studio |
-| `js/` | The `gve` and `gve/kit` TypeScript library, embedded in the binary |
+| `js/` | The `gve`, `gve/kit` and `gve/math` TypeScript library, embedded in the binary |
 | `templates/` | Project templates for `gve new` |
 | `vendor/gpui` | A patched copy of GPUI (see [vendor/gpui/PATCHES.md](vendor/gpui/PATCHES.md)) |
 | `bench/` | Benchmarks, including the HyperFrames comparison |
@@ -229,7 +229,7 @@ Every command takes `--json` for machine-readable output.
 
 ```sh
 cargo test --release                        # Rust tests, including golden frames
-node --test js/*.test.ts js/kit/*.test.ts   # JS library tests
+node --test js/*.test.ts js/*/*.test.ts     # JS library tests
 scripts/bench-check                         # performance budget against bench/baseline.txt
 ```
 
@@ -242,4 +242,5 @@ GVE is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LI
 Third-party code and assets keep their own licenses:
 
 - `vendor/gpui`: GPUI by Zed Industries, Apache-2.0 ([vendor/gpui/LICENSE-APACHE](vendor/gpui/LICENSE-APACHE)), with the changes listed in [vendor/gpui/PATCHES.md](vendor/gpui/PATCHES.md).
+- `js/math/mathjax.js`: a bundle of [MathJax](https://www.mathjax.org) 3.2.2 and its TeX fonts, Apache-2.0, built by `scripts/bundle-mathjax`.
 - Fonts: IBM Plex Sans and Serif, Inter, and Lilex, under the SIL Open Font License 1.1 (license files next to the fonts in `assets/fonts` and `vendor/gpui/assets/fonts`).
