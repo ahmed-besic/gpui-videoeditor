@@ -315,61 +315,6 @@ impl Scene {
         self.insert_layer_part(&primitives.iter().collect::<Vec<_>>());
     }
 
-    /// Adds what a finished scene draws within `mask`, for [`Self::finish`] to sort in, so that
-    /// scenes that don't overlap are drawn as one. Each keeps its own drawing order, but none
-    /// is kept between them. The scene can't have backdrop blurs or effect layers.
-    pub fn append_apart(&mut self, scene: &Scene, mask: &ContentMask<ScaledPixels>) {
-        fn append<T: Clone>(
-            to: &mut Vec<T>,
-            from: &[T],
-            mask: &ContentMask<ScaledPixels>,
-            mask_of: fn(&mut T) -> &mut ContentMask<ScaledPixels>,
-        ) {
-            to.extend(from.iter().cloned().map(|mut primitive| {
-                let content_mask = mask_of(&mut primitive);
-                content_mask.bounds = content_mask.bounds.intersect(&mask.bounds);
-                primitive
-            }));
-        }
-        debug_assert!(!scene.has_effects(), "effects can't be appended");
-        append(&mut self.shadows, &scene.shadows, mask, |shadow| {
-            &mut shadow.content_mask
-        });
-        append(&mut self.quads, &scene.quads, mask, |quad| {
-            &mut quad.content_mask
-        });
-        append(&mut self.paths, &scene.paths, mask, |path| {
-            &mut path.paint.content_mask
-        });
-        append(&mut self.underlines, &scene.underlines, mask, |underline| {
-            &mut underline.content_mask
-        });
-        append(
-            &mut self.monochrome_sprites,
-            &scene.monochrome_sprites,
-            mask,
-            |sprite| &mut sprite.content_mask,
-        );
-        append(
-            &mut self.subpixel_sprites,
-            &scene.subpixel_sprites,
-            mask,
-            |sprite| &mut sprite.content_mask,
-        );
-        append(
-            &mut self.polychrome_sprites,
-            &scene.polychrome_sprites,
-            mask,
-            |sprite| &mut sprite.content_mask,
-        );
-        append(&mut self.surfaces, &scene.surfaces, mask, |surface| {
-            &mut surface.content_mask
-        });
-        append(&mut self.native_views, &scene.native_views, mask, |view| {
-            &mut view.content_mask
-        });
-    }
-
     fn insert_layer(&mut self, layer: Layer, paint_operations: &[PaintOperation]) {
         if layer.primitives.is_empty() {
             return;

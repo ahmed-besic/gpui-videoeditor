@@ -251,8 +251,8 @@ pub(crate) struct EffectTextures {
     /// Two textures per level, which the Gaussian passes alternate between; level `n` is the
     /// target's size halved `n` times, rounded up.
     levels: Vec<[EffectTexture; 2]>,
-    /// What effect layers are drawn into, one per nesting, as large as the target.
-    layers: Vec<EffectTexture>,
+    /// What effect layers are drawn into, as large as the target, per nesting.
+    layers: Vec<Vec<EffectTexture>>,
     /// Holds the finished blurred regions of a batched run of non-overlapping backdrop blurs
     /// when they span multiple blur levels, so all of them composite in one pass.
     batch_atlas: Option<EffectTexture>,
@@ -290,19 +290,27 @@ impl EffectTextures {
         [self.size.width.0, self.size.height.0].map(|side| (side as u32).div_ceil(1 << level))
     }
 
-    /// The texture effect layers nested `nesting` deep are drawn into, created the first time
-    /// it's needed. Backdrop blurs in them copy from it.
-    pub(crate) fn layer(&mut self, device: &wgpu::Device, nesting: usize) -> &EffectTexture {
+    /// The `index`th texture that effect layers nested `nesting` deep are drawn into, created the
+    /// first time it's needed. Backdrop blurs in them copy from it, and it's copied to another.
+    pub(crate) fn layer(
+        &mut self,
+        device: &wgpu::Device,
+        nesting: usize,
+        index: usize,
+    ) -> &EffectTexture {
         while self.layers.len() <= nesting {
+            self.layers.push(Vec::new());
+        }
+        while self.layers[nesting].len() <= index {
             let texture = self.texture(
                 device,
                 "effect_layer_texture",
                 self.level_size(0),
-                wgpu::TextureUsages::COPY_SRC,
+                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             );
-            self.layers.push(texture);
+            self.layers[nesting].push(texture);
         }
-        &self.layers[nesting]
+        &self.layers[nesting][index]
     }
 
     fn texture(

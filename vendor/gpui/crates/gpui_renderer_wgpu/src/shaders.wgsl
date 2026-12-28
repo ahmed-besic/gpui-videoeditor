@@ -85,6 +85,8 @@ struct GlobalParams {
     quad_count: u32,
     premultiplied_alpha: u32,
     pad: u32,
+    // The device pixel at the target's top left: a layer is drawn elsewhere in its texture.
+    origin: vec2<f32>,
 }
 
 struct GammaParams {
@@ -203,8 +205,13 @@ struct TransformationMatrix {
     pad: f32,
 }
 
+// The device pixel a fragment is for, from its `position`.
+fn device_xy(position: vec4<f32>) -> vec2<f32> {
+    return position.xy + globals.origin;
+}
+
 fn to_device_position_impl(position: vec2<f32>) -> vec4<f32> {
-    let device_position = position / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let device_position = (position - globals.origin) / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     return vec4<f32>(device_position, 0.0, 1.0);
 }
 
@@ -274,7 +281,7 @@ fn transformed_vertex(unit_vertex: vec2<f32>, bounds: Bounds, content_mask: Boun
 fn to_clip_position_projective(local: vec2<f32>, transform: TransformationMatrix) -> vec4<f32> {
     let device = transpose(transform.rotation_scale) * local + transform.translation;
     let w = dot(transform.perspective, local) + transform.w;
-    let clip = device / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) * w;
+    let clip = (device - globals.origin * w) / globals.viewport_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0) * w;
     return vec4<f32>(clip, 0.0, w);
 }
 
@@ -965,20 +972,20 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     }
     if ((input.quad_id & UNSHAPED_PRIMITIVE_FLAG) != 0u) {
         let background = quad_background(input, input.background_params,
-            Bounds(input.bounds.xy, input.bounds.zw), input.position.xy);
+            Bounds(input.bounds.xy, input.bounds.zw), device_xy(input.position));
         return blend_color(background, 1.0);
     }
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
-    var position = shading_position(input.quad_id, input.position.xy, input.local_position);
+    var position = shading_position(input.quad_id, device_xy(input.position), input.local_position);
     var bounds = input.bounds;
     var corner_radii = input.corner_radii;
     var border_widths = input.border_widths;
     var bg_params = input.background_params;
     if ((input.quad_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
         let scale = projective_scale(input.projection_matrix, input.projection_row,
-            input.position.xy, position, rounded_rect_normal(position, bounds, corner_radii));
+            device_xy(input.position), position, rounded_rect_normal(position, bounds, corner_radii));
         position *= scale;
         bounds *= scale;
         corner_radii *= scale;
@@ -1575,7 +1582,7 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
-    let position = shading_position(input.shadow_id, input.position.xy, input.local_position);
+    let position = shading_position(input.shadow_id, device_xy(input.position), input.local_position);
     var shadow: Shadow;
     shadow.blur_radius = input.blur_radius_and_inset.x;
     shadow.inset = u32(input.blur_radius_and_inset.y);
@@ -1589,7 +1596,7 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         var distance = quad_sdf(position, shadow.shape_bounds, shadow.shape_corner_radii);
         if ((input.shadow_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
             distance *= projective_scale(input.projection_matrix, input.projection_row,
-                input.position.xy, position, rounded_rect_normal(position, input.shape_bounds,
+                device_xy(input.position), position, rounded_rect_normal(position, input.shape_bounds,
                 input.shape_corner_radii));
         }
         alpha = saturate(0.5 - distance);
@@ -1607,7 +1614,7 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         var element_distance = quad_sdf(position, shadow.bounds, shadow.corner_radii);
         if ((input.shadow_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
             element_distance *= projective_scale(input.projection_matrix, input.projection_row,
-                input.position.xy, position, rounded_rect_normal(position, input.bounds,
+                device_xy(input.position), position, rounded_rect_normal(position, input.bounds,
                 input.corner_radii));
         }
         alpha *= saturate(0.5 - element_distance);
@@ -1764,7 +1771,7 @@ fn path_coverage(winding: vec2<f32>, weight: vec2<f32>, even_odd: u32) -> f32 {
 
 @fragment
 fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
-    let center = floor(input.position.xy) + 0.5;
+    let center = floor(device_xy(input.position)) + 0.5;
     if (input.background_tag == 0u
         && (any(center < input.curve_box.xy) || any(center > input.curve_box.zw))) {
         return blend_color(input.background_color0, 1.0);
@@ -1806,7 +1813,7 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
 
     let prepared = PreparedBackground(input.background_color0, input.background_color1,
         input.background_tag);
-    let color = background_color(prepared, paint.color, paint.bounds, input.position.xy);
+    let color = background_color(prepared, paint.color, paint.bounds, device_xy(input.position));
     return blend_color(color, coverage);
 }
 
@@ -1894,12 +1901,12 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     if (is_clipped(input.clip_distances)) {
         return vec4<f32>(0.0);
     }
-    var position = shading_position(input.underline_id, input.position.xy, input.local_position);
+    var position = shading_position(input.underline_id, device_xy(input.position), input.local_position);
     var bounds = input.bounds;
     var thicknesses = input.thicknesses;
     if ((input.underline_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
         let scale = projective_scale(input.projection_matrix, input.projection_row,
-            input.position.xy, position, vec2<f32>(0.0, 1.0));
+            device_xy(input.position), position, vec2<f32>(0.0, 1.0));
         position *= scale;
         bounds *= scale;
         thicknesses *= scale;
@@ -2111,12 +2118,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     if (input.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
-    var position = shading_position(input.sprite_id, input.position.xy, input.local_position);
+    var position = shading_position(input.sprite_id, device_xy(input.position), input.local_position);
     var bounds = input.bounds;
     var corner_radii = input.corner_radii;
     if ((input.sprite_id & PROJECTIVE_PRIMITIVE_FLAG) != 0u) {
         let scale = projective_scale(input.projection_matrix, input.projection_row,
-            input.position.xy, position, rounded_rect_normal(position, bounds, corner_radii));
+            device_xy(input.position), position, rounded_rect_normal(position, bounds, corner_radii));
         position *= scale;
         bounds *= scale;
         corner_radii *= scale;
