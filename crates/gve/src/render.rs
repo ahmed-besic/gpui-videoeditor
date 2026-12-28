@@ -1,9 +1,10 @@
 //! Headless GPUI rendering: single-worker loop that reads frame N back while the GPU draws N+1,
-//! zero-copy AVX2/NEON BGRA->YUV420p conversion, async writer thread, and atomic temp outputs.
+//! BGRA->YUV420p conversion on the GPU (or AVX2/NEON from the mapped frame, next to a software
+//! GPU), async writer thread, and atomic temp outputs.
 //! Once a frame has audio nodes, the mix is made and encoded alongside; it's muxed in at the end.
 
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     fs::{self, File},
     io::{self, BufWriter, Write},
     ops::Range,
@@ -367,6 +368,11 @@ pub struct Renderer {
     /// The last frame was a motion-blurred one, so it isn't what the root's tree draws.
     blurred: bool,
     software: bool,
+    /// Whether the GPU converts frames to yuv420p. A software GPU could, but slower than
+    /// `bgra_to_yuv420p`.
+    packs_yuv: bool,
+    /// Makes the GPU convert the frames submitted while it's set.
+    pack_yuv: Rc<Cell<bool>>,
     /// Motion blur's running sums, kept to reuse their memory.
     sums: Accumulator,
     pub timings: Timings,
@@ -448,15 +454,20 @@ impl Renderer {
             assets::SANS,
             named_only,
         ));
-        // Set when the window opens and its renderer is made: its name, and whether it's software.
+        // Set when the window opens and its renderer is made: its name, whether it's software, and
+        // whether it converts frames.
         let adapter = Rc::new(OnceCell::new());
+        let pack_yuv = Rc::new(Cell::new(false));
         let mut cx = if gpu {
-            let adapter = adapter.clone();
+            let (adapter, pack_yuv) = (adapter.clone(), pack_yuv.clone());
             HeadlessAppContext::with_platform(text_system, Arc::new(()), move || {
                 let renderer = WgpuHeadlessRenderer::new()?;
                 let info = renderer.adapter_info();
                 let name = format!("{} ({:?})", info.name, info.backend);
-                let _ = adapter.set((name, info.device_type == DeviceType::Cpu));
+                let software = info.device_type == DeviceType::Cpu;
+                let packs = !software && renderer.can_pack_yuv420p(meta.width, meta.height);
+                let _ = adapter.set((name, software, packs));
+                let renderer = renderer.with_yuv420p_readback(pack_yuv.clone());
                 Ok(Some(Box::new(if transparent {
                     renderer.with_transparent_background()
                 } else {
@@ -492,7 +503,8 @@ impl Renderer {
         let window = window.into();
         // The test window defaults to a 2x display; one logical pixel must be one video pixel.
         cx.simulate_window_scale_factor_change(window, 1.0);
-        let (gpu, software) = adapter.get().cloned().unwrap_or((String::new(), true));
+        let (gpu, software, packs_yuv) =
+            (adapter.get().cloned()).unwrap_or((String::new(), true, false));
         let (svg_paths, svg_route) = svg_route(software);
         cx.update(|cx| cx.global_mut::<Assets>().svg_paths = svg_paths);
         Ok(Self {
@@ -503,6 +515,8 @@ impl Renderer {
             scale: 1.0,
             blurred: false,
             software,
+            packs_yuv,
+            pack_yuv,
             sums: Accumulator::default(),
             timings: Timings {
                 gpu,
@@ -647,7 +661,7 @@ impl Renderer {
     ) -> Result<(u32, u32)> {
         let runs = match <[_; 1]>::try_from(exposure) {
             Ok([(tree, _)]) => {
-                self.submit_frame(tree)?;
+                self.submit_frame(tree, pipe)?;
                 return self.read_submitted(pipe, dst);
             }
             Err(runs) => runs,
@@ -702,12 +716,20 @@ impl Renderer {
         })
     }
 
-    /// Draws `tree` and starts reading it back without waiting for the GPU. Up to two frames can
-    /// be in flight; `read_submitted` collects them in order.
-    fn submit_frame(&mut self, tree: Node) -> Result<()> {
+    /// Whether the GPU converts sharp frames to `pipe`.
+    fn packs(&self, pipe: PixelPipe) -> bool {
+        self.packs_yuv && pipe == PixelPipe::Yuv420p
+    }
+
+    /// Draws `tree` and starts reading it back as `pipe` without waiting for the GPU. Up to two
+    /// frames can be in flight; `read_submitted` collects them in order.
+    fn submit_frame(&mut self, tree: Node, pipe: PixelPipe) -> Result<()> {
         self.timings.frames += 1;
         self.blurred = false;
-        self.submit(tree)
+        self.pack_yuv.set(self.packs(pipe));
+        let submitted = self.submit(tree);
+        self.pack_yuv.set(false);
+        submitted
     }
 
     fn submit(&mut self, tree: Node) -> Result<()> {
@@ -720,10 +742,16 @@ impl Renderer {
         Ok(())
     }
 
-    /// Waits for the oldest frame passed to `submit_frame` and converts it into `dst` as `pipe`.
+    /// Waits for the oldest frame passed to `submit_frame`, with the same `pipe`, and puts it in
+    /// `dst`.
     fn read_submitted(&mut self, pipe: PixelPipe, dst: &mut Vec<u8>) -> Result<(u32, u32)> {
-        self.read(|mapped, width, height, stride, is_rgba| {
-            convert(pipe, mapped, width, height, stride, is_rgba, dst)
+        let packed = self.packs(pipe);
+        self.read(|mapped, width, height, stride, is_rgba| match packed {
+            true => {
+                dst.clear();
+                dst.extend_from_slice(mapped);
+            }
+            false => convert(pipe, mapped, width, height, stride, is_rgba, dst),
         })
     }
 
@@ -1253,7 +1281,7 @@ pub fn render_video(
                     spare = Some(buf);
                 }
                 Ok([(tree, _)]) => {
-                    renderer.submit_frame(tree)?;
+                    renderer.submit_frame(tree, pipe)?;
                     if let Some(previous) = in_flight.replace(buf) {
                         sent = send_submitted(&mut renderer, previous)?;
                     }
@@ -2185,6 +2213,32 @@ mod tests {
         let blurred = renderer.render_exposure(exposure).unwrap();
 
         assert!(sharp.as_bytes() == blurred.as_bytes());
+    }
+
+    #[test]
+    fn should_convert_frames_on_the_gpu_exactly_as_on_the_cpu() {
+        // Given every kind of color a gradient makes
+        let source = format!(
+            r#"{META}
+            export default function Video() {{
+              return <div class="absolute inset-0 bg-linear-to-r from-rose-500 via-lime-300 to-blue-700">
+                <div class="absolute inset-0 bg-linear-to-b from-transparent to-black" />
+              </div>
+            }}"#
+        );
+        let scene = scene("gpu-yuv", &source);
+        let frame = |on_gpu| {
+            let mut renderer = Renderer::new(scene.meta, &std::env::temp_dir(), false).unwrap();
+            renderer.packs_yuv = on_gpu;
+            let mut planes = Vec::new();
+            let exposure = exposure(&scene, 0., None).unwrap();
+            renderer
+                .render_frame_into(exposure, PixelPipe::Yuv420p, &mut planes)
+                .unwrap();
+            planes
+        };
+        // When the GPU converts it, software or not. Then no byte differs.
+        assert!(frame(true) == frame(false));
     }
 
     #[test]

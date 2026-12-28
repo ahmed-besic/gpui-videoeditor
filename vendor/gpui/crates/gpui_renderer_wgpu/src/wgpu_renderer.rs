@@ -3600,7 +3600,72 @@ struct HeadlessReadbackBuffer {
     buffer: wgpu::Buffer,
     width: u32,
     height: u32,
+    /// yuv420p planes instead of BGRA rows.
+    yuv420p: bool,
     padded_bytes_per_row: u32,
+}
+
+/// Converts the render target to yuv420p in a compute pass.
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+struct Yuv420pPacker {
+    pipeline: wgpu::ComputePipeline,
+    planes: wgpu::Buffer,
+    /// The render target and `planes`.
+    bindings: wgpu::BindGroup,
+    target: wgpu::Texture,
+}
+
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+impl Yuv420pPacker {
+    fn new(device: &wgpu::Device, target: &HeadlessRenderTarget) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader_yuv420p.wgsl"));
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("yuv420p"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("pack"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let planes = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("yuv420p_planes"),
+            size: u64::from(target.texture.width()) * u64::from(target.texture.height()) * 3 / 2,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("yuv420p"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: planes.as_entire_binding(),
+                },
+            ],
+        });
+        Self {
+            pipeline,
+            planes,
+            bindings,
+            target: target.texture.clone(),
+        }
+    }
+
+    /// Converts the target and copies its planes to `readback`.
+    fn pack(&self, encoder: &mut wgpu::CommandEncoder, readback: &wgpu::Buffer) {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bindings, &[]);
+        // 8x8 invocations of 8x2 pixels each.
+        let (width, height) = (self.target.width(), self.target.height());
+        pass.dispatch_workgroups(width.div_ceil(64), height.div_ceil(16), 1);
+        drop(pass);
+        encoder.copy_buffer_to_buffer(&self.planes, 0, readback, 0, self.planes.size());
+    }
 }
 
 /// A frame copied into `readback_buffers[slot]` whose mapping hasn't been read yet.
@@ -3622,6 +3687,9 @@ pub struct WgpuHeadlessRenderer {
     pending_readbacks: std::collections::VecDeque<PendingReadback>,
     /// What each frame starts from: opaque black, or transparent with `with_transparent_background`.
     background: wgpu::Color,
+    /// While set, submitted frames are read back as yuv420p; see `with_yuv420p_readback`.
+    reads_yuv420p: std::rc::Rc<std::cell::Cell<bool>>,
+    yuv420p: Option<Yuv420pPacker>,
     observed_error_generation: u64,
     /// `None` when the device supports neither timestamp nor pipeline statistics queries.
     #[cfg(feature = "bench-support")]
@@ -3864,6 +3932,8 @@ impl WgpuHeadlessRenderer {
             readback_buffers: [None, None],
             pending_readbacks: std::collections::VecDeque::new(),
             background: wgpu::Color::BLACK,
+            reads_yuv420p: Default::default(),
+            yuv420p: None,
             observed_error_generation,
             #[cfg(feature = "bench-support")]
             gpu_frame_profiler,
@@ -3877,6 +3947,24 @@ impl WgpuHeadlessRenderer {
         self
     }
 
+    /// While `when` is set, submitted frames are read back as BT.709 limited-range yuv420p
+    /// instead of BGRA: the three planes in a row, unpadded, for frames `can_pack_yuv420p`
+    /// allows. The GPU converts them, and there's less than half as much to read.
+    pub fn with_yuv420p_readback(mut self, when: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        self.reads_yuv420p = when;
+        self
+    }
+
+    /// Whether the GPU can convert frames this size: it needs compute shaders, whole words of
+    /// chroma in each row, and an even height.
+    pub fn can_pack_yuv420p(&self, width: u32, height: u32) -> bool {
+        let limits = self.core.resources().device.limits();
+        limits.max_compute_workgroups_per_dimension > 0
+            && width.is_multiple_of(8)
+            && height.is_multiple_of(2)
+            && u64::from(width) * u64::from(height) * 3 / 2 <= limits.max_storage_buffer_binding_size
+    }
+
     /// The GPU adapter this renderer draws with: its name, backend, device type and driver.
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.context.adapter.get_info()
@@ -3887,21 +3975,27 @@ impl WgpuHeadlessRenderer {
         slot: usize,
         width: u32,
         height: u32,
+        yuv420p: bool,
     ) -> anyhow::Result<()> {
         if self.readback_buffers[slot]
             .as_ref()
-            .is_some_and(|rb| rb.width == width && rb.height == height)
+            .is_some_and(|rb| (rb.width, rb.height, rb.yuv420p) == (width, height, yuv420p))
         {
             return Ok(());
         }
         let bytes_per_row = width
             .checked_mul(4)
             .ok_or_else(|| anyhow::anyhow!("Headless render target row size overflowed"))?;
-        let padded_bytes_per_row = bytes_per_row
-            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            .ok_or_else(|| anyhow::anyhow!("Headless padded row size overflowed"))?;
+        let padded_bytes_per_row = if yuv420p {
+            width
+        } else {
+            bytes_per_row
+                .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                .ok_or_else(|| anyhow::anyhow!("Headless padded row size overflowed"))?
+        };
         let buffer_size = u64::from(padded_bytes_per_row)
             .checked_mul(u64::from(height))
+            .map(|size| if yuv420p { size * 3 / 2 } else { size })
             .ok_or_else(|| anyhow::anyhow!("Headless readback buffer size overflowed"))?;
         anyhow::ensure!(
             buffer_size <= self.core.resources.device.limits().max_buffer_size,
@@ -3922,6 +4016,7 @@ impl WgpuHeadlessRenderer {
             buffer,
             width,
             height,
+            yuv420p,
             padded_bytes_per_row,
         });
         Ok(())
@@ -3961,7 +4056,9 @@ impl WgpuHeadlessRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.core.target_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -4068,7 +4165,12 @@ impl WgpuHeadlessRenderer {
                 target.view.clone(),
             )
         };
-        self.ensure_readback_buffer(slot, width, height)?;
+        let yuv420p = self.reads_yuv420p.get();
+        self.ensure_readback_buffer(slot, width, height, yuv420p)?;
+        if yuv420p && self.yuv420p.as_ref().is_none_or(|y| y.target != texture) {
+            let target = self.render_target.as_ref();
+            self.yuv420p = target.map(|t| Yuv420pPacker::new(&self.core.resources().device, t));
+        }
 
         let mut encoder =
             self.core
@@ -4077,27 +4179,31 @@ impl WgpuHeadlessRenderer {
         let readback = self.readback_buffers[slot]
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless readback buffer was not created"))?;
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback.buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(readback.padded_bytes_per_row),
-                    rows_per_image: Some(height),
+        if let Some(packer) = self.yuv420p.as_ref().filter(|_| yuv420p) {
+            packer.pack(&mut encoder, &readback.buffer);
+        } else {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(readback.padded_bytes_per_row),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let submission = self
             .core
             .resources
