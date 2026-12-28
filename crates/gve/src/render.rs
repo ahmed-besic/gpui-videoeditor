@@ -41,7 +41,8 @@ const WRITE_QUEUE_BUFFERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
-    /// Fast preview encoding (`ultrafast`, CRF 23).
+    /// The whole video as soon as possible, for judging everything but its pixels: smaller, with
+    /// fewer frames and no motion blur (`DRAFT_SIDE`, `DRAFT_FPS`; `ultrafast`, CRF 23).
     Draft,
     /// Default balanced encoding (`veryfast` with a coarse motion search, CRF 18).
     Standard,
@@ -62,6 +63,12 @@ impl Quality {
         }
     }
 }
+
+/// The most a draft draws: pixels on its shorter side (layout doesn't depend on them), and frames
+/// a second, fewer where drawing them is slow.
+const DRAFT_SIDE: f32 = 540.;
+const DRAFT_FPS: f64 = 30.;
+const DRAFT_FPS_SOFTWARE: f64 = 20.;
 
 /// x264's presets, fastest first.
 #[rustfmt::skip]
@@ -277,6 +284,17 @@ enum PixelPipe {
     Bgra,
     /// BGRA with straight alpha, from a transparent render's premultiplied pixels.
     StraightBgra,
+}
+
+impl PixelPipe {
+    /// What it keeps of a frame drawn at this size: yuv420p needs even sides, so a draft of an
+    /// odd size loses its last row or column.
+    fn frame_size(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Yuv420p => (width & !1, height & !1),
+            Self::Bgra | Self::StraightBgra => (width, height),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -652,7 +670,7 @@ impl Renderer {
         BgraImage::from_bgra(width, height, pixels)
     }
 
-    /// Rasterizes later frames at `scale` times the video size (Studio's smaller previews).
+    /// Rasterizes later frames at `scale` times the video size (Studio's smaller previews, drafts).
     /// Layout stays in video pixels; 1.0, the default, is the exported frame.
     pub fn set_scale(&mut self, scale: f32) {
         if self.scale == scale {
@@ -894,7 +912,10 @@ fn convert(
     dst: &mut Vec<u8>,
 ) {
     match pipe {
-        PixelPipe::Yuv420p => bgra_to_yuv420p(src, width, height, stride, is_rgba, dst),
+        PixelPipe::Yuv420p => {
+            let (width, height) = pipe.frame_size(width, height);
+            bgra_to_yuv420p(src, width, height, stride, is_rgba, dst)
+        }
         PixelPipe::Bgra => copy_bgra_unpadded(src, width, height, stride, is_rgba, dst),
         PixelPipe::StraightBgra => {
             copy_bgra_unpadded(src, width, height, stride, is_rgba, dst);
@@ -1278,7 +1299,8 @@ pub fn render_video(
 ) -> Result<Timings> {
     let scene = Scene::load(scene_path)?;
     let meta = scene.meta;
-    let blur = MotionBlur::choose(meta.motion_blur, config.blur)?;
+    let draft = config.quality == Quality::Draft;
+    let blur = MotionBlur::choose(meta.motion_blur.filter(|_| !draft), config.blur)?;
     let frames = validate_range(range, meta.total_frames())?;
     config.format.check_output(out)?;
     let audio_problem = config.format.audio_problem(out);
@@ -1286,16 +1308,38 @@ pub fn render_video(
     if pipe == PixelPipe::Yuv420p {
         check_even_size(meta)?;
     }
-    let buf_len = frame_byte_len(meta, pipe);
+
+    let project = project_dir(scene_path);
+    let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
+    // The video as it's written: a draft's is smaller, with fewer frames.
+    let mut video = meta;
+    if draft {
+        let scale = (DRAFT_SIDE / meta.width.min(meta.height) as f32).min(1.);
+        renderer.set_scale(scale);
+        let [width, height] =
+            [meta.width, meta.height].map(|side| (side as f32 * scale).round() as u32);
+        (video.width, video.height) = pipe.frame_size(width, height);
+        // The GPU converts blocks of 8x2 pixels; a portrait draft is 540 wide.
+        renderer.packs_yuv &= width.is_multiple_of(8) && height.is_multiple_of(2);
+        video.fps = meta.fps.min(match renderer.software {
+            true => DRAFT_FPS_SOFTWARE,
+            false => DRAFT_FPS,
+        });
+        // Clips are decoded no larger than they're drawn.
+        let canvas = size(video.width as f32, video.height as f32);
+        renderer
+            .cx
+            .update(|cx| cx.global_mut::<Assets>().set_canvas(canvas));
+    }
+    // How far apart the frames drawn are, in the scene's frames.
+    let step = meta.fps / video.fps;
+    let buf_len = frame_byte_len(video, pipe);
 
     let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
     for _ in 0..WRITE_QUEUE_BUFFERS {
         let _ = free_tx.send(vec![0u8; buf_len]);
     }
     let (done_tx, done_rx) = mpsc::channel::<WriterMsg>();
-
-    let project = project_dir(scene_path);
-    let mut renderer = Renderer::new(meta, project, config.format.transparent())?;
 
     let (out_path, start) = (out.to_owned(), frames.start);
     let (vendor, software) = (renderer.vendor, renderer.software);
@@ -1305,9 +1349,9 @@ pub fn render_video(
             // Found out here, while the first frames draw.
             let gpu_encoder = config
                 .gpu_encoder(vendor)
-                .filter(|args| encodes(args, meta));
+                .filter(|args| encodes(args, video));
             let encoder = gpu_encoder.as_deref();
-            let mut sink = FrameSink::open(meta, config, &out_path, start, software, encoder)?;
+            let mut sink = FrameSink::open(video, config, &out_path, start, software, encoder)?;
             let mut pipe_write = Duration::ZERO;
             let mut last = Vec::new();
             while let Ok(msg) = done_rx.recv() {
@@ -1346,15 +1390,16 @@ pub fn render_video(
         };
         // The buffer a repeated frame didn't need.
         let mut spare = None;
-        for index in frames.clone() {
+        let count = (f64::from(frames.end - frames.start) / step - 1e-6).ceil() as u32;
+        for offset in (0..count).map(|i| f64::from(i) * step) {
             let Some(mut buf) = spare.take().or_else(|| free_rx.recv().ok()) else {
                 // Writer exited early (likely a pipe error); break so we surface its error.
                 break;
             };
             let start = Instant::now();
-            let exposure = exposure(&scene, f64::from(index) / meta.fps, blur)?;
+            let exposure = exposure(&scene, (f64::from(frames.start) + offset) / meta.fps, blur)?;
             // The first subframe is at the frame's time.
-            media::collect_audio(&exposure[0].0, index - frames.start, project, &mut events)?;
+            media::collect_audio(&exposure[0].0, offset as u32, project, &mut events)?;
             renderer.timings.js += start.elapsed();
             let mut sent = true;
             match <[_; 1]>::try_from(exposure) {
@@ -1416,7 +1461,7 @@ pub fn render_video(
 
     render_result?;
     (renderer.timings.pipe_write, renderer.timings.gpu_encoder) = writer_res?;
-    renderer.timings.size = (meta.width, meta.height);
+    renderer.timings.size = (video.width, video.height);
     renderer.timings.svg = renderer.cx.update(|cx| cx.global::<Assets>().svg_stats);
     Ok(renderer.timings)
 }

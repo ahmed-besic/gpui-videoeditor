@@ -45,8 +45,9 @@ const USAGE: &str = "usage:
 
   Every command takes --json for machine-readable output on stdout, and --help.
   --range takes frame numbers, or seconds with a unit (2s..4s: frames from 2 s up to 4 s).
-  mp4's --quality sets its x264 settings; --preset (an x264 preset: ultrafast…veryslow, placebo)
-  overrides the quality's preset (veryfast), slower for smaller files at the same quality.
+  --quality draft is a quick look at the whole video: 540p, at most 30 fps, no motion blur. The
+  others set mp4's x264 settings; --preset (an x264 preset: ultrafast…veryslow, placebo) overrides
+  the quality's preset (veryfast), slower for smaller files at the same quality.
   An Intel GPU encodes mp4s itself on Linux if it can (drafts and --preset use x264); --encoder
   cpu always uses x264, --encoder gpu also tries NVIDIA's and AMD's encoders, and drafts.
   mov-prores4444, webm-vp9-alpha, png-seq and gif have alpha: what the scene doesn't paint is
@@ -126,7 +127,9 @@ const HELP: &[(&str, &str)] = &[
 
   -o FILE             the file to write (default: out.mp4, or out with the format's extension)
   --range A..B        only frames A up to, not including, B; with a unit, seconds (2s..4s)
-  --quality Q         mp4's x264 settings: draft (fastest), standard (default), high or lossless
+  --quality Q         draft: a quick look at the whole video, laid out the same but 540p, at most
+                      30 fps (20 without a GPU) and without motion blur; or mp4's x264 settings:
+                      standard (default), high or lossless
   --preset NAME       mp4's x264 preset (ultrafast…veryslow, placebo) instead of the quality's;
                       slower makes a smaller file at the same quality
   --encoder cpu|gpu   who encodes an mp4: x264, or the GPU if it can (default: Intel GPUs on
