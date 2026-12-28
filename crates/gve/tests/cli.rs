@@ -1106,6 +1106,127 @@ fn a_moved_or_faded_svg_draws_the_same_pixels_in_cells_as_in_one_piece() {
 }
 
 #[test]
+fn slow_movement_shows_every_step_between_two_pixels() {
+    let dir = TempDir::new("slow-movement");
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255; 4]))
+        .save(dir.0.join("white.png"))
+        .unwrap();
+    // White, 40px apart, moving down by a tenth of a pixel per frame.
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 60, fps: 10, duration: 1.1 }
+           const at = "absolute top-[20px] w-[30px] h-[20px]"
+           export default ({ t }: { t: number }) => <div class="size-full bg-black">
+             <div class={`${at} left-[0px] bg-white`} style={{ y: t }} />
+             <div class={`${at} left-[40px] bg-white rounded-lg`} style={{ y: t }} />
+             <div class={`${at} left-[80px] border-4 border-white`} style={{ y: t }} />
+             <div class={`${at} left-[120px]`} style={{ y: t }}><div class="size-full bg-linear-to-r from-white to-white" /></div>
+             <img src="white.png" class={`${at} left-[160px]`} style={{ y: t }} />
+             <svg viewBox="0 0 30 20" class={`${at} left-[200px]`} style={{ y: t }}><rect width="30" height="20" fill="white" /></svg>
+           </div>"#,
+    );
+    let out = dir.0.join("out.bgra");
+    // SVGs as rasters, and as GPU paths.
+    for svg_gpu in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", svg_gpu)
+            .args(["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frames = fs::read(&out).unwrap();
+        for (i, name) in ["box", "rounded", "border", "gradient", "image", "svg"].iter().enumerate() {
+            for frame in 0..=10_usize {
+                let row = |y| f64::from(frames[((frame * 60 + y) * 320 + i * 40 + 15) * 4]);
+                let moved = frame as f64 / 10.;
+                let expected = [255. * (1. - moved), 255. * moved];
+                let edges = [row(20), row(40)];
+                let near = edges.iter().zip(expected).all(|(a, b)| (a - b).abs() < 6.);
+                assert!(
+                    near,
+                    "{name} (GVE_SVG_GPU={svg_gpu}) {moved}px down: its top and bottom edges are \
+                     {edges:?}, not {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn what_moves_together_moves_as_one_picture() {
+    let dir = TempDir::new("one-picture");
+    // Half a pixel down and right: every edge covers half of the pixels it crosses.
+    let scene = dir.scene(
+        r#"export const meta = { width: 400, height: 120, fps: 10, duration: 0.1 }
+           const half = { x: 0.5, y: 0.5 }
+           export default () => <div class="size-full bg-black">
+             <div class="absolute left-[20px] top-[20px] flex" style={half}>
+               <div class="w-[30px] h-[60px] bg-[#00ff00]" /><div class="w-[30px] h-[60px] bg-[#00ff00]" />
+             </div>
+             <div class="absolute left-[120px] top-[20px] w-[80px] h-[60px] border-8 border-[#0000ff] bg-white" style={half} />
+             <div class="absolute left-[230px] top-[20px] size-[60px] overflow-hidden" style={half}>
+               <div class="absolute -left-[20px] -top-[20px] size-[200px] bg-white" />
+             </div>
+             <div class="absolute left-[320px] top-[20px] size-[60px] bg-white" style={{ ...half, opacity: 0.5 }}>
+               <div class="m-4 size-[20px] bg-[#ff0000]" />
+             </div>
+           </div>"#,
+    );
+    let out = dir.0.join("out.bgra");
+    let output = gve(&["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frame = fs::read(&out).unwrap();
+    for (what, x, y, [r, g, b]) in [
+        ("where two boxes touch", 50, 50, [0, 255, 0]),
+        ("a border's outer edge, without the white inside it", 160, 20, [0, 0, 128]),
+        ("the edge overflow-hidden cuts", 260, 20, [128, 128, 128]),
+        ("a faded box's edge", 370, 20, [64, 64, 64]),
+        ("in a faded box", 370, 40, [128, 128, 128]),
+        ("a box in a faded box", 346, 46, [128, 0, 0]),
+    ] {
+        let pixel = &frame[(y * 400 + x) * 4..][..3];
+        let near = pixel.iter().zip([b, g, r]).all(|(a, b): (&u8, u8)| a.abs_diff(b) <= 2);
+        assert!(near, "{what}: {pixel:?} (BGR), not {:?}", [b, g, r]);
+    }
+}
+
+#[test]
+fn letters_move_by_fractions_and_percentages_center_on_whole_pixels() {
+    let dir = TempDir::new("fractions");
+    // Down by a fifth and four fifths of a pixel.
+    let scene = dir.scene(
+        r#"export const meta = { width: 320, height: 100, fps: 10, duration: 0.2 }
+           export default ({ frame }: { frame: number }) => {
+             const y = frame === 0 ? 0.2 : 0.8
+             return <div class="size-full bg-black text-white">
+               <p class="absolute left-[20px] top-[20px] text-[40px] leading-[50px] font-bold" style={{ y }}>H</p>
+               <div class="absolute left-[150px] top-[50px] size-[41px] bg-white" style={{ x: "-50%", y: "-50%" }} />
+               <div class="absolute left-[210px] top-[50px] size-[41px] bg-white" style={{ x: "-50%", y: "-50%", perspective: 800 }} />
+               <div class="absolute left-[280px] top-[40px] size-[20px]" style={{ scale: 2 }}>
+                 <div class="size-[10px] bg-white" style={{ y: `${y * 5}%` }} />
+               </div>
+             </div>
+           }"#,
+    );
+    let out = dir.0.join("out.bgra");
+    let output = gve(&["render", &scene, "--format", "raw", "-o", out.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frames = fs::read(&out).unwrap();
+    // The top and bottom pixels of what's white at `x`.
+    let edges = |frame: usize, x: usize| {
+        let column = (0..100).map(|y| frames[((frame * 100 + y) * 320 + x) * 4]);
+        let white: Vec<_> = column.filter(|v| *v > 0).collect();
+        [white[0], white[white.len() - 1]]
+    };
+    let (stem, centered, in_3d, in_scaled) = (27, 150, 210, 275);
+    for x in [stem, in_scaled] {
+        let ([top, bottom], [later_top, later_bottom]) = (edges(0, x), edges(1, x));
+        assert!(top > later_top && bottom < later_bottom, "at x {x}: {:?} {:?}", edges(0, x), edges(1, x));
+    }
+    assert_eq!([edges(0, centered), edges(1, centered)], [[255; 2]; 2]);
+    assert_eq!([edges(0, in_3d), edges(1, in_3d)], [[255; 2]; 2]);
+}
+
+#[test]
 fn a_static_svg_with_a_fractional_size_is_not_drawn_again_as_it_moves() {
     let dir = TempDir::new("svg-moves");
     // 40.5px high in its box, so moving it changes how many pixels high it lands.

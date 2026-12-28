@@ -8,9 +8,9 @@ use crate::{
     AbsoluteLength, Background, BorderStyle, Bounds, ContentMask, Corners, CornersRefinement,
     CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, IsZero as _, Length, Pixels, Point,
-    PointRefinement, Radians, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle,
-    TextAlign, TextRun, TransformationMatrix, TransformationMatrix3d, UnderlineStyle, black, phi,
-    point, px, relative, rems, size,
+    PointRefinement, Radians, Rgba, ScaledPixels, SharedString, Size, SizeRefinement,
+    StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, TransformationMatrix3d,
+    UnderlineStyle, black, phi, point, px, relative, rems, size,
 };
 use gpui_util::{canonical_float_bits, collections::FxHashSet};
 use refineable::Refineable;
@@ -299,6 +299,13 @@ pub struct Style {
     /// Fades this element and its children composited as one, like CSS `opacity`, rather than
     /// each on its own. Only the wgpu renderer draws the effect layers this needs.
     pub group_opacity: bool,
+
+    /// Where boxes in this element touch or are cut off, `translate` moves it as one picture,
+    /// drawn on whole pixels, by what's left of a pixel, rather than each part on its own: then
+    /// they show no seams, as at rest. Not for one that has a backdrop blur in it, or a child
+    /// with a blend mode: they would see only the picture. Only the wgpu renderer draws the
+    /// effect layers this needs.
+    pub moves_as_one: bool,
 
     /// Blurs what is behind this element within its rounded box, like CSS
     /// `backdrop-filter: blur()`: the Gaussian's standard deviation. Zero for none.
@@ -842,6 +849,34 @@ impl Style {
         transformation.translate(origin.scale(-scale_factor))
     }
 
+    /// How far to move an element, in device pixels, so that `translate` places it on whole ones
+    /// where it's a percentage: that centers it on a point, usually, and leaves it sharp there. A
+    /// length moves it by any fraction of a pixel. Only for a style that doesn't turn or scale it.
+    pub(crate) fn percentage_rounding(
+        &self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+    ) -> Point<ScaledPixels> {
+        let turns = [self.rotate, self.rotate_x, self.rotate_y, self.rotate_z];
+        if turns.iter().any(|turn| turn.0 != 0.)
+            || self.scale != size(1., 1.)
+            || self.translate_z != Pixels::ZERO
+        {
+            return Point::default();
+        }
+        let rounding = |length: DefiniteLength, side: Pixels| match length {
+            DefiniteLength::Fraction(fraction) => {
+                let length = side.0 * fraction * scale_factor;
+                ScaledPixels(length.round() - length)
+            }
+            DefiniteLength::Absolute(_) => ScaledPixels(0.),
+        };
+        point(
+            rounding(self.translate.x, bounds.size.width),
+            rounding(self.translate.y, bounds.size.height),
+        )
+    }
+
     /// Whether this style places an element in 3D: it turns or moves it out of its plane, or
     /// sets up a 3D space for its children.
     pub fn is_3d(&self) -> bool {
@@ -986,6 +1021,7 @@ impl Default for Style {
             mouse_cursor: None,
             opacity: None,
             group_opacity: false,
+            moves_as_one: false,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,
             color_filter: ColorFilter::default(),

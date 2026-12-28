@@ -1881,6 +1881,8 @@ pub struct Interactivity {
     /// was created for the interactive element.
     pub hovered: Option<bool>,
     pub(crate) tooltip_id: Option<TooltipId>,
+    /// Whether its boxes, as of this frame's prepaint, need it to move as one picture.
+    pub(super) has_seams: bool,
     pub(super) uniform_scroll_max_y: Option<PrecisePixels>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
@@ -2127,7 +2129,9 @@ impl Interactivity {
                 }
 
                 let transformation = window.style_transformation(&style, bounds);
-                window.with_element_transformation(transformation, |window| {
+                let boxes_before = window.noted_boxes();
+                let result = window.with_element_transformation(transformation, |window| {
+                    style.note_boxes(bounds, window);
                     window.with_text_style(style.text_style().cloned(), |window| {
                         window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
@@ -2164,7 +2168,9 @@ impl Interactivity {
                             },
                         )
                     })
-                })
+                });
+                self.has_seams = style.moves_as_one && window.has_seams(boxes_before);
+                result
             },
         )
     }
@@ -2331,9 +2337,12 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
 
-                let transformation = window.style_transformation(&style, bounds);
+                let mut transformation = window.style_transformation(&style, bounds);
                 if transformation.hidden {
                     return ((), element_state);
+                }
+                if self.has_seams {
+                    transformation = transformation.as_one();
                 }
                 window.with_element_transformation(transformation, |window| {
                     window.with_element_opacity(style.opacity, |window| {

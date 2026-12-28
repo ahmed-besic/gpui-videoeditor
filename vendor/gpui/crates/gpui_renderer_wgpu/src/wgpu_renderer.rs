@@ -2349,7 +2349,10 @@ impl WgpuRendererCore {
                 perspective: [0., 0.],
                 w: 1.,
                 pad: 0.,
-                region_origin: region_origin.map(|side| side as f32),
+                region_origin: [
+                    region_origin[0] as f32 + layer.effect.offset.x.0,
+                    region_origin[1] as f32 + layer.effect.offset.y.0,
+                ],
                 region_size: region_size.map(|side| side as f32),
                 level_scale,
                 opacity: layer.effect.opacity,
@@ -4514,6 +4517,7 @@ mod tests {
                 color_filter: ColorFilter::default(),
                 blend_mode: BlendMode::Normal,
                 opacity: 0.5,
+                offset: gpui::Point::default(),
                 content_mask: ContentMask { bounds: clip },
             });
             scene.insert_primitive(solid_quad(60., 28., 8., 8., gpui::red()));
@@ -4558,6 +4562,7 @@ mod tests {
                 color_filter: ColorFilter::default(),
                 blend_mode: BlendMode::Normal,
                 opacity,
+                offset: gpui::Point::default(),
                 content_mask: target.content_mask,
             });
         };
@@ -4613,6 +4618,7 @@ mod tests {
                 color_filter: ColorFilter::default(),
                 blend_mode: BlendMode::Normal,
                 opacity: 0.9,
+                offset: gpui::Point::default(),
                 content_mask,
             });
         };
@@ -4661,6 +4667,7 @@ mod tests {
             color_filter: ColorFilter::default(),
             blend_mode: BlendMode::Normal,
             opacity: 1.,
+            offset: gpui::Point::default(),
             content_mask: ContentMask { bounds: target },
         });
         scene.finish();

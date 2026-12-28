@@ -248,7 +248,11 @@ impl Scene {
             return;
         };
         // A Gaussian is negligible past three standard deviations.
-        let bounds = painted.dilate(ScaledPixels((effect.blur_radius.0 * 3.).ceil()));
+        let mut reach = (effect.blur_radius.0 * 3.).ceil();
+        if effect.offset != Point::default() {
+            reach += 1.;
+        }
+        let bounds = painted.dilate(ScaledPixels(reach));
         let clipped_bounds = bounds.intersect(&effect.content_mask.bounds);
         if clipped_bounds.is_empty() {
             return;
@@ -1398,6 +1402,9 @@ pub struct LayerEffect {
     pub blend_mode: BlendMode,
     /// The opacity of the layer as a whole.
     pub opacity: f32,
+    /// How far the layer is moved, in device pixels: by a fraction of one, for content drawn on
+    /// whole pixels to show between them.
+    pub offset: Point<ScaledPixels>,
     /// Clips the layer after its effect, in device pixels.
     pub content_mask: ContentMask<ScaledPixels>,
 }
@@ -1406,6 +1413,7 @@ impl LayerEffect {
     /// Whether the layer is only faded and clipped.
     pub fn is_only_opacity(&self) -> bool {
         self.blur_radius.0 <= 0.
+            && self.offset == Point::default()
             && self.color_filter == ColorFilter::default()
             && self.blend_mode == BlendMode::Normal
     }
@@ -1848,6 +1856,7 @@ mod tests {
             color_filter: ColorFilter::default(),
             blend_mode: BlendMode::Normal,
             opacity: 0.5,
+            offset: Point::default(),
             content_mask: ContentMask { bounds: everywhere },
         });
         scene.insert_primitive(quad(5.));
@@ -1888,6 +1897,7 @@ mod tests {
                 color_filter: ColorFilter::default(),
                 blend_mode: BlendMode::Normal,
                 opacity: 0.5,
+                offset: Point::default(),
                 content_mask: ContentMask {
                     bounds: Bounds::from_corners(
                         point(ScaledPixels(0.), ScaledPixels(0.)),

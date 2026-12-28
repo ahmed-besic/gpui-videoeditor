@@ -19,8 +19,8 @@
 use std::{cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
-    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, Bounds,
-    ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
+    AbsoluteLength, AlignSelf, AnyElement, App, AvailableSpace, BackfaceVisibility, BlendMode,
+    Bounds, ContentMask, Corners, DefiniteLength, DevicePixels, Display, Div, Edges, ElementId,
     FlexDirection, FontFeatureTag, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, Length, MAX_SVG_RASTER_SIZE, MissingGlyph, Overflow,
     ParentElement as _, Pixels, Point, Position, Radians, Refineable as _, SharedString, Size,
@@ -45,6 +45,8 @@ pub struct Bridge<'a> {
     assets: &'a mut Assets,
     svg: SvgRenderer,
     probes: Option<Probes>,
+    /// How many elements built so far show what's behind them: a backdrop blur or a blend mode.
+    see_through: usize,
 }
 
 /// Where probed elements record their boxes during one draw.
@@ -408,6 +410,7 @@ impl<'a> Bridge<'a> {
             assets,
             svg,
             probes: None,
+            see_through: 0,
         }
     }
 
@@ -838,6 +841,7 @@ impl<'a> Bridge<'a> {
             style.text.letter_spacing = Some(spacing.into());
         }
 
+        let see_through = self.see_through;
         let mut children = Vec::new();
         let mut z_indices = Vec::new();
         let gradient_layer = gradient.is_some();
@@ -906,6 +910,17 @@ impl<'a> Bridge<'a> {
                 }
             },
             Kind::Audio { .. } => {}
+        }
+
+        if style.backdrop_blur.is_some_and(|radius| radius > px(0.)) {
+            self.see_through += 1;
+        }
+        style.moves_as_one = Some(self.see_through == see_through);
+        if style
+            .blend_mode
+            .is_some_and(|mode| mode != BlendMode::Normal)
+        {
+            self.see_through += 1;
         }
 
         let probe = self.probes.as_ref().and_then(|probes| {
@@ -1153,11 +1168,15 @@ impl gpui::Element for MediaContent {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) {
+        // An SVG's shapes are drawn between pixels as they are.
+        if !matches!(self.media, Media::Vector(_)) {
+            window.note_box(bounds);
+        }
     }
 
     fn paint(
@@ -1194,12 +1213,22 @@ impl gpui::Element for MediaContent {
                     Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
                 };
                 let snapped = snap(target);
+                let offset =
+                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
                 if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
                     let start = Instant::now();
                     // Like the raster, it shows only in both its viewport and the element's box
-                    // (object-fit cover and object-position can push it past the box).
+                    // (object-fit cover and object-position can push it past the box): in all
+                    // the pixels that touches, once moved, for the edges of what fills it.
+                    let shown = snap(target.intersect(&bounds)) + offset;
+                    let whole = |p: Point<Pixels>, round: fn(f32) -> f32| {
+                        p.map(|v| px(round((f32::from(v) * scale * 64.).round() / 64.) / scale))
+                    };
                     let mask = ContentMask {
-                        bounds: snap(target.intersect(&bounds)),
+                        bounds: Bounds::from_corners(
+                            whole(shown.origin, f32::floor) - offset,
+                            whole(shown.bottom_right(), f32::ceil) - offset,
+                        ),
                     };
                     window.with_content_mask(Some(mask), |window| {
                         for shape in shapes.iter() {
@@ -1222,11 +1251,13 @@ impl gpui::Element for MediaContent {
                 // In cells, if the whole raster shows and its pixels are the frame's own where
                 // it lands, once moved. While an SVG with a fractional size moves, that comes and
                 // goes: once in one piece, it stays so, rather than being drawn again each time.
-                let offset =
-                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
                 let landed = snap(target + offset);
                 let in_px = |v: DevicePixels| px(v.0 as f32 / scale);
-                let whole = landed == snap(target.intersect(&bounds) + offset)
+                let whole = moved
+                    .translation
+                    .iter()
+                    .all(|v| (v - v.round()).abs() < 1e-3)
+                    && landed == snap(target.intersect(&bounds) + offset)
                     && landed.size.map(|l| (f32::from(l) * scale).round() as i32)
                         == device.map(|l| l.0)
                     && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;
@@ -1396,11 +1427,12 @@ impl gpui::Element for GradientLayer {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) {
+        window.note_box(bounds);
     }
 
     fn paint(
