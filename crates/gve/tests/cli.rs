@@ -1223,6 +1223,7 @@ fn an_inline_svg_fits_its_box_by_preserve_aspect_ratio() {
         r#"class="w-[40px] h-[80px]""#,
         r#"width="40" height="80""#,
         r#"width="100%" height="80""#,
+        r#"width="80" height="40" class="w-[40px] h-[80px]""#,
     ];
     let mut svgs = String::new();
     for (row, size) in sizes.iter().enumerate() {
@@ -1240,7 +1241,7 @@ fn an_inline_svg_fits_its_box_by_preserve_aspect_ratio() {
         }
     }
     let scene = dir.scene(&format!(
-        r#"export const meta = {{ width: 370, height: 300, fps: 30, duration: 1 }}
+        r#"export const meta = {{ width: 370, height: 400, fps: 30, duration: 1 }}
            export default () => <div class="size-full bg-black">{svgs}</div>"#
     ));
     let out = dir.0.join("frame.png");
@@ -1284,12 +1285,20 @@ fn an_inline_svg_without_a_view_box_draws_at_its_own_scale() {
     };
     let out = dir.0.join("frame.png");
     for svg_gpu in ["0", "1"] {
-        for attributes in [
-            r#"width="100%" height="100%""#,
-            r#"width="100%" height="100""#,
-            r#"width="150""#,
-            r#"width="100%" height="100%" class="absolute inset-0""#,
+        // Without one of its sizes, it's CSS's 300×150.
+        for (attributes, expected) in [
+            (r#"width="100%" height="100%""#, [200., 150.]),
+            (r#"width="100%" height="100""#, [200., 100.]),
+            (r#"width="100%""#, [200., 150.]),
+            (r#"width="180""#, [180., 150.]),
+            (r#"height="80""#, [300., 80.]),
+            (r#"width="100%" height="100%" class="absolute inset-0""#, [200., 150.]),
         ] {
+            let output = gve(&["inspect", &scene(attributes), "--t", "0", "--json"]);
+            let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let size = ["w", "h"].map(|k| laid["boxes"][0]["children"][0][k].as_f64().unwrap());
+            assert_eq!(size, expected, "{attributes}");
+
             let output = Command::new(env!("CARGO_BIN_EXE_gve"))
                 .env("GVE_SVG_GPU", svg_gpu)
                 .args(["frame", &scene(attributes), "--t", "0", "-o", out.to_str().unwrap()])

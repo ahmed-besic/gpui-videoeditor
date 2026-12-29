@@ -811,14 +811,15 @@ fn vector(
                 // usvg fits the viewBox into `width` and `height` (percentages of the viewBox),
                 // and the element would then fit that into its box. Without them the SVG is its
                 // viewBox, fitted once.
-                if percent || fit.0 != ObjectFit::Contain {
-                    for name in ["width", "height"] {
-                        tag = tag.replacen(&format!(" {name}=\""), &format!(" data-{name}=\""), 1);
-                    }
+                for name in ["width", "height"] {
+                    tag = tag.replacen(&format!(" {name}=\""), &format!(" data-{name}=\""), 1);
                 }
             } else if percent || width.is_some() != height.is_some() {
                 // usvg's size is then the content's, which isn't fitted into anything.
                 own_size = None;
+                // CSS's size for what has none of its own.
+                attributes.width.get_or_insert(px(300.).into());
+                attributes.height.get_or_insert(px(150.).into());
                 fit = (ObjectFit::None, [Offset::Fraction(0.); 2]);
             }
             markup = Cow::Owned(markup.replacen(root, &tag, 1));
