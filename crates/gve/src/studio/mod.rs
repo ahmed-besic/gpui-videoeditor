@@ -7,6 +7,10 @@
 //! on the timeline; answered ones can be accepted or reopened. A click on the paused video adds
 //! one there.
 //!
+//! The render thread draws the video ahead while you look at a frame, so it plays at full speed
+//! after a moment: a bright line under the timeline's ruler shows what's ready. After a save, the
+//! frames it didn't change stay ready.
+//!
 //! After a save, the paused frame flashes an outline on what changed, and holding B shows the
 //! frame as it was before.
 //!
@@ -21,6 +25,7 @@ mod canvas;
 mod composer;
 mod header;
 mod panel;
+mod ready;
 mod theme;
 mod timeline;
 mod transport;
@@ -29,9 +34,13 @@ mod worker;
 use std::{
     cell::Cell,
     collections::VecDeque,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc::{Receiver, Sender, TryRecvError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, Sender, TryRecvError},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -46,7 +55,8 @@ use gpui::{
 use self::{
     audio::Audio,
     composer::{Composer, NoteField},
-    worker::{Event, Frame, RenderThread, Target, Want},
+    ready::Ready,
+    worker::{Event, Frame, Mode, RenderThread, Target, Want},
 };
 use crate::{
     assets,
@@ -71,7 +81,9 @@ actions!(
 );
 
 /// How often the window picks up rendered frames and advances the playhead.
-const TICK: Duration = Duration::from_millis(16);
+const TICK: Duration = Duration::from_millis(8);
+/// How often the timeline's ready line catches up while frames are drawn ahead.
+const READY_LINE: Duration = Duration::from_millis(250);
 /// How long the header says "Reloaded" after a save.
 const RELOADED: Duration = Duration::from_millis(1500);
 /// How long the outlines on what a reload changed take to fade.
@@ -98,7 +110,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
         .unwrap_or_default()
         .into();
     let fonts = assets::fonts(project_dir)?;
-    let render = worker::spawn(scene)?;
+    let render = worker::spawn(scene, at)?;
     let audio = Audio::open(scene);
     let scene = scene.to_path_buf();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -210,6 +222,10 @@ struct Studio {
     start: f64,
     requests: Sender<Want>,
     events: Receiver<Event>,
+    /// The frames the render thread has drawn ahead.
+    ready: Arc<Mutex<Ready>>,
+    /// Which ones the timeline shows as ready, and when it last looked.
+    ready_line: (Instant, Vec<Range<u32>>),
     /// Taken when the render thread turns out to have stopped.
     thread: Option<JoinHandle<()>>,
     audio: Option<Audio>,
@@ -227,11 +243,15 @@ struct Studio {
     section: Option<Section>,
     /// The last good frame.
     shown: Option<Frame>,
+    /// The scene reloaded since `shown` was drawn.
+    outdated: bool,
     /// B is held: show the frame as it was before the last reload, if `shown` has it.
     holding_before: bool,
     /// When the outlines on what the last reload changed appeared.
     flashed: Option<Instant>,
     error: Option<SharedString>,
+    /// The frame `error` is about; None when the scene doesn't load.
+    error_at: Option<u32>,
     /// When the scene last reloaded after a save.
     reloaded: Option<Instant>,
     sent: Option<Want>,
@@ -297,6 +317,8 @@ impl Studio {
             start,
             requests: render.requests,
             events: render.events,
+            ready: render.ready,
+            ready_line: (Instant::now(), Vec::new()),
             thread: Some(render.thread),
             audio,
             focus,
@@ -308,9 +330,11 @@ impl Studio {
             pressed_note: None,
             section: None,
             shown: None,
+            outdated: false,
             holding_before: false,
             flashed: None,
             error: None,
+            error_at: None,
             reloaded: None,
             sent: None,
             arrivals: VecDeque::new(),
@@ -360,6 +384,9 @@ impl Studio {
                                 .and_then(|s| Section::between(s.from.min(last), s.to.min(last)));
                         }
                     }
+                    self.outdated = true;
+                    // A frame may still fail, for another reason.
+                    self.error_at = None;
                     if self.shown.is_some() {
                         self.reloaded = Some(Instant::now());
                     }
@@ -367,22 +394,11 @@ impl Studio {
                         audio.remix();
                     }
                 }
-                Event::Frame(frame) => {
-                    if matches!(self.transport, Transport::Playing { .. }) {
-                        self.arrivals.push_back(Instant::now());
-                    }
-                    let flash = frame.before.as_ref().is_some_and(|b| !b.changed.is_empty());
-                    self.flashed = flash.then(Instant::now);
-                    if let Some(old) = self.shown.replace(frame) {
-                        let _ = window.drop_image(old.image);
-                        if let Some(before) = old.before {
-                            let _ = window.drop_image(before.image);
-                        }
-                    }
-                    self.error = None;
-                    self.settle_composer();
+                Event::Frame(frame) => self.show(frame, window),
+                Event::Failed(message) => {
+                    self.error = Some(message.into());
+                    self.error_at = None;
                 }
-                Event::Failed(message) => self.error = Some(message.into()),
                 Event::Notes(Ok(notes)) => self.set_notes(notes),
                 Event::Notes(Err(message)) => self.notes_error = Some(message.into()),
             }
@@ -425,30 +441,108 @@ impl Studio {
             self.arrivals.pop_front();
         }
         self.request(window);
+        changed |= self.show_ready(window);
+        changed |= self.update_ready_line();
         if changed {
             cx.notify();
         }
     }
 
-    /// Asks for the playhead's frame: full size when still, so a paused frame is the exported
-    /// frame; while moving, no bigger than it's shown.
-    fn request(&mut self, window: &Window) {
-        let moving = self.drag.is_some() || matches!(self.transport, Transport::Playing { .. });
-        let want = match (moving, self.meta) {
-            (true, Some(meta)) => {
-                let area = self
-                    .canvas_bounds
-                    .get()
-                    .size
-                    .map(|d| f32::from(d) * window.scale_factor());
-                let fit = (area.width / meta.width as f32).min(area.height / meta.height as f32);
-                // Quarter steps, so resizing the window doesn't change the size on every frame.
-                Want::Moving {
-                    frame: self.frame,
-                    scale: ((fit * 4.).ceil() / 4.).clamp(0.25, 1.),
-                }
+    fn show(&mut self, frame: Frame, window: &mut Window) {
+        if self.playing() {
+            self.arrivals.push_back(Instant::now());
+        }
+        // The preview of a paused frame and then its full size are one picture: a flash goes on.
+        if frame.sharp {
+            let flash = frame.before.as_ref().is_some_and(|b| !b.changed.is_empty());
+            self.flashed = flash.then(Instant::now);
+        }
+        let images = |f: &Frame| {
+            let before = f.before.as_ref().map(|b| b.image.clone());
+            [Some(f.image.clone()), before].into_iter().flatten()
+        };
+        // A save that didn't change the frame shows the same image again.
+        let new: Vec<_> = images(&frame).collect();
+        for old in self.shown.iter().flat_map(images).filter(|i| !new.contains(i)) {
+            let _ = window.drop_image(old);
+        }
+        self.shown = Some(frame);
+        self.outdated = false;
+        (self.error, self.error_at) = (None, None);
+        self.settle_composer();
+    }
+
+    /// Shows the playhead's frame if it was drawn ahead and isn't up yet, or why it can't be drawn;
+    /// while playing, the last one that's ready since the frame that is. True if something changed.
+    fn show_ready(&mut self, window: &mut Window) -> bool {
+        let up = self.shown.as_ref().filter(|_| !self.outdated);
+        let from = match up.map(|f| f.index) {
+            // Back from a frame that can't be drawn.
+            Some(up) if up == self.frame && self.error_at.is_some_and(|at| at != up) => {
+                (self.error, self.error_at) = (None, None);
+                return true;
             }
-            _ => Want::Still(self.frame),
+            Some(up) if up == self.frame => return false,
+            Some(up) if self.playing() && up < self.frame => up + 1,
+            _ => self.frame,
+        };
+        let Some((index, found)) = ready::lock(&self.ready).latest(from..=self.frame) else {
+            return false;
+        };
+        let drawn = found.and_then(|(picture, tracks)| {
+            let image = picture.unpack().map_err(|e| format!("{e:#}"))?;
+            Ok((Arc::new(image), tracks))
+        });
+        match drawn {
+            Ok((image, tracks)) => self.show(
+                Frame {
+                    index,
+                    sharp: false,
+                    image,
+                    tracks,
+                    targets: Vec::new(),
+                    before: None,
+                },
+                window,
+            ),
+            Err(_) if self.error_at == Some(index) => return false,
+            Err(error) => (self.error, self.error_at) = (Some(error.into()), Some(index)),
+        }
+        true
+    }
+
+    /// Looks up which frames are ready, now and then; true if that changed.
+    fn update_ready_line(&mut self) -> bool {
+        let (looked, spans) = &mut self.ready_line;
+        if looked.elapsed() < READY_LINE {
+            return false;
+        }
+        *looked = Instant::now();
+        let now = ready::lock(&self.ready).spans();
+        let changed = *spans != now;
+        *spans = now;
+        changed
+    }
+
+    /// Tells the render thread where the playhead is, and the size frames show at while it moves:
+    /// no bigger than the window needs. A paused frame is the exported frame, at full size.
+    fn request(&mut self, window: &Window) {
+        let area = self.canvas_bounds.get();
+        // Before the scene loads or the window is laid out, there's no telling the size.
+        let (Some(meta), false) = (self.meta, area.is_empty()) else {
+            return;
+        };
+        let area = area.size.map(|d| f32::from(d) * window.scale_factor());
+        let fit = (area.width / meta.width as f32).min(area.height / meta.height as f32);
+        let want = Want {
+            frame: self.frame,
+            // Quarter steps, so resizing the window doesn't change the size on every frame.
+            scale: ((fit * 4.).ceil() / 4.).clamp(0.25, 1.),
+            mode: match (self.drag, self.transport) {
+                (Some(_), _) => Mode::Scrub,
+                (None, Transport::Playing { .. }) => Mode::Play,
+                (None, Transport::Paused) => Mode::Still,
+            },
         };
         // A failed send means the thread stopped; the next tick reports why.
         if self.sent != Some(want) && self.requests.send(want).is_ok() {
@@ -733,7 +827,7 @@ impl Studio {
         let (Some(composer), Some(frame)) = (&mut self.composer, &self.shown) else {
             return;
         };
-        if composer.target.is_none() && frame.want == Want::Still(composer.frame) {
+        if composer.target.is_none() && frame.sharp && frame.index == composer.frame {
             composer.target = Some(frame.target_at(composer.at).cloned());
         }
     }

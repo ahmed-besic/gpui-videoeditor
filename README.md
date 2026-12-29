@@ -80,7 +80,7 @@ gve render scene.tsx -o hello.mp4
 
 ## Preview live in Studio
 
-Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`. Pause and click the video to pin a note on what's under the pointer (Enter saves it to `scene.notes.json`); notes show as pins on the video, in a notes panel (N) and on the timeline. Tell your agent to do your notes, and when it answers one, accept it or reopen it.
+Run `gve studio scene.tsx` to watch your video while you or your agent edits it. Save `scene.tsx` and the preview updates on the next frame — showing the exact same GPU frames `gve render` exports. It draws the video ahead while you look at a frame, so heavy scenes play at full speed after a moment (the bright line under the ruler shows how far it got). Space plays, arrow keys step frames, and the timeline shows every `<Sequence>`. Pause and click the video to pin a note on what's under the pointer (Enter saves it to `scene.notes.json`); notes show as pins on the video, in a notes panel (N) and on the timeline. Tell your agent to do your notes, and when it answers one, accept it or reopen it.
 
 ![Studio playing the product-launch template; the chart's title and last bar change live when scene.tsx is saved](docs/media/studio.webp)
 

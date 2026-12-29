@@ -1,18 +1,20 @@
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
-    time::Duration,
+    sync::{Arc, Mutex, mpsc::Receiver},
+    thread,
+    time::{Duration, Instant},
 };
 
-use gpui::{Bounds, KeyContext, Keymap, Keystroke, point, px, size};
+use gpui::{BgraImage, Bounds, KeyContext, Keymap, Keystroke, point, px, size};
 
 use super::{
     Next, Section, advance, bindings,
     canvas::fit,
     first_frame, frame_at, note_frame,
+    ready::{self, Picture, Ready},
     timeline::{label_step, section_rows},
     transport::clock,
-    worker::{self, Event, Frame, RenderThread, Target, Want},
+    worker::{self, Event, Frame, Mode, RenderThread, Target, Want},
 };
 use crate::{
     js::{Meta, Scene},
@@ -38,6 +40,39 @@ fn next_frame(events: &Receiver<Event>) -> Frame {
     }
 }
 
+/// The next frame at full size, past a preview shown first.
+fn next_sharp(events: &Receiver<Event>) -> Frame {
+    std::iter::repeat_with(|| next_frame(events))
+        .find(|f| f.sharp)
+        .unwrap()
+}
+
+fn want(frame: u32, mode: Mode) -> Want {
+    let scale = 0.5;
+    Want { frame, scale, mode }
+}
+
+/// Waits until every frame of the video is ready.
+fn wait_ready(ready: &Mutex<Ready>) {
+    let start = Instant::now();
+    while ready::lock(ready).next_missing(0).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(60), "frames get ready");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Frame `i`'s picture once it's ready, or why it can't be drawn.
+fn picture(ready: &Mutex<Ready>, i: u32) -> Result<Arc<Picture>, String> {
+    let start = Instant::now();
+    loop {
+        if let Some((_, shown)) = ready::lock(ready).latest(i..=i) {
+            return shown.map(|(picture, _)| picture);
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "frame {i} gets ready");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn should_show_the_exported_frame_when_paused_after_a_preview() {
     // Given Studio's render thread, which drew a smaller preview of the frame first
@@ -45,20 +80,16 @@ fn should_show_the_exported_frame_when_paused_after_a_preview() {
         requests,
         events,
         thread,
-    } = worker::spawn(Path::new(SCENE)).unwrap();
-    next_frame(&events);
-    requests
-        .send(Want::Moving {
-            frame: 150,
-            scale: 0.5,
-        })
-        .unwrap();
+        ..
+    } = worker::spawn(Path::new(SCENE), 0.).unwrap();
+    next_sharp(&events);
+    requests.send(want(150, Mode::Scrub)).unwrap();
     let preview = next_frame(&events);
     assert_eq!(preview.image.size(0).width.0, 960);
-    assert!(preview.targets.is_empty(), "boxes only on a still frame");
+    assert!(preview.targets.is_empty(), "boxes only on a sharp frame");
 
     // When it draws the paused frame at full size, measuring its boxes in the same draw
-    requests.send(Want::Still(150)).unwrap();
+    requests.send(want(150, Mode::Still)).unwrap();
     let paused = next_frame(&events);
     assert!(!paused.targets.is_empty());
 
@@ -72,6 +103,171 @@ fn should_show_the_exported_frame_when_paused_after_a_preview() {
     // And closing the window (dropping the sender) stops the thread
     drop(requests);
     assert!(thread.join().is_ok());
+}
+
+#[test]
+fn should_get_the_whole_video_ready_while_paused() {
+    // Given Studio paused on a frame
+    let scene = boxes_scene("ahead");
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    next_sharp(&studio.events);
+
+    // When nobody asks for anything
+    wait_ready(&studio.ready);
+
+    // Then another frame is there, pixel for pixel what drawing it gives
+    let ready = picture(&studio.ready, 7).unwrap().unpack().unwrap();
+    let loaded = Scene::load(&scene).unwrap();
+    let mut renderer = Renderer::new(loaded.meta, scene.parent().unwrap(), false).unwrap();
+    renderer.set_scale(0.5);
+    let drawn = renderer.render_frame(loaded.frame(0.7).unwrap()).unwrap();
+    assert!(ready.as_bytes(0) == Some(drawn.as_bytes()));
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
+fn should_redraw_only_the_frames_a_save_changes() {
+    // Given a ready video whose box moves in its second half, and a sequence that
+    // only marks the timeline
+    let scene = boxes_scene("keep");
+    let src = std::fs::read_to_string(&scene).unwrap();
+    let moving = |x: u32, length: f64| {
+        src.replace("export default function Video() {", "export default function Video({ t }) {")
+            .replace("x: 300", &format!("x: t < 0.5 ? 300 : {x}"))
+            .replace(
+                "<div id=\"moved\"",
+                &format!("<Sequence from={{0}} duration={{{length}}} /><div id=\"moved\""),
+            )
+            .replace("export const meta", "import { Sequence } from \"gve\"\nexport const meta")
+    };
+    std::fs::write(&scene, moving(200, 0.4)).unwrap();
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    next_sharp(&studio.events);
+    wait_ready(&studio.ready);
+    let before = [2, 7].map(|i| picture(&studio.ready, i).unwrap());
+
+    // When a save moves it elsewhere, and changes how long the sequence is
+    std::fs::write(&scene, moving(100, 0.3)).unwrap();
+    while !matches!(studio.events.recv().unwrap(), Event::Loaded(_)) {}
+    wait_ready(&studio.ready);
+
+    // Then the first half is the picture already drawn, and the second half a new one
+    let after = [2, 7].map(|i| picture(&studio.ready, i).unwrap());
+    assert!(Arc::ptr_eq(&before[0], &after[0]));
+    assert!(before[1].unpack().unwrap().as_bytes(0) != after[1].unpack().unwrap().as_bytes(0));
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
+fn should_redraw_every_frame_when_an_image_changes() {
+    // The image alone changes, or while a save has the scene broken for a moment.
+    for broken in [false, true] {
+        // Given a ready video that's one red image
+        let scene = boxes_scene("image");
+        let file = scene.with_file_name("fill.png");
+        let fill = |rgb: [u8; 3]| image::RgbImage::from_pixel(8, 8, image::Rgb(rgb)).save(&file);
+        fill([255, 0, 0]).unwrap();
+        let src = r#"export const meta = { width: 400, height: 200, fps: 10, duration: 1 }
+export default () => <img src="fill.png" class="size-full" />"#;
+        std::fs::write(&scene, src).unwrap();
+        let studio = worker::spawn(&scene, 0.).unwrap();
+        next_sharp(&studio.events);
+        wait_ready(&studio.ready);
+
+        // When its file turns blue
+        if broken {
+            std::fs::write(&scene, "export default (").unwrap();
+            while !matches!(studio.events.recv().unwrap(), Event::Failed(_)) {}
+        }
+        fill([0, 0, 255]).unwrap();
+        if broken {
+            while !matches!(studio.events.recv().unwrap(), Event::Failed(_)) {}
+            std::fs::write(&scene, src).unwrap();
+        }
+        let paused = next_sharp(&studio.events);
+        wait_ready(&studio.ready);
+
+        // Then both the paused frame and the ones drawn ahead are blue (BGRA)
+        let ahead = picture(&studio.ready, 7).unwrap().unpack().unwrap();
+        let blue = [255, 0, 0, 255];
+        assert_eq!(paused.image.as_bytes(0).unwrap()[..4], blue, "broken: {broken}");
+        assert_eq!(ahead.as_bytes(0).unwrap()[..4], blue, "broken: {broken}");
+
+        drop(studio.requests);
+        assert!(studio.thread.join().is_ok());
+        let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+    }
+}
+
+/// A picture that doesn't pack, another for each `seed`; all take the same memory.
+fn noise(seed: u32) -> Picture {
+    let mut x = seed + 1;
+    let pixels = std::iter::repeat_with(|| {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (x >> 24) as u8
+    });
+    let pixels = pixels.take(64 * 64 * 4).collect();
+    Picture::pack(&ready::image(BgraImage::from_bgra(64, 64, pixels).unwrap()))
+}
+
+#[test]
+fn should_keep_the_frames_ahead_of_the_playhead_when_memory_is_full() {
+    // Given room for three pictures
+    let mut ready = Ready::new(noise(0).bytes() * 7 / 2);
+    ready.restart(10, false);
+
+    // When frames are drawn ahead of the playhead, and it moves on from 4 to 6
+    let kept = [(4, 4), (5, 4), (6, 4), (7, 4), (7, 6), (8, 6)].map(|(frame, playhead)| {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), playhead)
+    });
+
+    // Then a frame too far ahead isn't kept, and what the playhead has passed makes room for it
+    assert_eq!(kept, [true, true, true, false, true, true]);
+    assert_eq!(ready.spans(), [6..9]);
+}
+
+#[test]
+fn should_make_room_with_the_pictures_a_save_replaced() {
+    // Given a ready video that fills the room
+    let mut ready = Ready::new(noise(0).bytes() * 7 / 2);
+    ready.restart(3, false);
+    for frame in 0..3 {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), 0);
+    }
+
+    // When a save changes every frame, and they're drawn again
+    ready.restart(3, true);
+    for frame in 0..3 {
+        ready.add(frame, u64::from(frame) + 10, Vec::new(), Some(noise(frame + 10)), 0);
+    }
+
+    // Then all are ready: the old ones, as near the playhead, went first
+    assert_eq!(ready.spans(), [0..3]);
+}
+
+#[test]
+fn should_make_room_with_the_pictures_past_a_shortened_videos_end() {
+    // Given the last frames of a video that fill the room
+    let mut ready = Ready::new(noise(0).bytes() * 7 / 2);
+    ready.restart(6, false);
+    for frame in 3..6 {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), 3);
+    }
+
+    // When a save ends it before them
+    ready.restart(3, true);
+    for frame in 0..3 {
+        ready.add(frame, frame.into(), Vec::new(), Some(noise(frame)), 0);
+    }
+
+    // Then what's left of it gets ready
+    assert_eq!(ready.spans(), [0..3]);
 }
 
 #[test]
@@ -89,14 +285,13 @@ fn should_reload_on_scene_edit() {
         requests,
         events,
         thread,
-    } = worker::spawn(&scene_path).unwrap();
-    next_frame(&events);
-    requests.send(Want::Still(45)).unwrap();
-    let first = next_frame(&events);
+        ..
+    } = worker::spawn(&scene_path, 1.5).unwrap();
+    let first = next_sharp(&events);
 
     let edited = orig.replace("How GVE makes videos", "Reloaded title");
     std::fs::write(&scene_path, &edited).unwrap();
-    let reloaded = next_frame(&events);
+    let reloaded = next_sharp(&events);
     assert!(first.image.as_bytes(0) != reloaded.image.as_bytes(0));
 
     drop(requests);
@@ -137,8 +332,9 @@ fn should_find_the_innermost_element_under_a_point_on_a_still_frame() {
         requests,
         events,
         thread,
-    } = worker::spawn(&scene).unwrap();
-    let still = next_frame(&events);
+        ..
+    } = worker::spawn(&scene, 0.).unwrap();
+    let still = next_sharp(&events);
 
     let at = |x: f32, y: f32| {
         still
@@ -216,14 +412,15 @@ fn should_keep_the_frame_before_a_reload_until_the_playhead_moves() {
         requests,
         events,
         thread,
-    } = worker::spawn(&scene).unwrap();
-    let first = next_frame(&events);
+        ..
+    } = worker::spawn(&scene, 0.).unwrap();
+    let first = next_sharp(&events);
     assert!(first.before.is_none(), "nothing before the first load");
 
     // When a save moves one box
     let src = std::fs::read_to_string(&scene).unwrap();
     std::fs::write(&scene, src.replace("x: 300", "x: 200")).unwrap();
-    let reloaded = next_frame(&events);
+    let reloaded = next_sharp(&events);
 
     // Then the frame keeps the one shown before, and only the moved box changed
     let before = reloaded
@@ -239,8 +436,8 @@ fn should_keep_the_frame_before_a_reload_until_the_playhead_moves() {
     assert_eq!(before.changed, [moved.bounds]);
 
     // And another frame has no "before": it's for the frame that was on screen
-    requests.send(Want::Still(5)).unwrap();
-    assert!(next_frame(&events).before.is_none());
+    requests.send(want(5, Mode::Still)).unwrap();
+    assert!(next_sharp(&events).before.is_none());
 
     drop(requests);
     assert!(thread.join().is_ok());
@@ -255,8 +452,9 @@ fn should_show_the_error_of_a_broken_save() {
         requests,
         events,
         thread,
-    } = worker::spawn(&scene).unwrap();
-    next_frame(&events);
+        ..
+    } = worker::spawn(&scene, 0.).unwrap();
+    next_sharp(&events);
 
     // When a save breaks it
     let src = std::fs::read_to_string(&scene).unwrap();
@@ -279,6 +477,33 @@ fn should_show_the_error_of_a_broken_save() {
 }
 
 #[test]
+fn should_keep_a_frames_error_with_that_frame() {
+    // Given a scene that throws from 0.5 s on
+    let scene = boxes_scene("throws");
+    let src = std::fs::read_to_string(&scene).unwrap().replace(
+        "export default function Video() {",
+        "export default function Video({ t }) { if (t >= 0.5) throw new Error('too late')",
+    );
+    std::fs::write(&scene, src).unwrap();
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    next_sharp(&studio.events);
+
+    // When the playhead goes there
+    studio.requests.send(want(7, Mode::Still)).unwrap();
+    let error = picture(&studio.ready, 7).err().expect("it can't be drawn");
+
+    // Then that frame says why, and drawing ahead goes on past it and the others
+    assert!(error.contains("too late"), "{error}");
+    studio.requests.send(want(2, Mode::Still)).unwrap();
+    assert!(picture(&studio.ready, 4).is_ok());
+    wait_ready(&studio.ready);
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
 fn should_reload_notes_when_the_file_changes_without_reloading_the_scene() {
     // Given Studio on a scene without notes
     let scene = boxes_scene("notes");
@@ -286,12 +511,13 @@ fn should_reload_notes_when_the_file_changes_without_reloading_the_scene() {
         requests,
         events,
         thread,
-    } = worker::spawn(&scene).unwrap();
+        ..
+    } = worker::spawn(&scene, 0.).unwrap();
     assert!(matches!(
         events.recv_timeout(Duration::from_secs(60)),
         Ok(Event::Notes(Ok(notes))) if notes.is_empty()
     ));
-    next_frame(&events);
+    next_sharp(&events);
 
     // When the agent writes the notes file
     let json = r#"{ "notes": [{ "id": "n1", "t": 0.5, "x": 1, "y": 2, "note": "later" }] }"#;
