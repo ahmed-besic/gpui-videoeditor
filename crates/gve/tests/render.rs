@@ -560,6 +560,93 @@ fn a_woff2_font_in_fonts_draws_its_family_instead_of_the_bundled_one() {
     assert_ne!(inter, sans);
 }
 
+/// Two weights and an italic of the bundled IBM Plex Serif, with `family` ("XBM Plex Serif") as
+/// their family name.
+fn plex_faces(family: [u8; 3]) -> Vec<Vec<u8>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/ibm-plex-serif");
+    let utf16 = |name: [u8; 3]| name.map(|letter| [0, letter]).concat();
+    let (from, to) = (utf16(*b"IBM"), utf16(family));
+    let renamed = |style| {
+        let mut font = fs::read(dir.join(format!("IBMPlexSerif-{style}.ttf"))).unwrap();
+        while let Some(at) = font.windows(6).position(|name| name == from) {
+            font[at..at + 6].copy_from_slice(&to);
+        }
+        font
+    };
+    ["Regular", "Bold", "Italic"].map(renamed).into()
+}
+
+/// The fonts as one `.ttc`: a header, then the files with their table offsets moved.
+fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let mut header = [b"ttcf".as_slice(), &[0, 1, 0, 0], &(fonts.len() as u32).to_be_bytes()].concat();
+    let mut faces = Vec::new();
+    for font in fonts {
+        let start = (12 + 4 * fonts.len() + faces.len()) as u32;
+        header.extend(start.to_be_bytes());
+        let mut font = font.clone();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        for record in font[12..12 + 16 * tables].chunks_exact_mut(16) {
+            let offset = u32::from_be_bytes(record[8..12].try_into().unwrap());
+            record[8..12].copy_from_slice(&(start + offset).to_be_bytes());
+        }
+        faces.extend(font);
+    }
+    [header, faces].concat()
+}
+
+#[test]
+fn faces_of_a_font_collection_draw_like_separate_files() {
+    // Given three faces as .ttf files, and as a .ttc after a broken face and private ones,
+    let [separate, together] = ["ttf", "ttc"].map(|name| {
+        let dir = TempDir::new(name);
+        fs::create_dir(dir.0.join("fonts")).unwrap();
+        dir
+    });
+    let faces = plex_faces(*b"XBM");
+    for (i, face) in faces.iter().enumerate() {
+        fs::write(separate.0.join(format!("fonts/{i}.ttf")), face).unwrap();
+    }
+    let broken = vec![0; 12];
+    let all = [vec![broken], plex_faces(*b".BM"), faces].concat();
+    fs::write(together.0.join("fonts/plex.ttc"), collection(&all)).unwrap();
+
+    // when each is drawn as text and in an SVG,
+    for (class, svg) in [
+        ("", ""),
+        ("font-bold", r#"fontWeight="700""#),
+        ("italic", r#"fontStyle="italic""#),
+    ] {
+        let body = format!(
+            r#"<p class="font-[XBM_Plex_Serif] {class}">Habm 12</p>
+               <svg width="300" height="40"><text y="30" fontFamily="XBM Plex Serif" {svg}>Habm 12</text></svg>"#
+        );
+        let (expected, _) = text_frame(&separate, &body);
+        let (frame, stderr) = text_frame(&together, &body);
+
+        // then it looks the same, without a warning.
+        assert!(!stderr.contains("warning:"), "{class}: {stderr}");
+        assert!(frame == expected, "{class}");
+    }
+
+    // The private family isn't there.
+    let (_, stderr) = text_frame(&together, r#"<p class="font-[.BM_Plex_Serif]">Habm 12</p>"#);
+    assert!(stderr.contains("'.BM Plex Serif' isn't bundled"), "{stderr}");
+}
+
+#[test]
+fn a_broken_font_collection_is_skipped_with_a_warning() {
+    // Given a .ttc that claims more faces than it has room for,
+    let dir = TempDir::new("broken-ttc");
+    fs::create_dir(dir.0.join("fonts")).unwrap();
+    let mut font = collection(&plex_faces(*b"XBM"));
+    font[8..12].fill(0xff);
+    fs::write(dir.0.join("fonts/broken.ttc"), font).unwrap();
+
+    // when text is drawn, then the frame renders and the warning names the file.
+    let (_, stderr) = text_frame(&dir, "<p>Habm 12</p>");
+    assert!(stderr.contains("broken.ttc: not a usable font"), "{stderr}");
+}
+
 #[test]
 fn a_variable_font_draws_each_weight_on_its_axis() {
     // Given Inter's variable font (one file, weights 100 to 900),

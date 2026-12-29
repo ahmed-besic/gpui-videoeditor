@@ -62,8 +62,9 @@ const BUNDLED: &[&[u8]] = &[
     include_bytes!("../../../vendor/gpui/assets/fonts/lilex/Lilex-BoldItalic.ttf"),
 ];
 
-/// The bundled fonts, then every `.ttf`/`.otf`/`.woff`/`.woff2` in the project's `fonts/`
-/// folder (by name), along with the paths of those project font files.
+/// The bundled fonts, then every font file (`FONT_EXTENSIONS`) in the project's `fonts/` folder
+/// (by name), along with the paths of those project font files. A `.ttc`/`.otc` collection is
+/// one entry with several faces.
 pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<PathBuf>)> {
     let mut fonts: Vec<_> = BUNDLED.iter().map(|f| Cow::Borrowed(*f)).collect();
     let mut loaded_paths = Vec::new();
@@ -98,18 +99,58 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
     Ok((fonts, loaded_paths))
 }
 
-const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "woff", "woff2"];
+const FONT_EXTENSIONS: [&str; 6] = ["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
 /// A font file as TrueType/OpenType bytes, which is all the text system reads: WOFF and WOFF2
 /// (web fonts) are decompressed.
 fn sfnt(file: Vec<u8>) -> Result<Vec<u8>, String> {
-    let font = match file.get(..4) {
+    let mut font = match file.get(..4) {
         Some(b"wOF2") => wuff::decompress_woff2(&file).map_err(|_| "invalid WOFF2 data")?,
         Some(b"wOFF") => wuff::decompress_woff1(&file).map_err(|_| "invalid WOFF data")?,
         _ => file,
     };
-    ttf_parser::Face::parse(&font, 0).map_err(|e| e.to_string())?;
+    if font.starts_with(b"ttcf") {
+        keep_usable_faces(&mut font)?;
+    } else {
+        ttf_parser::Face::parse(&font, 0).map_err(|e| e.to_string())?;
+    }
     Ok(font)
+}
+
+/// Takes the broken faces off a collection's list of faces, and Apple's private ones (their
+/// family starts with a dot, like `.Apple Color Emoji UI`) unless it has no others. Edited in
+/// place: the faces share tables, and every reader of the collection then sees the same faces.
+fn keep_usable_faces(font: &mut [u8]) -> Result<(), String> {
+    // The header: `ttcf`, version, face count, then each face's offset, all 4 bytes.
+    let count = ttf_parser::fonts_in_collection(font).ok_or("invalid collection")? as usize;
+    let (offsets, _) = font[12..].as_chunks::<4>();
+    let offsets = (offsets.get(..count)).ok_or("its list of faces is cut off")?;
+    let (mut public, mut private, mut error) = (Vec::new(), Vec::new(), None);
+    for (index, offset) in (0..).zip(offsets) {
+        match ttf_parser::Face::parse(font, index) {
+            Ok(face) if is_private(&face) => private.push(*offset),
+            Ok(_) => public.push(*offset),
+            Err(e) => error = Some(e),
+        }
+    }
+    let kept = if public.is_empty() { private } else { public };
+    if kept.is_empty() {
+        return Err(error.map_or("it has no faces".into(), |e| e.to_string()));
+    }
+    if kept.len() < count {
+        // Version 1: version 2 has a signature after the list, which is now shorter.
+        font[4..8].copy_from_slice(&[0, 1, 0, 0]);
+        font[8..12].copy_from_slice(&(kept.len() as u32).to_be_bytes());
+        font[12..12 + 4 * kept.len()].copy_from_slice(kept.as_flattened());
+    }
+    Ok(())
+}
+
+fn is_private(face: &ttf_parser::Face) -> bool {
+    face.names().into_iter().any(|n| {
+        let dot: &[u8] = if n.is_unicode() { b"\0." } else { b"." };
+        n.name_id == ttf_parser::name_id::FAMILY && n.name.starts_with(dot)
+    })
 }
 
 /// The bundled fonts, then every font file in the project's `fonts/` folder (by name).
@@ -160,8 +201,12 @@ pub struct Face {
 pub fn faces(fonts: &[Cow<'static, [u8]>]) -> Vec<Face> {
     fonts
         .iter()
-        .filter_map(|font| {
-            let face = ttf_parser::Face::parse(font, 0).ok()?;
+        .flat_map(|font| {
+            let count = ttf_parser::fonts_in_collection(font).unwrap_or(1);
+            (0..count).map(move |index| (font, index))
+        })
+        .filter_map(|(font, index)| {
+            let face = ttf_parser::Face::parse(font, index).ok()?;
             let name = |id| {
                 face.names().into_iter().find_map(|n| {
                     let utf16 = n
