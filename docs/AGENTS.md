@@ -100,7 +100,7 @@ From `"gve"` (signatures and examples in `gve.d.ts`):
 - **Animation**: `interpolate(t, [0, 1], [0, 100], { easing, extrapolateRight: "clamp" })` (it extends by default: **clamp** when a value must stop), `interpolateColors`, `spring({ t, delay, config })`, `Easing.out(Easing.cubic)` and friends, `stagger(i, each, start)`, `random(seed)`, `noise2D/3D`.
 - **Text**: `splitWords`/`splitChars` (one span per piece, in a `flex flex-wrap` parent), `typewriter`, `<Captions words look>` (karaoke, pop, line, box, typewriter), `parseSRT`/`parseVTT`/`cuesToWords`, `parseCSV`.
 - **Kinetic type**: place each word by its centre, and it turns and grows in place: `<div class="absolute whitespace-nowrap text-[220px] font-black leading-none" style={{ left: 960, top: 540, x: "-50%", y: "-50%", scale, rotate }}>`. To size and space words, read their widths from `gve inspect` at a time when they're unscaled and unrotated.
-- **Drawing a chart in** from left to right: widen an `overflow-hidden` wrapper around an SVG of fixed size, `<div class="overflow-hidden" style={{ width: 900 * p }}><svg viewBox="0 0 900 480" class="w-[900px] h-[480px]">…</svg></div>`. Without its own size the SVG shrinks to the wrapper.
+- **Drawing a chart in** from left to right: widen an `overflow-hidden` wrapper around an SVG of fixed size, `<div class="overflow-hidden" style={{ width: 900 * p }}><svg viewBox="0 0 900 480" class="w-[900px] h-[480px]">…</svg></div>`. `width={900} height={480}` on the `<svg>` does the same. Without its own size the SVG shrinks to the wrapper.
 
 From `"gve/kit"` (dark, sized for 1080p; `class` overrides; `delay` in seconds): `TitleCard`, `LowerThird`, `KineticText`, `LogoReveal`, `Callout`, `BarChart`, `LineChart` (one line from `data`, or several with a legend from `series={[{ name, color, data }]}`: never overlay two charts; both charts take `light` on a light background), `Counter` (count or odometer roll, never jiggles), `ProgressBar`, `CodeBlock`, `Background` (put it first), plus `formatNumber`/`formatAs`.
 
@@ -136,7 +136,7 @@ Not reported, but they bite:
 - **No variants** (`hover:`, `md:`), CSS transitions or `animate-*`: animate with `t`.
 - **Animated numbers** jiggle unless digits are tabular with a fixed decimal count: use `<Counter>`, or `tabular-nums` with `formatAs`.
 - **Spaces collapse** like HTML; a span inside a line of text only takes text styles (to move words, make each one a flex item: `splitWords`, `KineticText`).
-- `img`, `svg` and `video` sized on one axis (`w-*` or `h-*`) keep their aspect ratio. Sized on both, an `img` stretches to fill the box like CSS: add `object-cover` (crop) or `object-contain` to keep its aspect; a `video` letterboxes (`object-contain`) unless given another `object-*`; an inline `svg` always fits inside. On `img` and `video`, `object-top` or `object-[30%_20%]` picks the part that shows (animate it with `style={{ objectPosition }}`).
+- `img`, `svg` and `video` sized on one axis (`w-*` or `h-*`) keep their aspect ratio. Sized on both, an `img` stretches to fill the box like CSS: add `object-cover` (crop) or `object-contain` to keep its aspect; a `video` letterboxes (`object-contain`) unless given another `object-*`; an inline `svg` fits inside unless its `preserveAspectRatio` is `none` (stretch) or `xMidYMid slice` (crop). On `img` and `video`, `object-top` or `object-[30%_20%]` picks the part that shows (animate it with `style={{ objectPosition }}`).
 - `overflow-hidden` clips to a rectangle, ignoring rounded corners and rotation.
 
 ## REFERENCE.md

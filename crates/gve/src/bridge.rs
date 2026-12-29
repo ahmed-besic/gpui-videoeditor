@@ -880,18 +880,30 @@ impl<'a> Bridge<'a> {
                 let family = self.assets.drawn_family(&inherited.family, 400, false);
                 match self.assets.svg(markup, &family, inherited.color, &self.svg) {
                     Ok(vector) => {
-                        // Inline SVG without width/height fills its container's width (CSS).
-                        if vector.fills_width && style.size.width.is_none() {
-                            style.size.width = Some(relative(1.).into());
+                        // Its attributes size it where no class or style does; without either
+                        // it fills its container's width (CSS).
+                        let (css, own) = (style.size.clone(), vector.attributes);
+                        let fills = own == Size::default();
+                        let width = own.width.or(fills.then(|| relative(1.)));
+                        style.size.width = css.width.or(width.map(Length::from));
+                        style.size.height = css.height.or(own.height.map(Length::from));
+                        // It doesn't shrink below a size they give in px, but with a `shrink` class
+                        // it does, however large its content.
+                        let percent = [style.size.width, style.size.height].iter().any(|l| {
+                            matches!(l, Some(Length::Definite(DefiniteLength::Fraction(_))))
+                        });
+                        if style.size != css && !percent && style.min_size == Default::default() {
+                            match style.flex_shrink {
+                                None => style.flex_shrink = Some(0.),
+                                Some(_) => {
+                                    style.min_size.width = Some(px(0.).into());
+                                    style.min_size.height = Some(px(0.).into());
+                                }
+                            }
                         }
-                        // It scales its viewBox into the box (preserveAspectRatio meet).
-                        children.push(replaced(
-                            &mut style,
-                            Media::Vector(vector),
-                            ObjectFit::Contain,
-                            CENTER,
-                            parent_flow,
-                        ));
+                        let (fit, position) = vector.fit;
+                        let media = Media::Vector(vector);
+                        children.push(replaced(&mut style, media, fit, position, parent_flow));
                     }
                     Err(message) => self.warn_about(About::Asset, trail, "markup", &message),
                 }
@@ -1189,7 +1201,11 @@ impl gpui::Element for MediaContent {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let target = object_fit(self.fit, self.position, bounds, self.media.size());
+        let natural = match &self.media {
+            Media::Vector(vector) => vector.drawn,
+            media => media.size(),
+        };
+        let target = object_fit(self.fit, self.position, bounds, natural);
         let image = match &self.media {
             Media::Raster(image) => image.clone(),
             Media::Video(clip) => match cx.global_mut::<Assets>().video_frame(clip) {

@@ -1168,6 +1168,152 @@ fn svgs_that_differ_only_in_their_view_box_draw_at_their_own_scale() {
 }
 
 #[test]
+fn an_inline_svgs_attributes_size_it_where_no_class_does() {
+    let dir = TempDir::new("svg-attributes");
+    // Each in a 200px wide box: the wrapper's classes, the SVG's attributes, and its size.
+    let cases = [
+        ("", r#"width="400" height="100""#, [400., 100.]),
+        ("flex", r#"width="400" height="100" preserveAspectRatio="none""#, [400., 100.]),
+        ("flex", r#"width="400" height="100" preserveAspectRatio="none" class="shrink""#, [200., 100.]),
+        ("flex", r#"width="400" height="100" class="shrink""#, [200., 100.]),
+        ("flex", r#"width="400" height="100" class="min-w-0""#, [200., 100.]),
+        ("", r#"width="400""#, [400., 200.]),
+        ("", r#"width="400" height="100" class="w-[50px]""#, [50., 100.]),
+        ("", r#"width="400" height="100" style={{ height: 50 }}"#, [400., 50.]),
+        ("", r#"width="400" height="200" class="w-full h-auto""#, [200., 100.]),
+        ("", r#"width="400" height="100" preserveAspectRatio="none" class="w-full h-auto""#, [200., 50.]),
+        ("", r#"width="400" height="100" preserveAspectRatio="xMidYMid slice" class="w-full h-auto""#, [200., 50.]),
+        ("", r#"width="400" height="auto" class="w-[100px]""#, [100., 50.]),
+        ("", r#"width="50%" height="80""#, [100., 80.]),
+        ("", "", [200., 100.]),
+    ];
+    let svgs: String = (cases.iter())
+        .map(|(wrapper, svg, _)| {
+            format!(r#"<div class="w-[200px] overflow-hidden {wrapper}"><svg viewBox="0 0 40 20" {svg} /></div>"#)
+        })
+        .collect();
+    let scene = dir.scene(&format!(
+        r#"export const meta = {{ width: 400, height: 1200, fps: 30, duration: 1 }}
+           export default () => <div class="size-full">{svgs}</div>"#
+    ));
+    let output = gve(&["inspect", &scene, "--t", "0", "--json"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (i, (wrapper, svg, expected)) in cases.iter().enumerate() {
+        let laid = &laid["boxes"][0]["children"][i]["children"][0];
+        let size = ["w", "h"].map(|k| laid[k].as_f64().unwrap());
+        assert_eq!(size, *expected, "<svg {svg}> in \"{wrapper}\"");
+    }
+}
+
+#[test]
+fn an_inline_svg_fits_its_box_by_preserve_aspect_ratio() {
+    let dir = TempDir::new("svg-aspect-ratio");
+    // A red square with a green left and a blue right edge in a 40×80 box, and what shows across
+    // the box's middle (from 5px before it to 5px after) and at its top and bottom.
+    let cases = [
+        ("", ".GRB. .."),
+        ("none", ".GRB. RR"),
+        ("xMidYMid slice", ".RRR. RR"),
+        ("xMinYMid slice", ".GRR. RR"),
+        ("xMaxYMid slice", ".RRB. RR"),
+        ("xMidYMin meet", "..... R."),
+    ];
+    let sizes = [
+        r#"class="w-[40px] h-[80px]""#,
+        r#"width="40" height="80""#,
+        r#"width="100%" height="80""#,
+        r#"width="80" height="40" class="w-[40px] h-[80px]""#,
+    ];
+    let mut svgs = String::new();
+    for (row, size) in sizes.iter().enumerate() {
+        for (column, (fit, _)) in cases.iter().enumerate() {
+            let (left, top) = (column * 60 + 10, row * 100 + 10);
+            svgs += &format!(
+                r#"<div class="absolute w-[40px] left-[{left}px] top-[{top}px]">
+                     <svg viewBox="0 0 20 20" preserveAspectRatio="{fit}" {size}>
+                       <rect width="20" height="20" fill="red" />
+                       <rect width="4" height="20" fill="lime" />
+                       <rect x="16" width="4" height="20" fill="blue" />
+                     </svg>
+                   </div>"#
+            );
+        }
+    }
+    let scene = dir.scene(&format!(
+        r#"export const meta = {{ width: 370, height: 400, fps: 30, duration: 1 }}
+           export default () => <div class="size-full bg-black">{svgs}</div>"#
+    ));
+    let out = dir.0.join("frame.png");
+    // SVGs as rasters, and as GPU paths.
+    for svg_gpu in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", svg_gpu)
+            .args(["frame", &scene, "--t", "0", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frame = image::open(&out).unwrap().into_rgb8();
+        for (row, size) in sizes.iter().enumerate() {
+            for (column, (fit, expected)) in cases.iter().enumerate() {
+                let (left, top) = (column as u32 * 60 + 10, row as u32 * 100 + 10);
+                let at = |x: u32, y: u32| match frame.get_pixel(left + x - 5, top + y).0 {
+                    [255, 0, 0] => 'R',
+                    [0, 255, 0] => 'G',
+                    [0, 0, 255] => 'B',
+                    [0, 0, 0] => '.',
+                    _ => '?',
+                };
+                let across: String = [0, 7, 25, 43, 50].map(|x| at(x, 45)).iter().collect();
+                let shows = format!("{across} {}{}", at(25, 2), at(25, 77));
+                assert_eq!(shows, *expected, "\"{fit}\", {size}, GVE_SVG_GPU={svg_gpu}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_inline_svg_without_a_view_box_draws_at_its_own_scale() {
+    let dir = TempDir::new("svg-no-view-box");
+    let scene = |attributes: &str| {
+        dir.scene(&format!(
+            r#"export const meta = {{ width: 200, height: 150, fps: 30, duration: 1 }}
+               export default () => <div class="relative size-full bg-black">
+                 <svg {attributes}><circle cx="30" cy="30" r="20" fill="red" /></svg>
+               </div>"#
+        ))
+    };
+    let out = dir.0.join("frame.png");
+    for svg_gpu in ["0", "1"] {
+        // Without one of its sizes, it's CSS's 300×150.
+        for (attributes, expected) in [
+            (r#"width="100%" height="100%""#, [200., 150.]),
+            (r#"width="100%" height="100""#, [200., 100.]),
+            (r#"width="100%""#, [200., 150.]),
+            (r#"width="180""#, [180., 150.]),
+            (r#"height="80""#, [300., 80.]),
+            (r#"width="100%" height="100%" class="absolute inset-0""#, [200., 150.]),
+        ] {
+            let output = gve(&["inspect", &scene(attributes), "--t", "0", "--json"]);
+            let laid: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let size = ["w", "h"].map(|k| laid["boxes"][0]["children"][0][k].as_f64().unwrap());
+            assert_eq!(size, expected, "{attributes}");
+
+            let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+                .env("GVE_SVG_GPU", svg_gpu)
+                .args(["frame", &scene(attributes), "--t", "0", "-o", out.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let frame = image::open(&out).unwrap().into_rgb8();
+            let red = |x: u32| frame.get_pixel(x, 30)[0] > 128;
+            let circle = [5, 15, 45, 55].map(red);
+            assert_eq!(circle, [false, true, true, false], "{attributes}, GVE_SVG_GPU={svg_gpu}");
+        }
+    }
+}
+
+#[test]
 fn slow_movement_shows_every_step_between_two_pixels() {
     let dir = TempDir::new("slow-movement");
     image::RgbaImage::from_pixel(40, 20, image::Rgba([255; 4]))

@@ -16,12 +16,13 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    Bounds, DevicePixels, Global, Hsla, ImageFrame, ParsedSvg, Pixels, RenderImage, Rgba,
-    SharedString, Size, SvgCell, SvgRenderer, SvgSize, size,
+    Bounds, DefiniteLength, DevicePixels, Global, Hsla, ImageFrame, ParsedSvg, Pixels, RenderImage,
+    Rgba, SharedString, Size, SvgCell, SvgRenderer, SvgSize, px, relative, size,
 };
 
 use crate::{
     media::{self, MediaInfo, VideoDecoder},
+    style::{ObjectFit, Offset},
     svg_gpu,
 };
 
@@ -256,11 +257,14 @@ pub enum Part {
 pub struct Vector {
     key: u64,
     tree: Rc<ParsedSvg>,
-    /// The SVG's own size in CSS px.
+    /// The SVG's own size in CSS px, which lays it out.
     pub size: Size<f32>,
-    /// The root has neither `width` nor `height`, so inline it fills its container's width
-    /// (CSS), with `size` giving only the aspect ratio.
-    pub fills_width: bool,
+    /// The size of what's drawn, which is fitted into its box.
+    pub drawn: Size<f32>,
+    /// What an inline root's `width` and `height` size it to.
+    pub attributes: Size<Option<DefiniteLength>>,
+    /// How an inline SVG fits its box, by its root's `preserveAspectRatio`.
+    pub fit: (ObjectFit, [Offset; 2]),
 }
 
 impl Media {
@@ -748,7 +752,8 @@ impl Assets {
     }
 }
 
-/// Parses `markup` with `inherited` root attributes (each unless the root sets it).
+/// Parses `markup` with `inherited` root attributes (each unless the root sets it), which only
+/// inline markup has.
 fn vector(
     svgs: &mut HashMap<u64, Cached<Result<Vector, String>>>,
     stats: &mut SvgStats,
@@ -765,30 +770,70 @@ fn vector(
     let vector = cached(svgs, frame, key, || {
         parsed = true;
         let root = root_tag(markup).ok_or("no <svg> root element")?;
-        let has = |name: &str| {
-            root.split_whitespace()
-                .any(|attr| attr.starts_with(name) && attr[name.len()..].starts_with('='))
-        };
+        let invalid = |e| format!("invalid SVG: {e}");
         let mut markup = Cow::Borrowed(markup);
-        let missing: String = inherited
-            .iter()
-            .filter(|(name, _)| !has(name))
-            .map(|(name, value)| format!(" {name}=\"{value}\""))
-            .collect();
-        if !missing.is_empty() {
-            let at = markup.find("<svg").map_or(0, |i| i + "<svg".len());
-            markup.to_mut().insert_str(at, &missing);
+        let mut own_size = None;
+        let mut attributes = Size::default();
+        let mut fit = aspect_ratio("");
+        if !inherited.is_empty() {
+            // As the JS runtime writes them.
+            let attr = |name: &str| {
+                let (_, value) = root.split_once(&format!(" {name}=\""))?;
+                Some(value.split_once('"')?.0)
+            };
+            let missing: String = inherited
+                .iter()
+                .filter(|(name, _)| attr(name).is_none())
+                .map(|(name, value)| format!(" {name}=\"{value}\""))
+                .collect();
+            let mut tag = root.replacen("<svg", &format!("<svg{missing}"), 1);
+            let [width, height] = ["width", "height"].map(|name| attr(name).filter(|v| *v != "auto"));
+            let percent = [width, height].into_iter().flatten().any(|v| v.ends_with('%'));
+            if width.is_some() || height.is_some() {
+                // usvg knows the units.
+                let alone = format!("{}/>", tag.trim_end_matches('/'));
+                let own = svg.parse_svg(alone.as_bytes()).map_err(invalid)?;
+                let own = own.tree().size();
+                let length = |value: &str, own: f32| match value.strip_suffix('%') {
+                    Some(percent) => percent
+                        .parse()
+                        .map_or(px(own).into(), |p: f32| relative(p / 100.)),
+                    None => px(own).into(),
+                };
+                attributes = size(
+                    width.map(|v| length(v, own.width())),
+                    height.map(|v| length(v, own.height())),
+                );
+                own_size = (!percent).then(|| size(own.width(), own.height()));
+            }
+            if attr("viewBox").is_some() {
+                fit = aspect_ratio(attr("preserveAspectRatio").unwrap_or_default());
+                // usvg fits the viewBox into `width` and `height` (percentages of the viewBox),
+                // and the element would then fit that into its box. Without them the SVG is its
+                // viewBox, fitted once.
+                for name in ["width", "height"] {
+                    tag = tag.replacen(&format!(" {name}=\""), &format!(" data-{name}=\""), 1);
+                }
+            } else if percent || width.is_some() != height.is_some() {
+                // usvg's size is then the content's, which isn't fitted into anything.
+                own_size = None;
+                // CSS's size for what has none of its own.
+                attributes.width.get_or_insert(px(300.).into());
+                attributes.height.get_or_insert(px(150.).into());
+                fit = (ObjectFit::None, [Offset::Fraction(0.); 2]);
+            }
+            markup = Cow::Owned(markup.replacen(root, &tag, 1));
         }
-        let tree = svg
-            .parse_svg(markup.as_bytes())
-            .map_err(|e| format!("invalid SVG: {e}"))?;
-        let natural = tree.tree().size();
-        let size = size(natural.width(), natural.height());
+        let tree = svg.parse_svg(markup.as_bytes()).map_err(invalid)?;
+        let drawn = tree.tree().size();
+        let drawn = size(drawn.width(), drawn.height());
         Ok(Vector {
             key,
             tree: Rc::new(tree),
-            size,
-            fills_width: !has("width") && !has("height"),
+            size: own_size.unwrap_or(drawn),
+            drawn,
+            attributes,
+            fit,
         })
     });
     if parsed {
@@ -796,6 +841,23 @@ fn vector(
         stats.parse += start.elapsed();
     }
     vector
+}
+
+/// A `preserveAspectRatio` as the `object-fit` and `object-position` that draw the same.
+fn aspect_ratio(value: &str) -> (ObjectFit, [Offset; 2]) {
+    let fit = if value.contains("none") {
+        ObjectFit::Fill
+    } else if value.ends_with("slice") {
+        ObjectFit::Cover
+    } else {
+        ObjectFit::Contain
+    };
+    let along = |min, max| match value {
+        v if v.contains(min) => Offset::Fraction(0.),
+        v if v.contains(max) => Offset::Fraction(1.),
+        _ => Offset::Fraction(0.5),
+    };
+    (fit, [along("xMin", "xMax"), along("YMin", "YMax")])
 }
 
 /// The root `<svg …>` start tag.
