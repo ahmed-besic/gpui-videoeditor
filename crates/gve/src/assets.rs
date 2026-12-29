@@ -86,7 +86,10 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
     for path in paths {
         let file = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         match sfnt(file) {
-            Ok(font) => {
+            Ok((font, broken)) => {
+                if let Some(e) = broken {
+                    eprintln!("warning: {}: skipped a broken face ({e})", path.display());
+                }
                 loaded_paths.push(path);
                 fonts.push(Cow::Owned(font));
             }
@@ -102,25 +105,27 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
 const FONT_EXTENSIONS: [&str; 6] = ["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
 /// A font file as TrueType/OpenType bytes, which is all the text system reads: WOFF and WOFF2
-/// (web fonts) are decompressed.
-fn sfnt(file: Vec<u8>) -> Result<Vec<u8>, String> {
+/// (web fonts) are decompressed. With what's wrong with a face left out of a collection, if any.
+fn sfnt(file: Vec<u8>) -> Result<(Vec<u8>, Option<String>), String> {
     let mut font = match file.get(..4) {
         Some(b"wOF2") => wuff::decompress_woff2(&file).map_err(|_| "invalid WOFF2 data")?,
         Some(b"wOFF") => wuff::decompress_woff1(&file).map_err(|_| "invalid WOFF data")?,
         _ => file,
     };
+    let mut broken = None;
     if font.starts_with(b"ttcf") {
-        keep_usable_faces(&mut font)?;
+        broken = keep_usable_faces(&mut font)?;
     } else {
         ttf_parser::Face::parse(&font, 0).map_err(|e| e.to_string())?;
     }
-    Ok(font)
+    Ok((font, broken))
 }
 
 /// Takes the broken faces off a collection's list of faces, and Apple's private ones (their
 /// family starts with a dot, like `.Apple Color Emoji UI`) unless it has no others. Edited in
 /// place: the faces share tables, and every reader of the collection then sees the same faces.
-fn keep_usable_faces(font: &mut [u8]) -> Result<(), String> {
+/// Returns what's wrong with a broken one.
+fn keep_usable_faces(font: &mut [u8]) -> Result<Option<String>, String> {
     // The header: `ttcf`, version, face count, then each face's offset, all 4 bytes.
     let count = ttf_parser::fonts_in_collection(font).ok_or("invalid collection")? as usize;
     let (offsets, _) = font[12..].as_chunks::<4>();
@@ -130,12 +135,12 @@ fn keep_usable_faces(font: &mut [u8]) -> Result<(), String> {
         match ttf_parser::Face::parse(font, index) {
             Ok(face) if is_private(&face) => private.push(*offset),
             Ok(_) => public.push(*offset),
-            Err(e) => error = Some(e),
+            Err(e) => error = Some(e.to_string()),
         }
     }
     let kept = if public.is_empty() { private } else { public };
     if kept.is_empty() {
-        return Err(error.map_or("it has no faces".into(), |e| e.to_string()));
+        return Err(error.unwrap_or("it has no faces".into()));
     }
     if kept.len() < count {
         // Version 1: version 2 has a signature after the list, which is now shorter.
@@ -143,7 +148,7 @@ fn keep_usable_faces(font: &mut [u8]) -> Result<(), String> {
         font[8..12].copy_from_slice(&(kept.len() as u32).to_be_bytes());
         font[12..12 + 4 * kept.len()].copy_from_slice(kept.as_flattened());
     }
-    Ok(())
+    Ok(error)
 }
 
 fn is_private(face: &ttf_parser::Face) -> bool {
@@ -208,16 +213,20 @@ pub fn faces(fonts: &[Cow<'static, [u8]>]) -> Vec<Face> {
         .filter_map(|(font, index)| {
             let face = ttf_parser::Face::parse(font, index).ok()?;
             let name = |id| {
-                face.names().into_iter().find_map(|n| {
-                    let utf16 = n
-                        .name
-                        .chunks_exact(2)
-                        .map(|b| u16::from_be_bytes([b[0], b[1]]));
-                    (n.name_id == id && n.is_unicode()).then(|| {
-                        char::decode_utf16(utf16)
-                            .collect::<Result<String, _>>()
-                            .ok()
-                    })?
+                let names = || face.names().into_iter().filter(move |n| n.name_id == id);
+                let unicode = names().filter(|n| n.is_unicode()).find_map(|n| {
+                    let units = n.name.chunks_exact(2);
+                    let utf16 = units.map(|b| u16::from_be_bytes([b[0], b[1]]));
+                    char::decode_utf16(utf16).collect::<Result<String, _>>().ok()
+                });
+                // Most of Helvetica Neue's faces are named in Mac Roman only. Its ASCII is ASCII.
+                unicode.or_else(|| {
+                    let roman = names().find(|n| {
+                        n.platform_id == ttf_parser::PlatformId::Macintosh
+                            && n.encoding_id == 0
+                            && n.name.is_ascii()
+                    })?;
+                    String::from_utf8(roman.name.to_vec()).ok()
                 })
             };
             let family = name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)

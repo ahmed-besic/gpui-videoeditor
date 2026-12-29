@@ -560,20 +560,29 @@ fn a_woff2_font_in_fonts_draws_its_family_instead_of_the_bundled_one() {
     assert_ne!(inter, sans);
 }
 
-/// Two weights and an italic of the bundled IBM Plex Serif, with `family` ("XBM Plex Serif") as
-/// their family name.
-fn plex_faces(family: [u8; 3]) -> Vec<Vec<u8>> {
+/// Two weights and an italic of the bundled IBM Plex Serif, named `family`: the regular in
+/// Unicode and the others in Mac Roman only, like Helvetica Neue's faces.
+fn plex_faces(family: &str) -> Vec<Vec<u8>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/ibm-plex-serif");
-    let utf16 = |name: [u8; 3]| name.map(|letter| [0, letter]).concat();
-    let (from, to) = (utf16(*b"IBM"), utf16(family));
-    let renamed = |style| {
+    let utf16 = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let renamed = |(style, [platform, encoding, language], name): (_, [u16; 3], Vec<u8>)| {
+        // A name table with the name as the family (1) and the PostScript name (6).
+        let record = |id| [platform, encoding, language, id, name.len() as u16, 0];
+        let head = [&[0, 2, 6 + 2 * 12][..], &record(1), &record(6)].concat();
+        let table = [head.into_iter().flat_map(u16::to_be_bytes).collect(), name].concat();
         let mut font = fs::read(dir.join(format!("IBMPlexSerif-{style}.ttf"))).unwrap();
-        while let Some(at) = font.windows(6).position(|name| name == from) {
-            font[at..at + 6].copy_from_slice(&to);
-        }
+        let entry = font.windows(4).position(|tag| tag == b"name").unwrap();
+        let at = u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize;
+        font[at..at + table.len()].copy_from_slice(&table);
+        font[entry + 12..entry + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
         font
     };
-    ["Regular", "Bold", "Italic"].map(renamed).into()
+    let faces = [
+        ("Regular", [3, 1, 0x409], utf16),
+        ("Bold", [1, 0, 0], family.into()),
+        ("Italic", [1, 0, 0], family.into()),
+    ];
+    faces.map(renamed).into()
 }
 
 /// The fonts as one `.ttc`: a header, then the files with their table offsets moved.
@@ -602,12 +611,12 @@ fn faces_of_a_font_collection_draw_like_separate_files() {
         fs::create_dir(dir.0.join("fonts")).unwrap();
         dir
     });
-    let faces = plex_faces(*b"XBM");
+    let faces = plex_faces("XBM Plex Serif");
     for (i, face) in faces.iter().enumerate() {
         fs::write(separate.0.join(format!("fonts/{i}.ttf")), face).unwrap();
     }
     let broken = vec![0; 12];
-    let all = [vec![broken], plex_faces(*b".BM"), faces].concat();
+    let all = [vec![broken], plex_faces(".BM Plex Serif"), faces].concat();
     fs::write(together.0.join("fonts/plex.ttc"), collection(&all)).unwrap();
 
     // when each is drawn as text and in an SVG,
@@ -623,8 +632,9 @@ fn faces_of_a_font_collection_draw_like_separate_files() {
         let (expected, _) = text_frame(&separate, &body);
         let (frame, stderr) = text_frame(&together, &body);
 
-        // then it looks the same, without a warning.
-        assert!(!stderr.contains("warning:"), "{class}: {stderr}");
+        // then it looks the same, and the only warning is about the broken face.
+        assert_eq!(stderr.matches("warning:").count(), 1, "{class}: {stderr}");
+        assert!(stderr.contains("plex.ttc: skipped a broken face"), "{class}: {stderr}");
         assert!(frame == expected, "{class}");
     }
 
@@ -638,7 +648,7 @@ fn a_broken_font_collection_is_skipped_with_a_warning() {
     // Given a .ttc that claims more faces than it has room for,
     let dir = TempDir::new("broken-ttc");
     fs::create_dir(dir.0.join("fonts")).unwrap();
-    let mut font = collection(&plex_faces(*b"XBM"));
+    let mut font = collection(&plex_faces("XBM Plex Serif"));
     font[8..12].fill(0xff);
     fs::write(dir.0.join("fonts/broken.ttc"), font).unwrap();
 
