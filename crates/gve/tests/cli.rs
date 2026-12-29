@@ -1497,3 +1497,24 @@ fn render_summary_names_the_gpu_and_its_backend() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(&format!("gpu={gpu} |")), "{stderr}");
 }
+
+#[test]
+fn frame_and_render_say_what_they_wrote() {
+    let dir = TempDir::new("wrote");
+    let scene = dir.scene(
+        r#"export const meta = { width: 64, height: 32, fps: 10, duration: 1 }
+           export default () => <div class="size-full bg-sky-500" />"#,
+    );
+    let [png, mp4] = ["f.png", "v.mp4"].map(|f| dir.0.join(f).to_str().unwrap().to_owned());
+
+    let output = gve(&["frame", &scene, "--t", "0", "--scale", "0.5", "-o", &png]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, format!("wrote {png} (32×16)\n"));
+
+    // On stderr, since `--format raw -o -` writes the video to stdout.
+    let output = gve(&["render", &scene, "--range", "2..8", "-o", &mp4]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let wrote = format!("wrote {mp4} (64×32): 6 frames, 0.60s\n");
+    assert!(stderr.contains(&wrote), "{stderr}");
+    assert!(output.stdout.is_empty());
+}

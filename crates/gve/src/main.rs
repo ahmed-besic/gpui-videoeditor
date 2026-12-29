@@ -374,7 +374,7 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                         },
                     }))
                 }
-                false => timings.report(total),
+                false => timings.report(out, total),
             }
         }
         "frame" => {
@@ -401,13 +401,15 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
             let image = renderer.render_exposure(render::exposure(&scene, t, blur)?)?;
             let size = image.size();
             save_png(image, Path::new(out))?;
-            if args.json {
-                print_json(&json!({
+            let (width, height) = (i32::from(size.width), i32::from(size.height));
+            match args.json {
+                true => print_json(&json!({
                     "out": out,
                     "t": t,
-                    "width": i32::from(size.width),
-                    "height": i32::from(size.height),
-                }));
+                    "width": width,
+                    "height": height,
+                })),
+                false => println!("wrote {out} ({width}×{height})"),
             }
         }
         "sheet" => {

@@ -15,7 +15,7 @@ Read this before writing a GVE video. A video is one TSX file: a component that 
 my-video/
   scene.tsx        the video (any name; pass it to gve)
   AGENTS.md  REFERENCE.md  gve.d.ts  tsconfig.json   written by gve new (tsc -p my-video type-checks)
-  fonts/           optional .ttf/.otf/.woff/.woff2, used by family name: font-[Inter]
+  fonts/           optional .ttf/.otf/.ttc/.otc/.woff/.woff2, used by family name: font-[Inter]
   logo.svg, clip.mp4, music.mp3, words.json, data.csv …   assets, next to the scene
 ```
 
