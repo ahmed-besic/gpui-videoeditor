@@ -880,18 +880,23 @@ impl<'a> Bridge<'a> {
                 let family = self.assets.drawn_family(&inherited.family, 400, false);
                 match self.assets.svg(markup, &family, inherited.color, &self.svg) {
                     Ok(vector) => {
-                        // Inline SVG without width/height fills its container's width (CSS).
-                        if vector.fills_width && style.size.width.is_none() {
-                            style.size.width = Some(relative(1.).into());
+                        // Its attributes size it where no class or style does; without either
+                        // it fills its container's width (CSS).
+                        let (css, own) = (style.size.clone(), vector.attributes);
+                        let fills = own == Size::default();
+                        let width = own.width.or(fills.then(|| relative(1.)));
+                        style.size.width = css.width.or(width.map(Length::from));
+                        style.size.height = css.height.or(own.height.map(Length::from));
+                        // As in a browser, it doesn't shrink below a size they give in px.
+                        let percent = [style.size.width, style.size.height].iter().any(|l| {
+                            matches!(l, Some(Length::Definite(DefiniteLength::Fraction(_))))
+                        });
+                        if style.size != css && !percent && style.min_size == Default::default() {
+                            style.flex_shrink.get_or_insert(0.);
                         }
-                        // It scales its viewBox into the box (preserveAspectRatio meet).
-                        children.push(replaced(
-                            &mut style,
-                            Media::Vector(vector),
-                            ObjectFit::Contain,
-                            CENTER,
-                            parent_flow,
-                        ));
+                        let (fit, position) = vector.fit;
+                        let media = Media::Vector(vector);
+                        children.push(replaced(&mut style, media, fit, position, parent_flow));
                     }
                     Err(message) => self.warn_about(About::Asset, trail, "markup", &message),
                 }
