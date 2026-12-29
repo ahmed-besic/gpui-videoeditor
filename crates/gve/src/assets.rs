@@ -203,8 +203,10 @@ pub enum Part {
 pub struct Vector {
     key: u64,
     tree: Rc<ParsedSvg>,
-    /// The SVG's own size in CSS px.
+    /// The SVG's own size in CSS px, which lays it out.
     pub size: Size<f32>,
+    /// The size of what's drawn, which is fitted into its box.
+    pub drawn: Size<f32>,
     /// What an inline root's `width` and `height` size it to.
     pub attributes: Size<Option<DefiniteLength>>,
     /// How an inline SVG fits its box, by its root's `preserveAspectRatio`.
@@ -716,6 +718,7 @@ fn vector(
         let root = root_tag(markup).ok_or("no <svg> root element")?;
         let invalid = |e| format!("invalid SVG: {e}");
         let mut markup = Cow::Borrowed(markup);
+        let mut own_size = None;
         let mut attributes = Size::default();
         let mut fit = aspect_ratio("");
         if !inherited.is_empty() {
@@ -730,7 +733,8 @@ fn vector(
                 .map(|(name, value)| format!(" {name}=\"{value}\""))
                 .collect();
             let mut tag = root.replacen("<svg", &format!("<svg{missing}"), 1);
-            let (width, height) = (attr("width"), attr("height"));
+            let [width, height] = ["width", "height"].map(|name| attr(name).filter(|v| *v != "auto"));
+            let percent = [width, height].into_iter().flatten().any(|v| v.ends_with('%'));
             if width.is_some() || height.is_some() {
                 // usvg knows the units.
                 let alone = format!("{}/>", tag.trim_end_matches('/'));
@@ -746,28 +750,33 @@ fn vector(
                     width.map(|v| length(v, own.width())),
                     height.map(|v| length(v, own.height())),
                 );
+                own_size = (!percent).then(|| size(own.width(), own.height()));
             }
             if attr("viewBox").is_some() {
                 fit = aspect_ratio(attr("preserveAspectRatio").unwrap_or_default());
                 // usvg fits the viewBox into `width` and `height` (percentages of the viewBox),
                 // and the element would then fit that into its box. Without them the SVG is its
                 // viewBox, fitted once.
-                let percent = [width, height].into_iter().flatten().any(|v| v.ends_with('%'));
                 if percent || fit.0 != ObjectFit::Contain {
                     for name in ["width", "height"] {
                         tag = tag.replacen(&format!(" {name}=\""), &format!(" data-{name}=\""), 1);
                     }
                 }
+            } else if percent || width.is_some() != height.is_some() {
+                // usvg's size is then the content's, which isn't fitted into anything.
+                own_size = None;
+                fit = (ObjectFit::None, [Offset::Fraction(0.); 2]);
             }
             markup = Cow::Owned(markup.replacen(root, &tag, 1));
         }
         let tree = svg.parse_svg(markup.as_bytes()).map_err(invalid)?;
-        let natural = tree.tree().size();
-        let size = size(natural.width(), natural.height());
+        let drawn = tree.tree().size();
+        let drawn = size(drawn.width(), drawn.height());
         Ok(Vector {
             key,
             tree: Rc::new(tree),
-            size,
+            size: own_size.unwrap_or(drawn),
+            drawn,
             attributes,
             fit,
         })

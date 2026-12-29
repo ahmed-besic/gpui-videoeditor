@@ -887,12 +887,19 @@ impl<'a> Bridge<'a> {
                         let width = own.width.or(fills.then(|| relative(1.)));
                         style.size.width = css.width.or(width.map(Length::from));
                         style.size.height = css.height.or(own.height.map(Length::from));
-                        // As in a browser, it doesn't shrink below a size they give in px.
+                        // It doesn't shrink below a size they give in px, but with a `shrink` class
+                        // it does, however large its content.
                         let percent = [style.size.width, style.size.height].iter().any(|l| {
                             matches!(l, Some(Length::Definite(DefiniteLength::Fraction(_))))
                         });
                         if style.size != css && !percent && style.min_size == Default::default() {
-                            style.flex_shrink.get_or_insert(0.);
+                            match style.flex_shrink {
+                                None => style.flex_shrink = Some(0.),
+                                Some(_) => {
+                                    style.min_size.width = Some(px(0.).into());
+                                    style.min_size.height = Some(px(0.).into());
+                                }
+                            }
                         }
                         let (fit, position) = vector.fit;
                         let media = Media::Vector(vector);
@@ -1194,7 +1201,11 @@ impl gpui::Element for MediaContent {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let target = object_fit(self.fit, self.position, bounds, self.media.size());
+        let natural = match &self.media {
+            Media::Vector(vector) => vector.drawn,
+            media => media.size(),
+        };
+        let target = object_fit(self.fit, self.position, bounds, natural);
         let image = match &self.media {
             Media::Raster(image) => image.clone(),
             Media::Video(clip) => match cx.global_mut::<Assets>().video_frame(clip) {

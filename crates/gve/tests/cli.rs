@@ -1175,11 +1175,15 @@ fn an_inline_svgs_attributes_size_it_where_no_class_does() {
         ("", r#"width="400" height="100""#, [400., 100.]),
         ("flex", r#"width="400" height="100" preserveAspectRatio="none""#, [400., 100.]),
         ("flex", r#"width="400" height="100" preserveAspectRatio="none" class="shrink""#, [200., 100.]),
+        ("flex", r#"width="400" height="100" class="shrink""#, [200., 100.]),
         ("flex", r#"width="400" height="100" class="min-w-0""#, [200., 100.]),
         ("", r#"width="400""#, [400., 200.]),
         ("", r#"width="400" height="100" class="w-[50px]""#, [50., 100.]),
         ("", r#"width="400" height="100" style={{ height: 50 }}"#, [400., 50.]),
         ("", r#"width="400" height="200" class="w-full h-auto""#, [200., 100.]),
+        ("", r#"width="400" height="100" preserveAspectRatio="none" class="w-full h-auto""#, [200., 50.]),
+        ("", r#"width="400" height="100" preserveAspectRatio="xMidYMid slice" class="w-full h-auto""#, [200., 50.]),
+        ("", r#"width="400" height="auto" class="w-[100px]""#, [100., 50.]),
         ("", r#"width="50%" height="80""#, [100., 80.]),
         ("", "", [200., 100.]),
     ];
@@ -1263,6 +1267,39 @@ fn an_inline_svg_fits_its_box_by_preserve_aspect_ratio() {
                 let shows = format!("{across} {}{}", at(25, 2), at(25, 77));
                 assert_eq!(shows, *expected, "\"{fit}\", {size}, GVE_SVG_GPU={svg_gpu}");
             }
+        }
+    }
+}
+
+#[test]
+fn an_inline_svg_without_a_view_box_draws_at_its_own_scale() {
+    let dir = TempDir::new("svg-no-view-box");
+    let scene = |attributes: &str| {
+        dir.scene(&format!(
+            r#"export const meta = {{ width: 200, height: 150, fps: 30, duration: 1 }}
+               export default () => <div class="relative size-full bg-black">
+                 <svg {attributes}><circle cx="30" cy="30" r="20" fill="red" /></svg>
+               </div>"#
+        ))
+    };
+    let out = dir.0.join("frame.png");
+    for svg_gpu in ["0", "1"] {
+        for attributes in [
+            r#"width="100%" height="100%""#,
+            r#"width="100%" height="100""#,
+            r#"width="150""#,
+            r#"width="100%" height="100%" class="absolute inset-0""#,
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+                .env("GVE_SVG_GPU", svg_gpu)
+                .args(["frame", &scene(attributes), "--t", "0", "-o", out.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let frame = image::open(&out).unwrap().into_rgb8();
+            let red = |x: u32| frame.get_pixel(x, 30)[0] > 128;
+            let circle = [5, 15, 45, 55].map(red);
+            assert_eq!(circle, [false, true, true, false], "{attributes}, GVE_SVG_GPU={svg_gpu}");
         }
     }
 }
