@@ -8,6 +8,8 @@
 use bytemuck::{Pod, Zeroable};
 use gpui::{DevicePixels, Size};
 
+use crate::wgpu_renderer::{Compiled, compiled};
+
 /// A blurred region is at most this many times smaller than the original per axis.
 pub(crate) const MAX_LEVEL: usize = 6;
 
@@ -107,13 +109,13 @@ pub(crate) struct BlurComposite {
 }
 
 pub(crate) struct EffectPipelines {
-    pub(crate) blur_downsample: wgpu::RenderPipeline,
-    pub(crate) blur_gaussian: wgpu::RenderPipeline,
-    pub(crate) blur_composite: wgpu::RenderPipeline,
+    pub(crate) blur_downsample: Compiled<wgpu::RenderPipeline>,
+    pub(crate) blur_gaussian: Compiled<wgpu::RenderPipeline>,
+    pub(crate) blur_composite: Compiled<wgpu::RenderPipeline>,
     /// `BlendMode::Screen`'s composite.
-    pub(crate) screen_composite: wgpu::RenderPipeline,
+    pub(crate) screen_composite: Compiled<wgpu::RenderPipeline>,
     /// `BlendMode::Multiply`'s composite: two draws, in order.
-    pub(crate) multiply_composite: [wgpu::RenderPipeline; 2],
+    pub(crate) multiply_composite: [Compiled<wgpu::RenderPipeline>; 2],
     /// The format they draw, and blur textures hold.
     pub(crate) format: wgpu::TextureFormat,
 }
@@ -122,49 +124,54 @@ impl EffectPipelines {
     /// `layout` binds the globals, one instance record and an image, like sprites do.
     pub(crate) fn new(
         device: &wgpu::Device,
-        module: &wgpu::ShaderModule,
+        module: &Compiled<wgpu::ShaderModule>,
         layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let pipeline = |name: &str,
-                        vs_entry: &str,
-                        fs_entry: &str,
+        let pipeline = |name: &'static str,
+                        vs_entry: &'static str,
+                        fs_entry: &'static str,
                         blend: Option<wgpu::BlendState>,
                         depth_stencil: Option<wgpu::DepthStencilState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vs_entry),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fs_entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
+            // Faded layers are common, blurs and blend modes aren't.
+            let early = name == "blur_composite";
+            let (device, module, layout) = (device.clone(), module.clone(), layout.clone());
+            compiled(early, move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vs_entry),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fs_entry),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: depth_stencil.clone(),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
         };
         // Composites are drawn in a scene's pass, where later opaque quads were drawn first and
         // cover them. They blend a premultiplied layer color `cs, as` with the backdrop
         // `cb, ab` like CSS: `cs × (1 - ab) + cb × (1 - as) + as × ab × B(cb / ab, cs / as)`.
-        let composite = |name: &str, fs_entry: &str, color, alpha| {
+        let composite = |name: &'static str, fs_entry: &'static str, color, alpha| {
             pipeline(
                 name,
                 "vs_blur_composite",
@@ -244,8 +251,8 @@ pub(crate) struct EffectTextures {
     /// Two textures per level, which the Gaussian passes alternate between; level `n` is the
     /// target's size halved `n` times, rounded up.
     levels: Vec<[EffectTexture; 2]>,
-    /// What effect layers are drawn into, one per nesting, as large as the target.
-    layers: Vec<EffectTexture>,
+    /// What effect layers are drawn into, as large as the target, per nesting.
+    layers: Vec<Vec<EffectTexture>>,
     /// Holds the finished blurred regions of a batched run of non-overlapping backdrop blurs
     /// when they span multiple blur levels, so all of them composite in one pass.
     batch_atlas: Option<EffectTexture>,
@@ -283,19 +290,27 @@ impl EffectTextures {
         [self.size.width.0, self.size.height.0].map(|side| (side as u32).div_ceil(1 << level))
     }
 
-    /// The texture effect layers nested `nesting` deep are drawn into, created the first time
-    /// it's needed. Backdrop blurs in them copy from it.
-    pub(crate) fn layer(&mut self, device: &wgpu::Device, nesting: usize) -> &EffectTexture {
+    /// The `index`th texture that effect layers nested `nesting` deep are drawn into, created the
+    /// first time it's needed. Backdrop blurs in them copy from it, and it's copied to another.
+    pub(crate) fn layer(
+        &mut self,
+        device: &wgpu::Device,
+        nesting: usize,
+        index: usize,
+    ) -> &EffectTexture {
         while self.layers.len() <= nesting {
+            self.layers.push(Vec::new());
+        }
+        while self.layers[nesting].len() <= index {
             let texture = self.texture(
                 device,
                 "effect_layer_texture",
                 self.level_size(0),
-                wgpu::TextureUsages::COPY_SRC,
+                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             );
-            self.layers.push(texture);
+            self.layers[nesting].push(texture);
         }
-        &self.layers[nesting]
+        &self.layers[nesting][index]
     }
 
     fn texture(

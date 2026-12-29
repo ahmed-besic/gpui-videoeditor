@@ -4,7 +4,7 @@ import { useTime } from "gve";
 import type { GveElement } from "gve";
 import { cx, NBSP } from "./shared.ts";
 import { tokenize } from "./tokenize.ts";
-import type { Lang, TokenType } from "./tokenize.ts";
+import type { Lang, Token, TokenType } from "./tokenize.ts";
 
 /** Text colors per token type (a dark theme). */
 const COLORS: Record<TokenType, string> = {
@@ -16,6 +16,19 @@ const COLORS: Record<TokenType, string> = {
   function: "text-sky-300",
   property: "text-cyan-300",
 };
+
+/** What `tokenize` gave, kept: a block's code is the same on every frame. */
+const tokenized = new Map<string, Token[]>();
+
+function tokens(code: string, lang: Lang): Token[] {
+  const key = `${lang}\n${code}`;
+  let found = tokenized.get(key);
+  if (!found) {
+    if (tokenized.size >= 64) tokenized.clear();
+    tokenized.set(key, (found = tokenize(code.replace(/\t/g, "  "), lang)));
+  }
+  return found;
+}
 
 /** Props of `<CodeBlock>`. */
 export type CodeBlockProps = {
@@ -49,7 +62,7 @@ export function CodeBlock({ code, lang = "ts", title, typewriter = false, delay 
   const lines: Run[][] = [[]];
   // Where the typed text ends, while typing.
   let cursor: { line: number; at: number } | undefined;
-  for (const token of tokenize(code.replace(/\t/g, "  "), lang)) {
+  for (const token of tokens(code, lang)) {
     token.text.split("\n").forEach((part, i) => {
       if (i > 0) {
         const previous = lines[lines.length - 1]!;

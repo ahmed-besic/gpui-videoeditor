@@ -30,7 +30,7 @@ use gpui::{
 };
 
 use crate::{
-    assets::{self, About, Assets, Media},
+    assets::{self, About, Assets, Media, Part, Vector},
     style::{
         self, Corner, Gradient, GradientDirection, GradientShape, LetterSpacing, ObjectFit, Offset,
         Parsed, TextTransform, Transform, WhiteSpaceCollapse,
@@ -1196,101 +1196,150 @@ impl gpui::Element for MediaContent {
                 Some(image) => image,
                 None => return,
             },
-            Media::Vector(vector) => {
-                // As GPU paths (#82), unless corners are rounded or the transformation does more
-                // than move it (its gradients would stay put).
-                let moved = window.element_transformation();
-                let plain = moved.is_affine()
-                    && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
-                    && self.radii == Corners::default();
-                // Into whole device pixels, where GPUI paints the raster: halves round toward
-                // zero, as in GPUI's `round_to_device_pixel`.
-                let scale = window.scale_factor();
-                let round = |v: f32| (v.abs() - 0.5).ceil().copysign(v);
-                let snap = |b: Bounds<Pixels>| {
-                    let snap =
-                        |p: Point<Pixels>| p.map(|v| px(round(f32::from(v) * scale) / scale));
-                    Bounds::from_corners(snap(b.origin), snap(b.bottom_right()))
-                };
-                let snapped = snap(target);
-                let offset =
-                    point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
-                if plain && let Some(shapes) = cx.global_mut::<Assets>().shapes(vector, snapped) {
+            Media::Vector(vector) => return self.paint_vector(vector, target, bounds, window, cx),
+        };
+        let radii = self.radii.clamp_radii_for_quad_size(bounds.size);
+        // Fails only if the atlas can't allocate; the frame then lacks this image.
+        let _ = window.paint_image(bounds, target, radii, image, 0, false);
+    }
+}
+
+/// Into whole device pixels, where GPUI paints a raster: halves round toward zero, as in GPUI's
+/// `round_to_device_pixel`.
+fn snap(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let round = |v: f32| (v.abs() - 0.5).ceil().copysign(v);
+    let snap = |p: Point<Pixels>| p.map(|v| px(round(f32::from(v) * scale) / scale));
+    Bounds::from_corners(snap(bounds.origin), snap(bounds.bottom_right()))
+}
+
+impl MediaContent {
+    /// Draws an SVG into `target`, of which `bounds` shows: as GPU paths where it can (#82), with
+    /// rasters of the rest.
+    fn paint_vector(
+        &self,
+        vector: &Vector,
+        target: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let scale = window.scale_factor();
+        let moved = window.element_transformation();
+        let [[across, skew_x], [skew_y, down]] = moved.rotation_scale;
+        let only_moves = moved.rotation_scale == TransformationMatrix::unit().rotation_scale;
+        // Rounded corners need a raster, as does a transformation that does more than move and
+        // zoom: what shows is cut off along the axes.
+        let paths = moved.is_affine()
+            && (skew_x, skew_y) == (0., 0.)
+            && across.min(down) > 0.
+            && self.radii == Corners::default();
+        // A raster's pixels are the frame's, but for a zoom, so that's where the paths go.
+        let placed = if only_moves { snap(target, scale) } else { target };
+        let parts = match paths {
+            true => cx.global_mut::<Assets>().parts(vector, placed),
+            false => None,
+        };
+        // In a zoom, a gradient would stay put, and a raster over another part would get dark edges:
+        // its transparent pixels are black.
+        let parts = parts.filter(|parts| {
+            let zooms = |(i, part): (usize, &Part)| match part {
+                Part::Shape(shape) => shape.gradient_box == Bounds::default(),
+                Part::Raster(_) => i == 0,
+            };
+            only_moves || parts.iter().enumerate().all(zooms)
+        });
+        let Some(parts) = parts else {
+            return self.paint_svg_raster(vector, target, bounds, window, cx);
+        };
+        // Like the raster, it shows only in both its viewport and the element's box (object-fit
+        // cover and object-position can push it past the box): in all the pixels that touches,
+        // once moved, for the edges of what fills it.
+        let shown = target.intersect(&bounds);
+        let shown = if only_moves {
+            let offset = point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
+            let whole = |p: Point<Pixels>, round: fn(f32) -> f32| {
+                p.map(|v| px(round((f32::from(v) * scale * 64.).round() / 64.) / scale))
+            };
+            let shown = snap(shown, scale) + offset;
+            Bounds::from_corners(
+                whole(shown.origin, f32::floor) - offset,
+                whole(shown.bottom_right(), f32::ceil) - offset,
+            )
+        } else {
+            shown
+        };
+        for part in parts.iter() {
+            match part {
+                Part::Shape(shape) => {
                     let start = Instant::now();
-                    // Like the raster, it shows only in both its viewport and the element's box
-                    // (object-fit cover and object-position can push it past the box): in all
-                    // the pixels that touches, once moved, for the edges of what fills it.
-                    let shown = snap(target.intersect(&bounds)) + offset;
-                    let whole = |p: Point<Pixels>, round: fn(f32) -> f32| {
-                        p.map(|v| px(round((f32::from(v) * scale * 64.).round() / 64.) / scale))
-                    };
-                    let mask = ContentMask {
-                        bounds: Bounds::from_corners(
-                            whole(shown.origin, f32::floor) - offset,
-                            whole(shown.bottom_right(), f32::ceil) - offset,
-                        ),
-                    };
+                    let mask = ContentMask { bounds: shown };
                     window.with_content_mask(Some(mask), |window| {
-                        for shape in shapes.iter() {
-                            let (path, clip) = (shape.path.clone(), shape.clip.as_deref());
-                            window.paint_svg_path(path, shape.color, shape.gradient_box, clip);
-                        }
+                        let (path, clip) = (shape.path.clone(), shape.clip.as_deref());
+                        window.paint_svg_path(path, shape.color, shape.gradient_box, clip);
                     });
-                    let stats = &mut cx.global_mut::<Assets>().svg_stats;
-                    stats.paint += start.elapsed();
-                    stats.gpu_draws += 1;
-                    return;
+                    cx.global_mut::<Assets>().svg_stats.paint += start.elapsed();
                 }
-                let device = target
-                    .size
-                    .map(|l| DevicePixels((f32::from(l) * scale).round() as i32));
-                if device.width.0 <= 0 || device.height.0 <= 0 {
-                    return;
-                }
-                let svg = cx.svg_renderer();
-                // In cells, if the whole raster shows and its pixels are the frame's own where
-                // it lands, once moved. While an SVG with a fractional size moves, that comes and
-                // goes: once in one piece, it stays so, rather than being drawn again each time.
-                let landed = snap(target + offset);
-                let in_px = |v: DevicePixels| px(v.0 as f32 / scale);
-                let whole = moved
-                    .translation
-                    .iter()
-                    .all(|v| (v - v.round()).abs() < 1e-3)
-                    && landed == snap(target.intersect(&bounds) + offset)
-                    && landed.size.map(|l| (f32::from(l) * scale).round() as i32)
-                        == device.map(|l| l.0)
-                    && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;
-                let in_one_piece = cx.global::<Assets>().has_raster(vector, device);
-                if plain && whole && !in_one_piece {
-                    let Some(cells) = cx.global_mut::<Assets>().cells(vector, device, &svg) else {
-                        return;
-                    };
-                    let start = Instant::now();
-                    for SvgCell { origin, image } in cells.iter() {
-                        let at = Bounds {
-                            origin: landed.origin - offset + origin.map(in_px),
-                            size: image.size(0).map(in_px),
-                        };
-                        // As below, fails only if the atlas can't allocate.
-                        let _ = window.paint_image(at, at, self.radii, image.clone(), 0, false);
-                    }
-                    cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
-                    return;
-                }
-                let Some(image) = cx.global_mut::<Assets>().raster(vector, device, &svg) else {
-                    return;
-                };
-                image
+                Part::Raster(vector) => self.paint_svg_raster(vector, target, bounds, window, cx),
             }
+        }
+        cx.global_mut::<Assets>().svg_stats.gpu_draws += 1;
+    }
+
+    fn paint_svg_raster(
+        &self,
+        vector: &Vector,
+        target: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let scale = window.scale_factor();
+        let device = target
+            .size
+            .map(|l| DevicePixels((f32::from(l) * scale).round() as i32));
+        if device.width.0 <= 0 || device.height.0 <= 0 {
+            return;
+        }
+        let svg = cx.svg_renderer();
+        // In cells, if the whole raster shows and its pixels are the frame's own where it lands,
+        // once moved. While an SVG with a fractional size moves, that comes and goes: once in one
+        // piece, it stays so, rather than being drawn again each time.
+        let moved = window.element_transformation();
+        let offset = point(moved.translation[0], moved.translation[1]).map(|v| px(v / scale));
+        let landed = snap(target + offset, scale);
+        let in_px = |v: DevicePixels| px(v.0 as f32 / scale);
+        let whole = moved.is_affine()
+            && moved.rotation_scale == TransformationMatrix::unit().rotation_scale
+            && self.radii == Corners::default()
+            && (moved.translation.iter()).all(|v| (v - v.round()).abs() < 1e-3)
+            && landed == snap(target.intersect(&bounds) + offset, scale)
+            && landed.size.map(|l| (f32::from(l) * scale).round() as i32) == device.map(|l| l.0)
+            && device.width.0.max(device.height.0) <= MAX_SVG_RASTER_SIZE;
+        let assets = cx.global_mut::<Assets>();
+        if whole && !assets.has_raster(vector, device) {
+            let Some(cells) = assets.cells(vector, device, &svg) else {
+                return;
+            };
+            let start = Instant::now();
+            for SvgCell { origin, image } in cells.iter() {
+                let at = Bounds {
+                    origin: landed.origin - offset + origin.map(in_px),
+                    size: image.size(0).map(in_px),
+                };
+                // As below, fails only if the atlas can't allocate.
+                let _ = window.paint_image(at, at, self.radii, image.clone(), 0, false);
+            }
+            cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
+            return;
+        }
+        let Some(image) = assets.raster(vector, device, &svg) else {
+            return;
         };
         let radii = self.radii.clamp_radii_for_quad_size(bounds.size);
         let start = Instant::now();
         // Fails only if the atlas can't allocate; the frame then lacks this image.
         let _ = window.paint_image(bounds, target, radii, image, 0, false);
-        if matches!(self.media, Media::Vector(_)) {
-            cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
-        }
+        cx.global_mut::<Assets>().svg_stats.upload += start.elapsed();
     }
 }
 

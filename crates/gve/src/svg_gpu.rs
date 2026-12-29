@@ -1,16 +1,26 @@
 //! SVGs drawn as GPUI paths instead of resvg rasters (#82), on hardware GPUs (see
-//! `render::svg_route`). Only when every node is in this subset: paths filled or stroked (no
-//! dashes) with a color or a padded linear or radial gradient of 2 to 4 stops (radial: focus at
+//! `render::svg_route`). Only the nodes in this subset: paths filled or stroked with a color or a padded linear or radial gradient of 2 to 4 stops (radial: focus at
 //! the center, not rotated), group transforms, and clip paths of one path (not nested) where
 //! clipping each shape matches clipping the group. Anything else (group opacity, masks, filters, blend modes, patterns, images, text, and
-//! gradients resvg would interpolate differently) is rasterized by resvg.
+//! gradients resvg would interpolate differently) is rasterized by resvg, which then draws the same
+//! picture on every frame where only the paths around it move.
 
 use gpui::{
     Background, Bounds, FillOptions, FillRule, Hsla, LinearColorStop, Path, PathBuilder, PathStyle,
     Pixels, Rgba, linear_color_stop, linear_gradient_stops, point, px, radial_gradient, size,
 };
-use std::rc::Rc;
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    rc::Rc,
+};
 use usvg::tiny_skia_path::{self as skia, PathSegment, PathStroker, Transform};
+
+/// What an SVG is drawn as, bottom to top.
+pub enum Part {
+    Shape(Shape),
+    /// Neighboring nodes outside the subset, each with the transformation of the group it's in.
+    Raster(Vec<(usvg::Node, Transform)>),
+}
 
 pub struct Shape {
     pub path: Path,
@@ -35,8 +45,8 @@ fn meet(a: Box2, b: Box2) -> Option<Box2> {
     (both[0] <= both[2] && both[1] <= both[3]).then_some(both)
 }
 
-/// `tree`'s shapes drawn into `target` (logical px), or `None` if any node is outside the subset.
-pub fn shapes(tree: &usvg::Tree, target: Bounds<Pixels>) -> Option<Vec<Shape>> {
+/// `tree`'s parts, its shapes drawn into `target` (logical px), or `None` if it's all one raster.
+pub fn parts(tree: &usvg::Tree, target: Bounds<Pixels>) -> Option<Vec<Part>> {
     let svg = tree.size();
     let base = Transform::from_row(
         f32::from(target.size.width) / svg.width(),
@@ -46,9 +56,88 @@ pub fn shapes(tree: &usvg::Tree, target: Bounds<Pixels>) -> Option<Vec<Shape>> {
         f32::from(target.origin.x),
         f32::from(target.origin.y),
     );
-    let mut shapes = Vec::new();
-    group(tree.root(), base, None, &mut shapes)?;
-    Some(shapes)
+    // A blend mode needs what's under it in the same raster.
+    if blends(tree.root()) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    split(tree.root(), base, Transform::identity(), &mut parts)?;
+    let shapes = parts.iter().any(|p| matches!(p, Part::Shape(_)));
+    (shapes || parts.is_empty()).then_some(parts)
+}
+
+/// `g`'s children as shapes where they're in the subset, and as rasters where not. `base` places
+/// the SVG in its target, and `parent` the group in the SVG. `None` if `g` is drawn as one layer.
+fn split(g: &usvg::Group, base: Transform, parent: Transform, parts: &mut Vec<Part>) -> Option<()> {
+    if layered(g) || g.clip_path().is_some() {
+        return None;
+    }
+    let ts = parent.pre_concat(g.transform());
+    for node in g.children() {
+        let mut shapes = Vec::new();
+        if self::node(node, base.pre_concat(ts), None, &mut shapes).is_some() {
+            parts.extend(shapes.into_iter().map(Part::Shape));
+            continue;
+        }
+        if let usvg::Node::Group(child) = node
+            && split(child, base, ts, parts).is_some()
+        {
+            continue;
+        }
+        match parts.last_mut() {
+            Some(Part::Raster(nodes)) => nodes.push((node.clone(), ts)),
+            _ => parts.push(Part::Raster(vec![(node.clone(), ts)])),
+        }
+    }
+    Some(())
+}
+
+fn blends(g: &usvg::Group) -> bool {
+    g.children().iter().any(|node| {
+        matches!(node, usvg::Node::Group(g)
+            if g.blend_mode() != usvg::BlendMode::Normal || blends(g))
+    })
+}
+
+/// Tells `nodes` from any others drawn, so that their raster can be kept while the rest of their
+/// SVG changes: with the SVG's `size`, which they're scaled from. `None` with an embedded image,
+/// which `Debug` doesn't show.
+pub fn key(size: usvg::Size, nodes: &[(usvg::Node, Transform)]) -> Option<u64> {
+    fn has_image(node: &usvg::Node) -> bool {
+        let mut found = matches!(node, usvg::Node::Image(_));
+        node.subroots(|root| found |= root.children().iter().any(has_image));
+        if let usvg::Node::Group(g) = node {
+            found |= g.children().iter().any(has_image);
+        }
+        found
+    }
+    if nodes.iter().any(|(node, _)| has_image(node)) {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    format!("{size:?}{nodes:?}").hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Group opacity, masks, filters and blend modes composite the group as a layer.
+fn layered(g: &usvg::Group) -> bool {
+    g.opacity().get() != 1.
+        || g.blend_mode() != usvg::BlendMode::Normal
+        || g.mask().is_some()
+        || !g.filters().is_empty()
+}
+
+fn node(
+    node: &usvg::Node,
+    ts: Transform,
+    clip: Option<&Rc<Path>>,
+    shapes: &mut Vec<Shape>,
+) -> Option<()> {
+    match node {
+        usvg::Node::Group(child) => group(child, ts, clip, shapes),
+        usvg::Node::Path(p) => path(p, ts, clip, shapes),
+        usvg::Node::Image(_) | usvg::Node::Text(_) => None,
+    }
 }
 
 fn group(
@@ -57,12 +146,7 @@ fn group(
     clip: Option<&Rc<Path>>,
     shapes: &mut Vec<Shape>,
 ) -> Option<()> {
-    // Group opacity, masks, filters and blend modes composite the group as a layer.
-    let layered = g.opacity().get() != 1.
-        || g.blend_mode() != usvg::BlendMode::Normal
-        || g.mask().is_some()
-        || !g.filters().is_empty();
-    if layered {
+    if layered(g) {
         return None;
     }
     let ts = parent.pre_concat(g.transform());
@@ -79,12 +163,8 @@ fn group(
         }
     };
     let first = shapes.len();
-    for node in g.children() {
-        match node {
-            usvg::Node::Group(child) => group(child, ts, clip, shapes)?,
-            usvg::Node::Path(p) => self::path(p, ts, clip, shapes)?,
-            usvg::Node::Image(_) | usvg::Node::Text(_) => return None,
-        }
+    for child in g.children() {
+        node(child, ts, clip, shapes)?;
     }
     // resvg clips the group as one layer. Clipping each shape instead matches it except where
     // two shapes overlap at the clip's antialiased edge: there the lower one shows through.
@@ -186,18 +266,22 @@ fn path(
         None => None,
     };
     let stroke = match p.stroke() {
-        Some(stroke) if stroke.dasharray().is_some() => return None,
-        // Stroked in user space, so a non-uniform scale stretches it as in resvg.
-        Some(stroke) => match p.data().stroke(
-            &stroke.to_tiny_skia(),
-            PathStroker::compute_resolution_scale(&ts),
-        ) {
-            Some(outline) => Some((
-                build(&outline, ts, usvg::FillRule::NonZero)?,
-                paint(stroke.paint(), stroke.opacity().get(), ts)?,
-            )),
-            None => None,
-        },
+        // Dashed and stroked in user space, so a non-uniform scale stretches it as in resvg.
+        Some(stroke) => {
+            let scale = PathStroker::compute_resolution_scale(&ts);
+            let style = stroke.to_tiny_skia();
+            let outline = match &style.dash {
+                Some(dash) => (p.data().dash(dash, scale)).and_then(|d| d.stroke(&style, scale)),
+                None => p.data().stroke(&style, scale),
+            };
+            match outline {
+                Some(outline) => Some((
+                    build(&outline, ts, usvg::FillRule::NonZero)?,
+                    paint(stroke.paint(), stroke.opacity().get(), ts)?,
+                )),
+                None => None,
+            }
+        }
         None => None,
     };
     let order = match p.paint_order() {
@@ -328,7 +412,8 @@ fn color(c: usvg::Color, alpha: f32) -> Hsla {
 mod tests {
     use super::*;
 
-    fn drawn_as_paths(body: &str) -> bool {
+    /// The parts `body` is drawn as: whether each is a shape, or `None` if it's one raster.
+    fn drawn(body: &str) -> Option<Vec<bool>> {
         let markup = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
             <linearGradient id="two"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
@@ -342,7 +427,27 @@ mod tests {
         );
         let tree = usvg::Tree::from_str(&markup, &Default::default(), &Default::default()).unwrap();
         let target = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
-        shapes(&tree, target).is_some()
+        let parts = parts(&tree, target)?;
+        Some(parts.iter().map(|p| matches!(p, Part::Shape(_))).collect())
+    }
+
+    #[test]
+    fn should_rasterize_only_what_paths_cant_draw() {
+        let faded = r#"<g opacity="0.5"><rect width="50" height="50"/><rect width="9" height="9"/></g>"#;
+        let line = r#"<path d="M0 0 L50 50" fill="none" stroke="red"/>"#;
+        for (body, expected) in [
+            (format!("{faded}{line}"), vec![false, true]),
+            // Neighbors share a raster, and a plain group is taken apart.
+            (
+                format!(r#"<g transform="scale(2)">{line}{faded}{faded}</g>{line}"#),
+                vec![true, false, true],
+            ),
+        ] {
+            assert_eq!(drawn(&body), Some(expected), "{body}");
+        }
+        // What blends needs what's under it, so it's all one raster.
+        let blended = r#"<g><rect width="9" height="9" style="mix-blend-mode:screen"/></g>"#;
+        assert_eq!(drawn(&format!("{line}{blended}")), None);
     }
 
     #[test]
@@ -366,7 +471,7 @@ mod tests {
             ),
             (
                 r#"<path d="M0 0 L50 50" stroke="red" stroke-dasharray="4 2"/>"#,
-                false,
+                true,
             ),
             (
                 r#"<circle cx="50" cy="50" r="40" fill="url(#off)"/>"#,
@@ -394,7 +499,7 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(drawn_as_paths(body), expected, "{body}");
+            assert_eq!(drawn(body).is_some(), expected, "{body}");
         }
     }
 }

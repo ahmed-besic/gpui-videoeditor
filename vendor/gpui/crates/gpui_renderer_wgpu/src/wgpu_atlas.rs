@@ -22,6 +22,7 @@ const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
 
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
+const MAX_SPARE_DEDICATED_TEXTURES: usize = 2;
 
 fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
     size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
@@ -69,6 +70,9 @@ struct WgpuAtlasTextures {
     max_texture_size: u32,
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
+    /// The last dedicated textures whose tile was removed, for the next tiles of their size: a
+    /// playing video needs one every frame. Dropping and making them can wait for the GPU.
+    spare_dedicated: Vec<(wgpu::Texture, wgpu::TextureView)>,
     pending_uploads: FxHashMap<(AtlasTextureId, u32), PendingUpload>,
     next_texture_generation: u64,
     dropped_textures: bool,
@@ -96,6 +100,7 @@ impl WgpuAtlas {
             max_texture_size,
             color_texture_format,
             storage: WgpuAtlasStorage::default(),
+            spare_dedicated: Vec::new(),
             pending_uploads: FxHashMap::default(),
             next_texture_generation: 0,
             dropped_textures: false,
@@ -248,6 +253,7 @@ impl WgpuAtlas {
         self.state.lock().clear(|textures| {
             textures.dropped_textures |= textures.storage.has_live_textures();
             textures.storage = WgpuAtlasStorage::default();
+            textures.spare_dedicated.clear();
             textures.pending_uploads.clear();
         });
     }
@@ -260,6 +266,7 @@ impl WgpuAtlas {
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
+            textures.spare_dedicated.clear();
             textures.pending_uploads.clear();
             textures.dropped_textures = false;
             #[cfg(not(target_family = "wasm"))]
@@ -368,10 +375,20 @@ impl AtlasBackend for WgpuAtlasTextures {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 self.dropped_textures = true;
-                self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
                 self.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);
+                let mut dropped = !texture.dedicated;
+                if texture.dedicated {
+                    self.spare_dedicated.push((texture.texture, texture.view));
+                    if self.spare_dedicated.len() > MAX_SPARE_DEDICATED_TEXTURES {
+                        self.spare_dedicated.remove(0);
+                        dropped = true;
+                    }
+                }
+                if dropped {
+                    self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
+                }
             } else {
                 *texture_slot = Some(texture);
             }
@@ -448,23 +465,33 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("atlas"),
-            size: wgpu::Extent3d {
-                width: size.width.0 as u32,
-                height: size.height.0 as u32,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let extent = wgpu::Extent3d {
+            width: size.width.0 as u32,
+            height: size.height.0 as u32,
+            depth_or_array_layers: 1,
+        };
+        let spare = self
+            .spare_dedicated
+            .iter()
+            .position(|(spare, _)| spare.size() == extent && spare.format() == format)
+            .filter(|_| dedicated);
+        let (texture, view) = if let Some(spare) = spare {
+            self.spare_dedicated.remove(spare)
+        } else {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("atlas"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
+        };
 
         let texture_list = &mut self.storage[kind];
         let index = texture_list.free_list.pop();
@@ -850,6 +877,43 @@ mod tests {
         assert!(atlas.get_texture_info(small_tile.texture_id).is_some());
         assert!(atlas.take_dropped_textures());
         assert!(!atlas.take_dropped_textures());
+        Ok(())
+    }
+
+    #[test]
+    fn removed_dedicated_textures_are_reused_at_their_size() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let insert = |id, height: i32| -> anyhow::Result<_> {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(id),
+                frame_index: 0,
+            });
+            let size = Size {
+                width: DevicePixels(1400),
+                height: DevicePixels(height),
+            };
+            let tile = atlas
+                .get_or_insert_with(key.clone(), &mut || {
+                    Ok(Some((size, Cow::Owned(vec![0u8; 1400 * height as usize * 4]))))
+                })?
+                .context("tile should be allocated")?;
+            let lock = atlas.state.lock();
+            let texture = lock.backend.storage.get(tile.texture_id);
+            let texture = texture.context("texture should exist")?;
+            Ok((key, texture.texture.clone(), texture.generation))
+        };
+
+        let (first_key, first, first_generation) = insert(1, 300)?;
+        atlas.remove(&first_key);
+        let (_, taller, _) = insert(2, 301)?;
+        let (_, second, second_generation) = insert(3, 300)?;
+        let (_, third, _) = insert(4, 300)?;
+
+        assert_ne!(taller, first);
+        assert_eq!(second, first);
+        assert_ne!(second_generation, first_generation);
+        assert_ne!(third, first);
         Ok(())
     }
 

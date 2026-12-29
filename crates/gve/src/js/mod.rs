@@ -29,7 +29,8 @@ use serde::Deserialize;
 
 use packages::{Cache, Kind};
 use transpile::{
-    CommonJsExports, Transpiled, code_frame, is_module, library_contains, library_get, transpile,
+    CommonJsExports, MATHJAX, Transpiled, code_frame, is_module, library_contains, library_get,
+    transpile,
 };
 pub use transpile::{declarations, library_exports};
 
@@ -941,6 +942,10 @@ impl Loader for Modules {
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
+        if name == "gve:mathjax.js" {
+            // SAFETY: the QuickJS this is built with wrote it.
+            return unsafe { Module::load(ctx.clone(), MATHJAX) };
+        }
         let (code, common_js) = self
             .remember(self.load_code(name))
             .map_err(|message| rquickjs::Error::new_loading_message(name, message))?;

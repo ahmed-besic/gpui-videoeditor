@@ -365,6 +365,53 @@ fn an_odd_size_fails_mp4_before_rendering_and_renders_in_formats_that_take_it() 
 }
 
 #[test]
+fn a_draft_is_smaller_with_fewer_frames_and_lays_out_the_same() {
+    // Given a 4:5 scene at 60 fps with motion blur: rows with 1 px borders over a white bar,
+    let dir = TempDir::new("draft");
+    let scene = dir.0.join("scene.tsx");
+    fs::write(
+        &scene,
+        r#"export const meta = { width: 1080, height: 1350, fps: 60, duration: 0.5, motionBlur: {} };
+           export default ({ t }) => <div class="size-full bg-black">
+             {Array.from({ length: 12 }, () => <div class="h-auto border border-black"><div class="h-[21px]" /></div>)}
+             <div class="h-[400px] bg-white" style={{ x: t }} />
+           </div>;"#,
+    )
+    .unwrap();
+    let scene = scene.to_str().unwrap();
+    let mp4 = dir.0.join("draft.mp4");
+    let mp4 = mp4.to_str().unwrap();
+
+    // when it's rendered as a draft,
+    gve(&["render", scene, "--quality", "draft", "-o", mp4]);
+
+    // then it's 540p with even sides, as long as the video, at 30 fps or fewer,
+    let stream = "stream=width,height,r_frame_rate,duration";
+    let probe = run(
+        "ffprobe",
+        &["-v", "error", "-show_entries", stream, "-of", "csv=p=0", mp4],
+    );
+    let probe = String::from_utf8(probe).unwrap();
+    let fields: Vec<_> = probe.trim().split(',').collect();
+    let [width, height, fps, duration] = fields[..] else {
+        panic!("{probe}");
+    };
+    assert_eq!((width, height), ("540", "674"));
+    assert!(["30/1", "20/1"].contains(&fps), "{fps}");
+    assert_eq!(duration.parse(), Ok(0.5));
+
+    // and the bar is where the full size has it: at 12 rows of 23 px.
+    let luma = run(
+        "ffmpeg",
+        &[
+            "-v", "error", "-i", mp4, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+        ],
+    );
+    let bar = luma.chunks(540).position(|row| row[270] > 128);
+    assert_eq!(bar, Some(12 * 23 / 2));
+}
+
+#[test]
 fn a_missing_font_weight_warns_once_naming_the_face_used() {
     // Given text asking for faces the bundled families lack, twice each,
     let dir = TempDir::new("faces");

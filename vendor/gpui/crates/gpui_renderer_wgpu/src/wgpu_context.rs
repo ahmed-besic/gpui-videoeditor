@@ -203,15 +203,30 @@ impl WgpuContext {
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         // macOS wgpu is built with only its Metal backend (default features).
-        let backends = if cfg!(target_os = "macos") {
-            wgpu::Backends::METAL
-        } else if cfg!(target_os = "windows") {
-            // Every Windows 10+ machine has DX12, with WARP as a software adapter when
-            // there's no GPU.
-            wgpu::Backends::DX12
-        } else {
-            wgpu::Backends::VULKAN | wgpu::Backends::GL
-        };
+        if cfg!(target_os = "macos") {
+            return Self::create_headless_on(wgpu::Backends::METAL);
+        }
+        // Every Windows 10+ machine has DX12, with WARP as a software adapter when there's
+        // no GPU.
+        if cfg!(target_os = "windows") {
+            return Self::create_headless_on(wgpu::Backends::DX12);
+        }
+        // The GL backend loads Mesa's whole GL stack, for a GPU that Vulkan can't drive. Without
+        // any GPU there's nothing for it to find.
+        let has_gpu = ["/dev/dri", "/dev/nvidia0", "/dev/dxg"]
+            .iter()
+            .any(|device| std::path::Path::new(device).exists());
+        if Self::device_id_filter().is_none()
+            && let Ok(created) = Self::create_headless_on(wgpu::Backends::VULKAN)
+            && (!has_gpu || vulkan_choice_is_final(&created.0.adapter.get_info(), None))
+        {
+            return Ok(created);
+        }
+        Self::create_headless_on(wgpu::Backends::VULKAN | wgpu::Backends::GL)
+    }
+
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    fn create_headless_on(backends: wgpu::Backends) -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         let instance = Self::instance_with_backends(None, backends);
         let device_id_filter = Self::device_id_filter();
         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =

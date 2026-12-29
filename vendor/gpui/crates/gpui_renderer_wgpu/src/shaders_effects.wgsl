@@ -157,7 +157,7 @@ fn blur_composite_color(input: BlurCompositeVarying) -> vec4<f32> {
     var position = input.local_position;
     if (is_projective(composite.transformation)) {
         let scale = projective_scale(projection_matrix(composite.transformation),
-            projection_row(composite.transformation), input.position.xy, position,
+            projection_row(composite.transformation), device_xy(input.position), position,
             rounded_rect_normal(position, bounds, corner_radii));
         position *= scale;
         bounds *= scale;
@@ -168,7 +168,7 @@ fn blur_composite_color(input: BlurCompositeVarying) -> vec4<f32> {
     let coverage = saturate(0.5 - distance) * composite.opacity;
 
     // Bilinear, within the centers of the image's outermost texels.
-    let texel = (input.position.xy - composite.region_origin) / composite.level_scale;
+    let texel = (device_xy(input.position) - composite.region_origin) / composite.level_scale;
     let clamped = clamp(texel, vec2<f32>(0.5), composite.region_size - 0.5);
     let texture_size = vec2<f32>(textureDimensions(t_sprite, 0));
     let color = textureSampleLevel(t_sprite, s_sprite, (composite.atlas_origin + clamped) / texture_size, 0.0);

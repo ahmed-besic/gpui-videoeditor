@@ -1567,6 +1567,7 @@ pub struct Window {
     element_fraction: Point<ScaledPixels>,
     /// See [`Self::note_box`].
     painted_boxes: Vec<PaintedBox>,
+    layout_only: bool,
     content_mask_stack: Vec<ContentMask<Pixels>>,
     requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2792,6 +2793,7 @@ impl Window {
             element_transformation_3d: None,
             element_fraction: Point::default(),
             painted_boxes: Vec::new(),
+            layout_only: false,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -3893,16 +3895,23 @@ impl Window {
         self.text_style().line_height_in_pixels(self.rem_size())
     }
 
-    /// Rounds a logical value to the nearest device pixel.
+    /// The scale whose device pixels layout snaps to. A window drawn below 1x (a smaller preview
+    /// of the same picture) lays out as it does at 1x, so nothing moves or wraps differently.
+    pub(crate) fn layout_scale_factor(&self) -> f32 {
+        self.scale_factor().max(1.)
+    }
+
+    /// Rounds a logical value to the nearest pixel layout snaps to: a device pixel, from 1x up.
     #[inline]
     pub fn pixel_snap(&self, value: Pixels) -> Pixels {
-        px(round_to_device_pixel(value.0, self.scale_factor()) / self.scale_factor())
+        let scale_factor = self.layout_scale_factor();
+        px(round_to_device_pixel(value.0, scale_factor) / scale_factor)
     }
 
     /// f64 variant of [`Self::pixel_snap`].
     #[inline]
     pub fn pixel_snap_f64(&self, value: f64) -> f64 {
-        let scale_factor = f64::from(self.scale_factor());
+        let scale_factor = f64::from(self.layout_scale_factor());
         round_half_toward_zero_f64(value * scale_factor) / scale_factor
     }
 
@@ -4212,6 +4221,12 @@ impl Window {
         self.capslock
     }
 
+    /// Makes later draws stop after layout and prepaint: nothing is painted, so no glyph or image
+    /// is rasterized.
+    pub fn set_layout_only(&mut self, layout_only: bool) {
+        self.layout_only = layout_only;
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
@@ -4505,7 +4520,7 @@ impl Window {
         // Layout all root elements. Like the root element on the web, which
         // stretches to fill the viewport unless explicitly sized, window roots
         // fill the window when their size is `auto`.
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.layout_scale_factor();
         #[cfg(feature = "profiler")]
         let request_layout_start = self.window_profiler.now();
         let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
@@ -4549,6 +4564,10 @@ impl Window {
         self.next_frame
             .prepare_hitboxes(&order, prepainted_count, deferred_native_views);
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+
+        if self.layout_only {
+            return;
+        }
 
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
@@ -6735,7 +6754,7 @@ impl Window {
         cx.layout_id_buffer.clear();
         cx.layout_id_buffer.extend(children);
         let rem_size = self.rem_size();
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.layout_scale_factor();
 
         let scope = self.element_id_stack.hash();
         self.layout_engine.as_mut().unwrap().request_layout(
@@ -6829,7 +6848,7 @@ impl Window {
         self.invalidator.debug_assert_prepaint();
 
         let rem_size = self.rem_size();
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.layout_scale_factor();
         let scope = self.element_id_stack.hash();
         self.layout_engine.as_mut().unwrap().request_keyed_measure(
             scope,
@@ -6879,7 +6898,7 @@ impl Window {
     pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
         self.invalidator.debug_assert_prepaint();
 
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.layout_scale_factor();
         let mut bounds = self
             .layout_engine
             .as_mut()

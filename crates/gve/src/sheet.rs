@@ -2,10 +2,10 @@
 //! one look shows the whole video. The tiles render small; the sheet itself is a GVE frame of
 //! `img`s and labels.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, thread};
 
-use anyhow::{Context as _, Result};
-use gpui::{ImageFrame, RenderImage};
+use anyhow::{Context as _, Result, anyhow};
+use gpui::{BgraImage, ImageFrame, RenderImage};
 use image::imageops::{self, FilterType};
 
 use crate::{
@@ -69,6 +69,7 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
     renderer.set_scale(render_scale);
     let mut tiles = Vec::with_capacity(times.len());
     let mut shown = Vec::with_capacity(times.len());
+    let mut pictures = Vec::with_capacity(times.len());
     for (i, &t) in times.iter().enumerate() {
         let frame_result = if t == 0. {
             first_frame.take().map_or_else(|| scene.frame(t), Ok)
@@ -81,26 +82,9 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
                 let picture = match renderer.render_frame(tree) {
                     Ok(image) => {
                         let key = format!("__gve_sheet_tile_{i:03}");
-                        let size = image.size();
-                        let (w, h) = (u32::from(size.width), u32::from(size.height));
-                        let bgra = if w != tile_w || h != tile_h {
-                            // `Triangle` filters each of the 4 channels identically and
-                            // independently, so resizing BGRA in place skips two channel swaps
-                            // and a PNG round-trip while staying bit-identical.
-                            let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
-                                w,
-                                h,
-                                image.into_bytes(),
-                            )
-                            .context("reading tile pixels")?;
-                            imageops::resize(&buf, tile_w, tile_h, FilterType::Triangle).into_raw()
-                        } else {
-                            image.into_bytes()
-                        };
-                        let frame = ImageFrame::from_bgra(tile_w, tile_h, bgra, Default::default())
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
-                        renderer
-                            .insert_raster(key.clone(), Arc::new(RenderImage::from_frames([frame])));
+                        // While the next tile is drawn.
+                        let shrunk = thread::spawn(move || shrink(image, tile_w, tile_h));
+                        pictures.push((key.clone(), shrunk));
                         Ok(key)
                     }
                     Err(e) => Err(format!("{e:#}")),
@@ -120,6 +104,10 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
             }),
         });
     }
+    for (key, picture) in pictures {
+        let picture = picture.join().map_err(|_| anyhow!("resizing a tile panicked"))??;
+        renderer.insert_raster(key, picture);
+    }
     let cols = options
         .cols
         .unwrap_or_else(|| default_cols(tiles.len(), tile_w, tile_h))
@@ -138,6 +126,24 @@ pub fn sheet(scene_path: &str, options: &Options, out: &str) -> Result<Vec<Shown
     let image = renderer.render_frame(tree)?;
     crate::save_png(image, Path::new(out))?;
     Ok(shown)
+}
+
+/// A drawn frame at a tile's size.
+fn shrink(image: BgraImage, tile_w: u32, tile_h: u32) -> Result<Arc<RenderImage>> {
+    let size = image.size();
+    let (w, h) = (u32::from(size.width), u32::from(size.height));
+    let bgra = if w != tile_w || h != tile_h {
+        // `Triangle` filters each of the 4 channels identically and independently, so resizing BGRA
+        // in place skips two channel swaps and a PNG round-trip while staying bit-identical.
+        let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, image.into_bytes())
+            .context("reading tile pixels")?;
+        imageops::resize(&buf, tile_w, tile_h, FilterType::Triangle).into_raw()
+    } else {
+        image.into_bytes()
+    };
+    let frame = ImageFrame::from_bgra(tile_w, tile_h, bgra, Default::default())
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(Arc::new(RenderImage::from_frames([frame])))
 }
 
 /// Columns that make the sheet about 16:9.

@@ -54,11 +54,12 @@ const LIBRARY_SOURCES: &[(&str, &str)] = &[
     ("math.ts", include_str!("../../../../js/math/index.ts")),
     ("tex.ts", include_str!("../../../../js/math/tex.ts")),
     ("draw.tsx", include_str!("../../../../js/math/draw.tsx")),
-    (
-        "mathjax.js",
-        include_str!("../../../../js/math/mathjax.js"),
-    ),
+    // Loaded from `MATHJAX`.
+    ("mathjax.js", ""),
 ];
+
+/// `js/math/mathjax.js` as QuickJS bytecode, from `build.rs`.
+pub const MATHJAX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mathjax.qjs"));
 
 /// Module names of library files are `gve:<file>`; each file is transpiled lazily on first use.
 static LIBRARY_CACHE: [OnceLock<Transpiled>; LIBRARY_SOURCES.len()] =

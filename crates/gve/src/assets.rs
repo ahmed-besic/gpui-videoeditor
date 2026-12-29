@@ -21,8 +21,8 @@ use gpui::{
 };
 
 use crate::{
-    media::{self, Frame, MediaInfo, VideoDecoder},
-    svg_gpu::{self, Shape},
+    media::{self, MediaInfo, VideoDecoder},
+    svg_gpu,
 };
 
 pub const SANS: &str = "IBM Plex Sans";
@@ -192,6 +192,12 @@ pub fn faces(fonts: &[Cow<'static, [u8]>]) -> Vec<Face> {
         .collect()
 }
 
+/// What an SVG is drawn as on a hardware GPU, bottom to top.
+pub enum Part {
+    Shape(svg_gpu::Shape),
+    Raster(Vector),
+}
+
 #[derive(Clone)]
 pub struct Vector {
     key: u64,
@@ -236,11 +242,11 @@ pub struct Assets {
     /// Whether SVGs draw as GPU paths where they can (#82; set by the renderer), and those paths
     /// by SVG and target bounds, `None` where they can't.
     pub svg_paths: bool,
-    shapes: HashMap<(u64, [u32; 4]), Cached<Option<Rc<[Shape]>>>>,
+    parts: HashMap<(u64, [u32; 4]), Cached<Option<Rc<[Part]>>>>,
     /// Media files' streams, by path.
     probes: HashMap<PathBuf, Cached<Result<MediaInfo, String>>>,
     /// One decoder per clip: path and media key.
-    decoders: HashMap<(PathBuf, String), Cached<Decoder>>,
+    decoders: HashMap<(PathBuf, String), Cached<VideoDecoder>>,
     /// The media keys in this frame, which must be distinct.
     media_keys: HashSet<String>,
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
@@ -298,12 +304,6 @@ pub enum About {
     Asset,
 }
 
-struct Decoder {
-    decoder: VideoDecoder,
-    /// The frame last painted and its image, which is reused while the frame stays the same.
-    shown: Option<(Arc<Frame>, Arc<RenderImage>)>,
-}
-
 impl Global for Assets {}
 
 struct Cached<T> {
@@ -347,7 +347,7 @@ impl Assets {
             cells: HashMap::new(),
             cell_canvas: Vec::new(),
             svg_paths: false,
-            shapes: HashMap::new(),
+            parts: HashMap::new(),
             probes: HashMap::new(),
             decoders: HashMap::new(),
             media_keys: HashSet::new(),
@@ -419,7 +419,7 @@ impl Assets {
         self.svgs.retain(|_, e| e.used >= last);
         self.rasters.retain(|_, e| e.used >= last);
         self.cells.retain(|_, e| e.used >= last);
-        self.shapes.retain(|_, e| e.used >= last);
+        self.parts.retain(|_, e| e.used >= last);
         self.probes.retain(|_, e| e.used >= last);
         self.decoders.retain(|_, e| e.used >= last);
         self.media_keys.clear();
@@ -562,52 +562,23 @@ impl Assets {
         }))
     }
 
-    /// `clip`'s frame, decoded synchronously. The image it replaces is dropped, so GPUI frees its
-    /// atlas tile and long videos don't grow the atlas. On failure, `take_failure` says why.
+    /// `clip`'s frame. The image it replaces is dropped, so GPUI frees its atlas tile and long
+    /// videos don't grow the atlas. On failure, `take_failure` says why.
     pub fn video_frame(&mut self, clip: &Clip) -> Option<Arc<RenderImage>> {
         let failed = |e: anyhow::Error| format!("decoding video {}: {e:#}", clip.path.display());
         let key = (clip.path.clone(), clip.key.clone());
         let decoder = match self.decoders.entry(key) {
-            hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            hash_map::Entry::Vacant(entry) => match VideoDecoder::open(&clip.path, clip.decoded) {
-                Ok(decoder) => entry.insert(Cached {
-                    value: Decoder {
-                        decoder,
-                        shown: None,
-                    },
-                    used: self.frame,
-                }),
-                Err(e) => {
-                    self.failure.get_or_insert(failed(e));
-                    return None;
-                }
-            },
+            hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            hash_map::Entry::Vacant(entry) => VideoDecoder::open(&clip.path, clip.decoded)
+                .map(|value| entry.insert(Cached { value, used: 0 })),
         };
-        decoder.used = self.frame;
-        let Decoder { decoder, shown } = &mut decoder.value;
-        let frame = match decoder.frame_at(clip.time) {
-            Ok(frame) => frame,
-            Err(e) => {
-                self.failure.get_or_insert(failed(e));
-                return None;
-            }
-        };
-        if let Some((current, image)) = shown
-            && Arc::ptr_eq(current, &frame)
-        {
-            return Some(image.clone());
-        }
-        let pixels = ImageFrame::from_bgra(
-            frame.width,
-            frame.height,
-            frame.bgra.clone(),
-            Default::default(),
-        )
-        .map_err(|e| self.failure.get_or_insert(failed(e)))
-        .ok()?;
-        let image = Arc::new(RenderImage::from_frames([pixels]));
-        *shown = Some((frame, image.clone()));
-        Some(image)
+        let frame = decoder.and_then(|decoder| {
+            decoder.used = self.frame;
+            decoder.value.frame_at(clip.time)
+        });
+        frame
+            .map_err(|e| self.failure.get_or_insert(failed(e)))
+            .ok()
     }
 
     /// `src` inside the project folder.
@@ -696,20 +667,29 @@ impl Assets {
         })
     }
 
-    /// `vector` drawn into `target` as GPUI paths, once per target, if SVGs draw as paths and
-    /// it's in the subset `svg_gpu` draws.
-    pub fn shapes(&mut self, vector: &Vector, target: Bounds<Pixels>) -> Option<Rc<[Shape]>> {
+    /// `vector` drawn into `target` as GPUI paths, once per target, if SVGs draw as paths, with
+    /// what's outside the subset `svg_gpu` draws as rasters between them.
+    pub fn parts(&mut self, vector: &Vector, target: Bounds<Pixels>) -> Option<Rc<[Part]>> {
         if !self.svg_paths {
             return None;
         }
         let bits = [target.origin.x, target.origin.y, target.size.width, target.size.height]
             .map(|v| f32::from(v).to_bits());
         let stats = &mut self.svg_stats;
-        cached(&mut self.shapes, self.frame, (vector.key, bits), || {
+        cached(&mut self.parts, self.frame, (vector.key, bits), || {
             let start = Instant::now();
-            let shapes = svg_gpu::shapes(vector.tree.tree(), target).map(Rc::from);
+            let part = |part| match part {
+                svg_gpu::Part::Shape(shape) => Some(Part::Shape(shape)),
+                svg_gpu::Part::Raster(nodes) => Some(Part::Raster(Vector {
+                    key: svg_gpu::key(vector.tree.tree().size(), &nodes)?,
+                    tree: Rc::new(vector.tree.only(nodes)),
+                    ..vector.clone()
+                })),
+            };
+            let parts = svg_gpu::parts(vector.tree.tree(), target)
+                .and_then(|parts| parts.into_iter().map(part).collect());
             stats.build += start.elapsed();
-            shapes
+            parts
         })
     }
 }
