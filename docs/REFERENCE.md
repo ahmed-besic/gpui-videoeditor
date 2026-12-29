@@ -483,7 +483,7 @@ function Badge() {
 - **Repeats**: `infinite` without `alternate` is `(t / 2) % 1`.
 - **Curves**: `ease` is `Easing.bezier(0.25, 0.1, 0.25, 1)`, `ease-in` `(0.42, 0, 1, 1)`, `ease-out` `(0, 0, 0.58, 1)`, `ease-in-out` `(0.42, 0, 0.58, 1)`. `Easing.ease` is CSS's `ease-in`, not its `ease`.
 - **More keyframes** are more stops: 0%, 50% and 100% of 2 s are `interpolate(t, [0, 1, 2], [0, 300, 100], …)`. The easing applies between each two stops, as in CSS.
-- **Fonts**: system fonts aren't used. Copy the files into `fonts/`; `.ttc` collections aren't read, so split them into `.ttf` files first.
+- **Fonts**: system fonts aren't used. Copy the files into `fonts/`; every face of a `.ttc` collection is used, so macOS fonts like `HelveticaNeue.ttc` work as they are.
 - **Line height**: where the page sets none, browsers use the font's own (Georgia about 1.14) and GVE 1.5, which puts text lower. Add it: `leading-[1.14]`.
 - **Boxes**: padding and borders count inside `w-*` and `h-*` (`box-sizing: border-box`). `h1`, `p`, `ul` and the rest have no margins, sizes or bullets of their own.
 
