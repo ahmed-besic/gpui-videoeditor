@@ -520,6 +520,8 @@ pub struct Timings {
     pub svg_route: &'static str,
     /// The frame size in pixels.
     pub size: (u32, u32),
+    /// The written video's: a draft's can be lower than the scene's.
+    pub fps: f64,
     pub frames: u32,
     pub js: Duration,
     pub layout_paint: Duration,
@@ -531,7 +533,11 @@ pub struct Timings {
 }
 
 impl Timings {
-    pub fn report(&self, total: Duration) {
+    /// On stderr: `--format raw -o -` writes the video to stdout.
+    pub fn report(&self, out: &str, total: Duration) {
+        let (width, height) = self.size;
+        let seconds = f64::from(self.frames) / self.fps;
+        eprintln!("wrote {out} ({width}×{height}): {} frames, {seconds:.2}s", self.frames);
         let n = self.frames.max(1);
         let per = |d: Duration| d.as_secs_f64() * 1000. / f64::from(n);
         eprintln!(
@@ -1477,6 +1483,7 @@ pub fn render_video(
     render_result?;
     (renderer.timings.pipe_write, renderer.timings.gpu_encoder) = writer_res?;
     renderer.timings.size = (video.width, video.height);
+    renderer.timings.fps = video.fps;
     renderer.timings.svg = renderer.cx.update(|cx| cx.global::<Assets>().svg_stats);
     Ok(renderer.timings)
 }
