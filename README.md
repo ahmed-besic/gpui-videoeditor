@@ -207,7 +207,7 @@ gve sheet <scene.tsx> --every 1s      contact sheet of the whole video
 gve inspect <scene.tsx> --t 2.5       laid-out node tree at a time
 gve render <scene.tsx> -o out.mp4     render (--range, --quality, --format, --motion-blur)
 gve studio <scene.tsx>                live preview
-gve probe <media>                     media info
+gve probe <media | scene.tsx>         media info, loudness and silences
 gve types                             TypeScript declarations for the gve library
 gve update                            install the newest release
 ```

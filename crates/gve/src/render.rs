@@ -32,7 +32,7 @@ use crate::{
     assets::{self, Assets, SvgStats, Warning},
     bridge::{Bridge, Measured, Probes},
     js::{Meta, Scene},
-    media::{self, Format, MediaInfo},
+    media::{self, AudioEvent, Format, Loudness, MediaInfo},
     tree::{Element, Kind, Node},
 };
 
@@ -989,7 +989,7 @@ impl Soundtrack {
                 let wav = audio.with_extension("wav");
                 let duration = f64::from(frames.end - frames.start) / fps;
                 let result = media::mix(&events, fps, duration, &wav)
-                    .and_then(|()| media::encode_audio(&wav, &audio));
+                    .and_then(|_| media::encode_audio(&wav, &audio));
                 let _ = fs::remove_file(&wav);
                 result
             })
@@ -1308,6 +1308,33 @@ pub fn project_dir(scene_path: &str) -> &Path {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     }
+}
+
+/// Every frame's audio nodes, like an export collects them.
+pub fn audio_events(scene_path: &Path) -> Result<(Meta, Vec<AudioEvent>)> {
+    let scene = Scene::load(scene_path)?;
+    let project = project_dir(&scene_path.to_string_lossy()).to_path_buf();
+    let mut events = Vec::new();
+    for index in 0..scene.meta.total_frames() {
+        let tree = scene.frame(f64::from(index) / scene.meta.fps)?;
+        media::collect_audio(&tree, index, &project, &mut events)?;
+    }
+    Ok((scene.meta, events))
+}
+
+/// Measures the audio `render_video` would mix, without drawing anything: its loudness and how
+/// many dB it goes over full scale. No loudness without audio nodes.
+pub fn scene_loudness(scene_path: &Path) -> Result<(Meta, Option<(Loudness, f64)>)> {
+    let (meta, events) = audio_events(scene_path)?;
+    if events.is_empty() {
+        return Ok((meta, None));
+    }
+    let wav = std::env::temp_dir().join(format!("gve-probe-{}.wav", std::process::id()));
+    let duration = f64::from(meta.total_frames()) / meta.fps;
+    let result = media::mix(&events, meta.fps, duration, &wav)
+        .and_then(|over| Ok((media::loudness(&wav)?, over)));
+    let _ = fs::remove_file(&wav);
+    Ok((meta, Some(result?)))
 }
 
 /// Renders `range` (or all frames if `None`) on a single headless renderer and streams converted

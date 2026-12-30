@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result, bail};
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 
 use crate::{
-    js::{Meta, Scene},
+    js::Meta,
     media::{self, AudioEvent},
     render,
 };
@@ -156,10 +156,10 @@ fn mixer(scene: &Path, requests: &Receiver<()>, deck: &Mutex<Deck>) {
     while requests.recv().is_ok() {
         // Saves that arrived meanwhile need only one mix.
         while requests.try_recv().is_ok() {}
-        let result = soundtrack(scene).and_then(|(meta, events)| {
+        let result = render::audio_events(scene).and_then(|(meta, events)| {
             let key = fingerprint(meta, &events);
             if mixed != Some(key) {
-                let mix = media::mix_samples(&events, meta.fps, meta.duration)?;
+                let (mix, _) = media::mix_samples(&events, meta.fps, meta.duration)?;
                 lock(deck).mix = Arc::new(mix);
                 mixed = Some(key);
             }
@@ -169,18 +169,6 @@ fn mixer(scene: &Path, requests: &Receiver<()>, deck: &Mutex<Deck>) {
             eprintln!("studio: audio mix failed ({e:#}); keeping the previous mix");
         }
     }
-}
-
-/// Every frame's audio nodes, like an export collects them.
-fn soundtrack(path: &Path) -> Result<(Meta, Vec<AudioEvent>)> {
-    let scene = Scene::load(path)?;
-    let project = render::project_dir(&path.to_string_lossy()).to_path_buf();
-    let mut events = Vec::new();
-    for index in 0..scene.meta.total_frames() {
-        let tree = scene.frame(f64::from(index) / scene.meta.fps)?;
-        media::collect_audio(&tree, index, &project, &mut events)?;
-    }
-    Ok((scene.meta, events))
 }
 
 /// Identifies a mix: the events, the timeline, and the source files' modification times.

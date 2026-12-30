@@ -319,6 +319,7 @@ Music shorter than the video goes in a `<Loop>` of its length; compute the volum
 - `playbackRate` is constant per clip: for a speed change, cut into two sequences with matching `trimStart`.
 - `volume` is read every frame, so any function of `t` works: fades, ducking music under a voiceover (recipe in **Captions**).
 - `gve render` mixes all audio into one track in the file: 48 kHz stereo, AAC at 192 kb/s in mp4, PCM in mov, Opus in webm; gif, png-seq and raw have none. Volumes add up; a mix over full scale is soft-clipped, with a warning that says by how much.
+- `gve probe scene.tsx` measures that mix without drawing the video, and `gve probe out.mp4` any file's audio: integrated loudness (LUFS), true peak (dBTP) and every silence of 2 s or more (below -60 dBFS). `--json` has them under `audio`: `loudness_lufs`, `true_peak_dbtp` (`null` where there's nothing to measure), `silent: [{ start, end }]` and, for a scene, `over_full_scale_db` (0 if the mix fits).
 - Give two copies of the same file in one sequence different `key`s.
 - Images and video frames are cheap to draw.
 
