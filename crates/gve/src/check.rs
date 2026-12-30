@@ -22,13 +22,13 @@ use gpui::{Bounds, Hsla, Pixels, Rgba, px, size};
 use serde::Serialize;
 
 use crate::{
-    assets::{About, Warning},
+    assets::{About, Failure, Warning},
     bridge::{Measured, Paint},
     inspect::{self, Flag},
     js::{self, Meta, Scene},
     notes,
     render::{self, Renderer},
-    tree::{Element, Kind, Node},
+    tree::{Element, Kind, Node, Source},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -208,7 +208,9 @@ pub struct Item {
     /// A section note's end, in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<f64>,
-    /// `file:line:col` when known, otherwise an element path.
+    /// `file:line:col` of the element's JSX or the error, when known.
+    pub source: Option<String>,
+    /// The element's path, or an error's `file:line:col`.
     pub at: Option<String>,
     pub text: Option<String>,
     pub message: String,
@@ -229,6 +231,31 @@ pub struct Report {
     pub items: Vec<Item>,
 }
 
+/// Where a problem is: `Item`'s `source` and `at`.
+#[derive(Clone, Default)]
+struct At {
+    source: Option<String>,
+    at: Option<String>,
+}
+
+impl At {
+    /// An error's own `file:line:col`.
+    fn code(location: Option<String>) -> Self {
+        Self {
+            source: location.clone(),
+            at: location,
+        }
+    }
+
+    /// An element, as `at` names it.
+    fn element(source: &Option<String>, at: impl Into<String>) -> Self {
+        Self {
+            source: source.clone(),
+            at: Some(at.into()),
+        }
+    }
+}
+
 /// JS plus layout per frame above this is slow (the render budget is a few ms).
 const SLOW: Duration = Duration::from_millis(25);
 const GRID: f64 = 0.5;
@@ -238,13 +265,13 @@ const MISSING_SHOWN: usize = 10;
 pub fn check(scene_path: &str) -> Report {
     let mut items = Items::default();
     open_notes(scene_path, &mut items);
-    let scene = match Scene::load(scene_path) {
+    let scene = match Scene::load_with_sources(scene_path) {
         Ok(scene) => scene,
         Err(e) => {
             items.push(
                 Problem::Load,
                 None,
-                location(&format!("{e:#}")),
+                At::code(location(&format!("{e:#}"))),
                 format!("{e:#}"),
             );
             return items.report(Vec::new());
@@ -254,13 +281,18 @@ pub fn check(scene_path: &str) -> Report {
     let again = Again::start(scene_path);
     let meta = scene.meta;
     if let Err(e) = render::check_even_size(meta) {
-        items.push(Problem::Size, None, Some("meta".into()), format!("{e:#}"));
+        items.push(
+            Problem::Size,
+            None,
+            At::element(&None, "meta"),
+            format!("{e:#}"),
+        );
     }
     let project = render::project_dir(scene_path);
     let mut renderer = match Renderer::new_layout_only(meta, project) {
         Ok(renderer) => renderer,
         Err(e) => {
-            items.push(Problem::Load, None, None, format!("{e:#}"));
+            items.push(Problem::Load, None, At::default(), format!("{e:#}"));
             return items.report(Vec::new());
         }
     };
@@ -323,7 +355,7 @@ impl Again {
         let (times, wanted) = mpsc::channel::<Vec<f64>>();
         let (rendered, trees) = mpsc::channel();
         thread::spawn(move || {
-            let Ok(scene) = Scene::load(path) else {
+            let Ok(scene) = Scene::load_with_sources(path) else {
                 return;
             };
             scene.collect_warnings();
@@ -339,7 +371,10 @@ impl Again {
 fn open_notes(scene_path: &str, items: &mut Items) {
     let all = match notes::load(Path::new(scene_path)) {
         Ok(file) => file.notes,
-        Err(e) => return items.push(Problem::NotesFile, None, None, format!("{e:#}")),
+        Err(e) => {
+            let message = format!("{e:#}");
+            return items.push(Problem::NotesFile, None, At::default(), message);
+        }
     };
     // Pushed directly: two notes on one element with the same words are still two notes.
     let open = all.into_iter().filter(|n| n.status == notes::Status::Open);
@@ -348,6 +383,7 @@ fn open_notes(scene_path: &str, items: &mut Items) {
         kind: Problem::Note,
         t: Some(n.t),
         until: n.until(),
+        source: None,
         at: n.element,
         text: n.text,
         message: n.note,
@@ -373,6 +409,7 @@ struct Sighting {
     place: String,
     detail: String,
     text: Option<String>,
+    source: Option<String>,
 }
 
 impl Sighting {
@@ -400,6 +437,7 @@ fn rect(b: Bounds<Pixels>) -> [f32; 4] {
 struct Missing {
     t: f64,
     path: String,
+    source: Option<String>,
     layout: Bounds<Pixels>,
     text: Option<String>,
     /// Each with the first time it was seen.
@@ -427,14 +465,13 @@ impl Pass {
             Ok(tree) => tree,
             Err(e) => {
                 let (at, message) = frame_error(&e);
-                self.items.push(Problem::Runtime, Some(t), at, message);
+                self.items
+                    .push(Problem::Runtime, Some(t), At::code(at), message);
                 return None;
             }
         };
         let js = start.elapsed();
-        for (at, message) in scene.take_warnings() {
-            self.items.push(Problem::Style, Some(t), Some(at), message);
-        }
+        self.warnings(scene.take_warnings().into_iter(), t);
         self.sequences(&tree, t);
         // Also probes the frame's media files, so that isn't timed as layout.
         self.media(&tree, renderer, t, frame + 1 == self.meta.total_frames());
@@ -460,7 +497,11 @@ impl Pass {
                     warnings.into_iter().filter(|w| Some(&w.at) != at.as_ref()),
                     t,
                 );
-                self.items.push(Problem::Frame, Some(t), at, message);
+                let source = e
+                    .downcast_ref::<Failure>()
+                    .and_then(|failure| failure.source.clone());
+                self.items
+                    .push(Problem::Frame, Some(t), At { source, at }, message);
                 return Some(tree);
             }
         };
@@ -485,8 +526,8 @@ impl Pass {
                 About::Style => Problem::Style,
                 About::Asset => Problem::Asset,
             };
-            self.items
-                .push(kind, Some(t), Some(warning.at), warning.message);
+            let at = At::element(&warning.source, warning.at);
+            self.items.push(kind, Some(t), at, warning.message);
         }
     }
 
@@ -529,7 +570,7 @@ impl Pass {
                     self.items.push(
                         Problem::RotatedClip,
                         Some(t),
-                        Some(b.path.clone()),
+                        At::element(&b.source, &b.path),
                         format!("{} {}", b.tag, issue.detail),
                     );
                 }
@@ -585,6 +626,7 @@ impl Pass {
                         place: format!("{x},{y},{w},{h} {flag:?}"),
                         detail: format!("{} {}", b.tag, issue.detail),
                         text: text_of(i),
+                        source: b.source.clone(),
                     },
                 );
             }
@@ -644,11 +686,16 @@ impl Pass {
                             settles: true,
                             place: format!("{x},{y},{w},{h} overlap"),
                             detail: format!(
-                                "text overlaps {}{} by {w}×{h}px",
+                                "text overlaps {}{}{} by {w}×{h}px",
+                                boxes[j]
+                                    .source
+                                    .as_ref()
+                                    .map_or(String::new(), |s| format!("{s} ")),
                                 boxes[j].path,
                                 text_of(j).map_or(String::new(), |t| format!(" \"{t}\"")),
                             ),
                             text: text_of(i),
+                            source: boxes[i].source.clone(),
                         },
                     );
                 }
@@ -689,6 +736,7 @@ impl Pass {
                         hex(background)
                     ),
                     text: text_of(i),
+                    source: b.source.clone(),
                 },
             );
         }
@@ -705,6 +753,7 @@ impl Pass {
             self.missing.push(Missing {
                 t,
                 path: b.path.clone(),
+                source: b.source.clone(),
                 layout: b.layout,
                 text,
                 characters: Vec::new(),
@@ -739,7 +788,7 @@ impl Pass {
             self.items.push(
                 Problem::Sequence,
                 Some(t),
-                Some(format!("<Sequence name=\"{name}\">")),
+                At::element(&e.source.0, format!("<Sequence name=\"{name}\">")),
                 format!(
                     "\"{name}\" starts at {from}s, but the video ends at {duration}s \
                      (meta.duration), so it never shows.{hint}"
@@ -760,6 +809,7 @@ impl Pass {
                 muted,
                 key,
             } => found.push((
+                e.source.0.clone(),
                 "video",
                 src.clone(),
                 key.clone(),
@@ -773,17 +823,26 @@ impl Pass {
                 rate,
                 volume,
                 key,
-            } => found.push(("audio", src.clone(), key.clone(), *time, *rate, *volume)),
+            } => found.push((
+                e.source.0.clone(),
+                "audio",
+                src.clone(),
+                key.clone(),
+                *time,
+                *rate,
+                *volume,
+            )),
             _ => {}
         });
-        for (tag, src, key, time, rate, volume) in found {
+        for (source, tag, src, key, time, rate, volume) in found {
+            let at = At::element(&source, format!("<{tag} src=\"{src}\">"));
             let info = renderer.probe(&src);
             let (first, since) = *self.rates.entry(key.clone()).or_insert((rate, t));
             if (rate - first).abs() > 1e-9 {
                 self.items.push(
                     Problem::PlaybackRate,
                     Some(t),
-                    Some(format!("<{tag} src=\"{src}\">")),
+                    at.clone(),
                     format!(
                         "playbackRate changes from {first} (at {since:.2}s) to {rate}; it's \
                          read once per clip"
@@ -805,7 +864,7 @@ impl Pass {
                 self.items.push(
                     Problem::AudioCut,
                     Some(t),
-                    Some(format!("<{tag} src=\"{src}\">")),
+                    at,
                     format!(
                         "still playing at volume {volume:.2} when the video ends: the last \
                          {cut:.1}s of it is cut off abruptly"
@@ -838,8 +897,9 @@ impl Pass {
         let mut places = HashSet::new();
         found.retain(|(_, seen)| places.insert(seen.place.clone()));
         for ((path, problem), seen) in found {
+            let at = At::element(&seen.source, path);
             self.items
-                .push_text(problem, Some(seen.t), Some(path), seen.text, seen.detail);
+                .push_text(problem, Some(seen.t), at, seen.text, seen.detail);
         }
         for m in std::mem::take(&mut self.missing) {
             let codes = |c: &str| {
@@ -862,7 +922,7 @@ impl Pass {
             self.items.push_text(
                 Problem::MissingGlyph,
                 Some(m.t),
-                Some(m.path),
+                At::element(&m.source, m.path),
                 m.text,
                 message,
             );
@@ -874,7 +934,7 @@ impl Pass {
             self.items.push(
                 Problem::Slow,
                 Some(t),
-                None,
+                At::default(),
                 format!(
                     "frames are slow: {:.1} ms at {t:.2}s (js {:.1} ms + layout {:.1} ms); \
                      aim for a few ms",
@@ -911,8 +971,8 @@ impl Pass {
                         Node::Element(e) => format!("{}[0]", tag(&e.kind)),
                         Node::Text(_) => "text[0]".into(),
                     };
-                    let (path, what) = difference(tree, &again, &mut path).unwrap_or_default();
-                    let at = Some(path).filter(|p| !p.is_empty());
+                    let (at, what) =
+                        difference(tree, &again, &Source::default(), &mut path).unwrap_or_default();
                     differing.push((t, at, format!("{what}{WHY}")));
                 }
                 Err(e) => {
@@ -924,7 +984,7 @@ impl Pass {
                             && i.message.lines().next() == message.lines().next()
                     };
                     if !self.items.items.iter().any(known) {
-                        failing.push((t, at, format!("{WHY}\n{message}")));
+                        failing.push((t, At::code(at), format!("{WHY}\n{message}")));
                     }
                 }
             }
@@ -971,8 +1031,12 @@ fn windows(tree: &Node) -> Vec<(f64, f64)> {
     found
 }
 
-/// Where `a` and `b` first differ: the element path, and what differs.
-fn difference(a: &Node, b: &Node, path: &mut String) -> Option<(String, String)> {
+/// Where `a` and `b`, in an element at `parent`, first differ, and what differs.
+fn difference(a: &Node, b: &Node, parent: &Source, path: &mut String) -> Option<(At, String)> {
+    let source = match a {
+        Node::Text(_) => parent,
+        Node::Element(e) => &e.source,
+    };
     let shown = |node: &Node| match node {
         Node::Text(text) => format!("\"{}\"", inspect::shorten(text, 40)),
         Node::Element(e) => format!("<{}>", tag(&e.kind)),
@@ -989,11 +1053,11 @@ fn difference(a: &Node, b: &Node, path: &mut String) -> Option<(String, String)>
                         serde_json::Value::Object(y.style.clone())
                     )
                 };
-                return Some((path.clone(), what));
+                return Some((At::element(&source.0, &*path), what));
             }
             if x.children.len() != y.children.len() {
                 return Some((
-                    path.clone(),
+                    At::element(&source.0, &*path),
                     format!(": {} vs {} children", x.children.len(), y.children.len()),
                 ));
             }
@@ -1010,14 +1074,17 @@ fn difference(a: &Node, b: &Node, path: &mut String) -> Option<(String, String)>
                     path.push_str(" > ");
                 }
                 path.push_str(&format!("{name}[{i}]"));
-                let found = difference(p, q, path);
+                let found = difference(p, q, source, path);
                 path.truncate(len);
                 return found;
             }
             None
         }
         _ if a == b => None,
-        _ => Some((path.clone(), format!(": {} vs {}", shown(a), shown(b)))),
+        _ => Some((
+            At::element(&source.0, &*path),
+            format!(": {} vs {}", shown(a), shown(b)),
+        )),
     }
 }
 
@@ -1096,7 +1163,7 @@ struct Items {
 }
 
 impl Items {
-    fn push(&mut self, kind: Problem, t: Option<f64>, at: Option<String>, message: String) {
+    fn push(&mut self, kind: Problem, t: Option<f64>, at: At, message: String) {
         self.push_text(kind, t, at, None, message);
     }
 
@@ -1104,7 +1171,7 @@ impl Items {
         &mut self,
         kind: Problem,
         t: Option<f64>,
-        at: Option<String>,
+        At { source, at }: At,
         text: Option<String>,
         message: String,
     ) {
@@ -1127,6 +1194,7 @@ impl Items {
             severity: kind.severity(),
             kind,
             t,
+            source,
             at,
             text,
             message,
@@ -1181,7 +1249,10 @@ impl Report {
             if let Some(t) = item.t {
                 head.push_str(&format!(" t={t:.2}s"));
             }
-            if let Some(at) = &item.at {
+            if let Some(source) = &item.source {
+                head.push_str(&format!(" {source}"));
+            }
+            if let Some(at) = item.at.as_ref().filter(|_| item.at != item.source) {
                 head.push_str(&format!(" {at}"));
             }
             if let Some(text) = &item.text {

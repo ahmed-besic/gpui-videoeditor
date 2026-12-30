@@ -113,7 +113,7 @@ fn decode_node_validates_strictly_drops_fn_symbol_props_and_formats_style_values
         let decode = |expr: &str| {
             let val: Value = ctx.eval(expr).unwrap();
             let mut dropped = Vec::new();
-            let res = decode_node(&ctx, val, &atoms, &mut |tag, prop| {
+            let res = decode_node(&ctx, val, &atoms, &mut |tag, prop, _| {
                 dropped.push(format!("<{tag} {prop}>"));
             });
             (res, dropped)
@@ -193,10 +193,9 @@ fn decode_node_validates_strictly_drops_fn_symbol_props_and_formats_style_values
     let warnings = scene.take_warnings();
     assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(
-        warnings
-            .iter()
-            .any(|(at, msg)| at == "<div onClick>"
-                && msg == "<div onClick>: event handlers and refs do nothing in a video; dropped"),
+        warnings.iter().any(|w| w.at == "<div onClick>"
+            && w.message
+                == "<div onClick>: event handlers and refs do nothing in a video; dropped"),
         "{warnings:?}"
     );
 }
@@ -241,6 +240,27 @@ fn runtime_errors_point_to_the_original_line_and_column() {
     assert!(
         error.contains(&format!("7 | {boom_line}\n  | {caret}^")),
         "{error}"
+    );
+}
+
+#[test]
+fn a_scene_with_its_own_jsx_runtime_loads_for_reports_too() {
+    let scene = project(
+        "own-jsx",
+        &[
+            ("myjsx/jsx-runtime.ts", r#"export { jsx, jsxs } from "gve/jsx-runtime""#),
+            (
+                "scene.tsx",
+                r#"/** @jsxImportSource ./myjsx */
+                   export const meta = { width: 64, height: 64, fps: 30, duration: 1 }
+                   export default () => <div>hello</div>"#,
+            ),
+        ],
+    );
+    let tree = |scene: Scene| scene.frame(0.).unwrap();
+    assert_eq!(
+        tree(Scene::load_with_sources(&scene).unwrap()),
+        tree(Scene::load(&scene).unwrap())
     );
 }
 

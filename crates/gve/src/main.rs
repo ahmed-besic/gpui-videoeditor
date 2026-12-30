@@ -458,7 +458,7 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
             let args = parse(&["--t"], &[])?;
             let scene_path = args.positional("a scene")?;
             let t = args.seconds("--t")?;
-            let scene = Scene::load(scene_path)?;
+            let scene = Scene::load_with_sources(scene_path)?;
             let meta = scene.meta;
             meta.ensure_inside("--t", t)?;
             let mut renderer = Renderer::new_layout_only(meta, render::project_dir(scene_path))?;

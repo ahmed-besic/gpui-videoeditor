@@ -304,7 +304,9 @@ function TransitionSeriesImpl({ children }: { children?: Child }): GveElement[] 
       if (enter && frameT < enterDuration - epsilon) scene = present(enter.presentation(enter.timing.getProgress(t, fps), "entering"), scene);
       return scene;
     };
-    return [jsx(Sequence, { ...rest, from, duration, children: render }, step.sequence.key)];
+    const sequence = jsx(Sequence, { ...rest, from, duration, children: render }, step.sequence.key);
+    sequence.source = step.sequence.source;
+    return [sequence];
   });
 }
 

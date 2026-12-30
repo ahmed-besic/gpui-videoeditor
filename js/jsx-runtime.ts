@@ -24,11 +24,16 @@ export type CommonProps = { class?: string; className?: string; style?: Style; i
 // specific props types fit one signature without `any`.
 export type Component = { bivarianceHack(props: Props): Child }["bivarianceHack"];
 
+/** @internal A place in the scene's code, as compiled JSX gives it. */
+type Source = { fileName: string; lineNumber: number; columnNumber: number };
+
 /** A JSX element: a lazy description that renders when the frame is resolved. */
 export class GveElement {
   readonly type: string | Component;
   readonly props: Props;
   readonly key: string | number | undefined;
+  /** @internal Where its JSX is; only `jsxDEV` knows. */
+  declare source: Source | undefined;
   constructor(type: string | Component, props: Props, key?: string | number) {
     this.type = type;
     this.props = props;
@@ -44,15 +49,25 @@ export function jsx(type: string | Component, props: Props, key?: string | numbe
 /** Same as `jsx`, for elements with several static children. */
 export const jsxs: typeof jsx = jsx;
 
+/** @internal `jsx` for `gve check` and `gve inspect`, whose JSX compiles to calls that say where it is. */
+export function jsxDEV(type: string | Component, props: Props, key: string | number | undefined, _static: boolean, source: Source): GveElement {
+  const element = new GveElement(type, props, key);
+  element.source = source;
+  return element;
+}
+
 /**
  * Classic element factory. Compiled JSX uses it when `key` follows a spread.
  * @example items.map((p) => <Card {...p} key={p.id} />)
  */
 export function createElement(type: string | Component, config: Props | null, ...children: unknown[]): GveElement {
-  const { key, ...rest } = config ?? {};
+  // `__source` and `__self` come with `jsxDEV`.
+  const { key, __source, __self, ...rest } = config ?? {};
   const props: Record<string, unknown> = rest;
   if (children.length > 0) props.children = children.length === 1 ? children[0] : children;
-  return new GveElement(type, props, typeof key === "string" || typeof key === "number" ? key : undefined);
+  const element = new GveElement(type, props, typeof key === "string" || typeof key === "number" ? key : undefined);
+  if (__source) element.source = __source as Source;
+  return element;
 }
 
 /**
@@ -85,6 +100,9 @@ type Scope = {
 };
 
 let scope: Scope | undefined;
+
+/** Where the innermost element being resolved that knows its place is. */
+let site: Source | undefined;
 
 /** @internal The time scope of the component being rendered. */
 export function currentScope(hook: string): Scope {
@@ -170,7 +188,7 @@ function within<T>(element: Shifted, render: (children: unknown) => T): T {
 }
 
 /** A node of the plain-data tree handed to Rust. */
-export type Node = string | { type: string; props: Record<string, unknown>; children: Node[] };
+export type Node = string | { type: string; props: Record<string, unknown>; children: Node[]; source?: string };
 
 const BLOCK = new Set(
   "div p h1 h2 h3 h4 h5 h6 section main header footer article aside nav ul ol li button figure figcaption blockquote pre label form table thead tbody tfoot tr td th dl dt dd hr".split(
@@ -226,8 +244,17 @@ function resolveInto(child: unknown, out: Node[]): void {
   }
   if (child instanceof Shifted) return within(child, (children) => resolveInto(children, out));
   const { type, props } = child;
-  if (typeof type === "function") return resolveInto(type(props), out);
-  out.push(intrinsic(type, props, child.key));
+  // What a library component (or `splitWords`) makes has no place of its own: it's where the
+  // scene uses it.
+  const outer = site;
+  site = child.source ?? outer;
+  if (typeof type === "function") resolveInto(type(props), out);
+  else {
+    const node = intrinsic(type, props, child.key);
+    if (site) node.source = `${site.fileName}:${site.lineNumber}:${site.columnNumber}`;
+    out.push(node);
+  }
+  site = outer;
 }
 
 const EMPTY_CHILDREN: Node[] = [];
@@ -241,7 +268,7 @@ function resolveChildren(children: unknown): Node[] {
   return out;
 }
 
-function intrinsic(tag: string, props: Props, key: string | number | undefined): Node {
+function intrinsic(tag: string, props: Props, key: string | number | undefined): Exclude<Node, string> {
   if (tag === "div" || tag === "sequence" || BLOCK.has(tag)) {
     return { type: tag === "sequence" ? tag : "div", props: commonProps(props), children: resolveChildren(props.children) };
   }
@@ -358,6 +385,7 @@ function svgMarkup(child: unknown): string {
 export function render(component: Component, t: number, video: VideoInfo, frameT = t): Node {
   const outer = scope;
   scope = { t, frameT, start: 0, end: video.duration, path: "", video };
+  site = undefined;
   try {
     const { fps, width, height } = video;
     const frame = Math.floor(frameT * fps + 1e-6);

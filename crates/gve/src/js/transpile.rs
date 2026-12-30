@@ -82,7 +82,7 @@ pub fn library_get(name: &str) -> Option<&'static Transpiled> {
         if name.ends_with(".js") {
             return Transpiled::verbatim(source.to_string());
         }
-        transpile(name, source).unwrap_or_else(|e| panic!("embedded gve library: {e}"))
+        transpile(name, source, false).unwrap_or_else(|e| panic!("embedded gve library: {e}"))
     }))
 }
 
@@ -114,8 +114,9 @@ impl Transpiled {
 }
 
 /// Strips types and compiles JSX (automatic runtime from `gve/jsx-runtime`). Syntax errors
-/// come back as `name:line:col: message` with a code frame.
-pub fn transpile(name: &str, source: &str) -> Result<Transpiled, String> {
+/// come back as `name:line:col: message` with a code frame. With `sources`, elements know where
+/// their JSX is (`jsxDEV`).
+pub fn transpile(name: &str, source: &str, sources: bool) -> Result<Transpiled, String> {
     let allocator = Allocator::default();
     // oxc matches extensions case-sensitively; module files may be `Title.TSX`.
     let path = Path::new(name);
@@ -132,6 +133,8 @@ pub fn transpile(name: &str, source: &str) -> Result<Transpiled, String> {
         jsx: JsxOptions {
             runtime: JsxRuntime::Automatic,
             import_source: Some("gve".into()),
+            // A file with its own JSX runtime may have no `jsx-dev-runtime`.
+            development: sources && !source.contains("@jsxImportSource"),
             ..JsxOptions::enable()
         },
         ..TransformOptions::default()

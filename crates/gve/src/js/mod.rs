@@ -34,7 +34,10 @@ use transpile::{
 };
 pub use transpile::{declarations, library_exports};
 
-use crate::tree::{Element, Kind as ElementKind, Node};
+use crate::{
+    assets::{About, Warning},
+    tree::{Element, Kind as ElementKind, Node, Source},
+};
 
 /// The scene's `meta` export.
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -101,7 +104,7 @@ pub struct Scene {
     /// Prop names already warned about as dropped (functions/symbols); once per prop per scene.
     dropped_props: RefCell<HashSet<String>>,
     /// When set (`gve check`), dropped-prop warnings collect here instead of printing to stderr.
-    collected_warnings: RefCell<Option<Vec<(String, String)>>>,
+    collected_warnings: RefCell<Option<Vec<Warning>>>,
     // Field order matters: persistent values, then the context, drop before the runtime.
     frame: Persistent<Function<'static>>,
     component: Persistent<Function<'static>>,
@@ -114,7 +117,15 @@ impl Scene {
     /// Loads a scene module (`.tsx`, `.ts`, `.jsx` or `.js`). Its folder is the project root:
     /// imports can't leave it.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open(path.as_ref(), false)
+    }
+
+    /// `load`, with each element's `source` filled in: for reports, as it costs time per element.
+    pub fn load_with_sources(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open(path.as_ref(), true)
+    }
+
+    fn open(path: &Path, sources: bool) -> Result<Self> {
         let file = path
             .file_name()
             .and_then(|f| f.to_str())
@@ -129,6 +140,7 @@ impl Scene {
         let modules = Modules(Rc::new(ModuleSet {
             root,
             real_root,
+            sources,
             loaded: RefCell::default(),
             watched: RefCell::default(),
             error: RefCell::default(),
@@ -222,8 +234,8 @@ impl Scene {
         *self.collected_warnings.borrow_mut() = Some(Vec::new());
     }
 
-    /// Warnings collected since the last call, as `(at, message)`.
-    pub fn take_warnings(&self) -> Vec<(String, String)> {
+    /// Warnings collected since the last call.
+    pub fn take_warnings(&self) -> Vec<Warning> {
         self.collected_warnings
             .borrow_mut()
             .as_mut()
@@ -253,7 +265,7 @@ impl Scene {
             })
             .map_err(|(e, overran)| self.modules.failure(e, overran, &format!("frame(t={t})")))?;
             let atoms = NodeAtoms::new(&ctx)?;
-            let mut warn = |tag: &str, prop: &str| {
+            let mut warn = |tag: &str, prop: &str, source: &Source| {
                 if !self.dropped_props.borrow_mut().insert(prop.to_owned()) {
                     return;
                 }
@@ -261,7 +273,12 @@ impl Scene {
                 let message =
                     format!("{at}: event handlers and refs do nothing in a video; dropped");
                 match &mut *self.collected_warnings.borrow_mut() {
-                    Some(warnings) => warnings.push((at, message)),
+                    Some(warnings) => warnings.push(Warning {
+                        about: About::Style,
+                        at,
+                        source: source.0.clone(),
+                        message,
+                    }),
                     None => eprintln!("warning: {message}"),
                 }
             };
@@ -289,6 +306,7 @@ pub(crate) struct NodeAtoms<'js> {
     name: Atom<'js>,
     from: Atom<'js>,
     duration: Atom<'js>,
+    source: Atom<'js>,
 }
 
 impl<'js> NodeAtoms<'js> {
@@ -310,6 +328,7 @@ impl<'js> NodeAtoms<'js> {
             name: Atom::from_str(ctx.clone(), "name")?,
             from: Atom::from_str(ctx.clone(), "from")?,
             duration: Atom::from_str(ctx.clone(), "duration")?,
+            source: Atom::from_str(ctx.clone(), "source")?,
         })
     }
 }
@@ -318,7 +337,7 @@ pub(crate) fn decode_node<'js>(
     ctx: &Ctx<'js>,
     value: Value<'js>,
     a: &NodeAtoms<'js>,
-    on_dropped_prop: &mut impl FnMut(&str, &str),
+    on_dropped_prop: &mut impl FnMut(&str, &str, &Source),
 ) -> Result<Node> {
     if value.type_of() == Type::String {
         return Ok(Node::Text(value.into_string().unwrap().to_string()?));
@@ -331,6 +350,7 @@ pub(crate) fn decode_node<'js>(
         .into_string()
         .ok_or_else(|| anyhow!("element missing string `type`"))?
         .to_string()?;
+    let source = Source(obj.get(a.source.clone())?);
 
     let mut class = String::new();
     let mut style = serde_json::Map::new();
@@ -359,7 +379,7 @@ pub(crate) fn decode_node<'js>(
             }
             if matches!(val.type_of(), Type::Function | Type::Symbol) {
                 let prop_name = prop.to_string()?;
-                on_dropped_prop(&tag, &prop_name);
+                on_dropped_prop(&tag, &prop_name, &source);
                 continue;
             }
             if prop == a.class {
@@ -461,6 +481,7 @@ pub(crate) fn decode_node<'js>(
         style,
         id,
         children,
+        source,
     }))
 }
 
@@ -534,6 +555,8 @@ struct ModuleSet {
     /// `root` with symlinks resolved: every imported file must be inside it. Module names are
     /// `root` joined with the path relative to it, symlinks resolved.
     real_root: PathBuf,
+    /// Compile the project's JSX to say where it is (packages' and the library's doesn't).
+    sources: bool,
     /// The files modules were loaded from, for mapping errors back to their sources.
     loaded: RefCell<HashMap<String, Arc<File>>>,
     /// Project files (outside `node_modules`) read by this scene, for Studio's fast watch poll.
@@ -560,7 +583,8 @@ enum File {
     Text(String),
 }
 
-static FILES: Cache<File> = Cache::new();
+/// Without and with `ModuleSet::sources`.
+static FILES: [Cache<File>; 2] = [Cache::new(), Cache::new()];
 
 impl Modules {
     fn resolve_name(&self, base: &str, name: &str, kind: Kind) -> Result<String, String> {
@@ -572,6 +596,9 @@ impl Modules {
         };
         if name == "gve" {
             return library("index.ts".into());
+        }
+        if name == "gve/jsx-dev-runtime" {
+            return library("jsx-runtime.ts".into());
         }
         if let Some(sub) = name.strip_prefix("gve/") {
             return library(format!("{sub}.ts"));
@@ -692,7 +719,7 @@ impl Modules {
             let exports = CommonJsExports::scan(&source);
             File::CommonJs { source, exports }
         };
-        FILES.get(&real, |source| {
+        FILES[usize::from(self.0.sources)].get(&real, |source| {
             Ok(match ext {
                 "json" => {
                     serde_json::from_str::<serde::de::IgnoredAny>(&source)
@@ -708,7 +735,7 @@ impl Modules {
                 }
                 "js" if in_package => common_js(source),
                 ext if TEXT_EXTENSIONS.contains(&ext) => File::Text(source),
-                _ => File::Module(transpile(name, &source)?),
+                _ => File::Module(transpile(name, &source, self.0.sources && !in_package)?),
             })
         })
     }

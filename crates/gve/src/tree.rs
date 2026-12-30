@@ -19,6 +19,18 @@ pub struct Element {
     pub style: Map<String, Value>,
     pub id: Option<String>,
     pub children: Vec<Node>,
+    pub source: Source,
+}
+
+/// Where an element's JSX is (`scene.tsx:12:5`), in a scene loaded with `Scene::load_with_sources`.
+/// Always equal: moving code doesn't change the picture.
+#[derive(Clone, Debug, Default)]
+pub struct Source(pub Option<String>);
+
+impl PartialEq for Source {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl Element {
@@ -29,6 +41,7 @@ impl Element {
             style: Map::new(),
             id: None,
             children,
+            source: Source::default(),
         }
     }
 }

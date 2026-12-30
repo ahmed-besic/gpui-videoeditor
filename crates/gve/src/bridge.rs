@@ -30,7 +30,7 @@ use gpui::{
 };
 
 use crate::{
-    assets::{self, About, Assets, Media, Part, Vector},
+    assets::{self, About, Assets, Failure, Media, Part, Vector},
     style::{
         self, Corner, Gradient, GradientDirection, GradientShape, LetterSpacing, ObjectFit, Offset,
         Parsed, TextTransform, Transform, WhiteSpaceCollapse,
@@ -66,6 +66,8 @@ pub struct Measured {
     pub path: String,
     /// This element's own step of the path: `div[2]` or `#id`.
     pub segment: String,
+    /// The element's `Source`; a text block's is the element it's in.
+    pub source: Option<String>,
     pub tag: &'static str,
     /// A sequence's name, or a media element's `src`.
     pub name: Option<String>,
@@ -144,6 +146,7 @@ struct Probe {
     probes: Probes,
     path: String,
     segment: String,
+    source: Option<String>,
     tag: &'static str,
     name: Option<String>,
     text: Option<String>,
@@ -223,6 +226,7 @@ impl Probe {
         let measured = Measured {
             path: self.path.clone(),
             segment: self.segment.clone(),
+            source: self.source.clone(),
             tag: self.tag,
             name: self.name.clone(),
             text: self.text.clone(),
@@ -346,6 +350,7 @@ struct Trail<'a> {
     tag: &'static str,
     index: usize,
     id: Option<&'a str>,
+    source: Option<&'a str>,
 }
 
 impl Trail<'_> {
@@ -426,6 +431,7 @@ impl<'a> Bridge<'a> {
             probes: probes.clone(),
             path: trail.to_string(),
             segment: trail.segment(),
+            source: trail.source.map(str::to_owned),
             tag: "text",
             name: None,
             text: None,
@@ -462,6 +468,7 @@ impl<'a> Bridge<'a> {
             format!("{trail}\0{key_input}\0{message}"),
             about,
             trail,
+            trail.source,
             || format!("{input}: {message}"),
         );
     }
@@ -509,6 +516,7 @@ impl<'a> Bridge<'a> {
             format!("{family}\0{weight}\0{italic}"),
             About::Asset,
             trail,
+            trail.source,
             || {
                 format!(
                     "{family} has no {} face (bundled or in fonts/); its text uses {}",
@@ -524,10 +532,13 @@ impl<'a> Bridge<'a> {
     /// there: the frame fails otherwise, rather than the mix after every frame is rendered.
     fn check_media(&mut self, trail: &Trail, tag: &str, src: &str, key: &str, audible: bool) {
         if !self.assets.claim_media_key(key) {
-            self.assets.fail(format!(
-                "{trail}: two <video>/<audio> elements have the media key '{key}'; give each \
-                 <video>/<audio> a distinct key prop"
-            ));
+            self.assets.fail(Failure {
+                source: trail.source.map(str::to_owned),
+                message: format!(
+                    "{trail}: two <video>/<audio> elements have the media key '{key}'; give each \
+                     <video>/<audio> a distinct key prop"
+                ),
+            });
         }
         if !audible {
             return;
@@ -537,8 +548,10 @@ impl<'a> Bridge<'a> {
             Ok(info) if tag == "audio" && info.audio.is_none() => "it has no audio stream".into(),
             Ok(_) => return,
         };
-        self.assets
-            .fail(format!("{trail}: <{tag} src=\"{src}\">: {problem}"));
+        self.assets.fail(Failure {
+            source: trail.source.map(str::to_owned),
+            message: format!("{trail}: <{tag} src=\"{src}\">: {problem}"),
+        });
     }
 
     /// Maps a CSS family to a registered one; unknown families warn and use the bundled sans.
@@ -571,6 +584,7 @@ impl<'a> Bridge<'a> {
                 tag: "text",
                 index: i,
                 id: None,
+                source: parent.and_then(|p| p.source),
             };
             if flow == Flow::Block && self.is_inline(&nodes[i]) {
                 let mut end = i + 1;
@@ -597,6 +611,7 @@ impl<'a> Bridge<'a> {
                     let trail = Trail {
                         tag: tag(&e.kind),
                         id: e.id.as_deref(),
+                        source: e.source.0.as_deref(),
                         ..trail
                     };
                     if let Some(mut boxed) = self.element(e, &trail, inherited, flow) {
@@ -651,6 +666,7 @@ impl<'a> Bridge<'a> {
                         tag: tag(&e.kind),
                         index,
                         id: e.id.as_deref(),
+                        source: e.source.0.as_deref(),
                     };
                     if !matches!(e.kind, Kind::Span {}) {
                         self.warn(
@@ -959,6 +975,7 @@ impl<'a> Bridge<'a> {
                 probes: probes.clone(),
                 path: trail.to_string(),
                 segment: trail.segment(),
+                source: trail.source.map(str::to_owned),
                 tag: tag(&element.kind),
                 name,
                 text: None,
