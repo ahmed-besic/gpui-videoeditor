@@ -1527,3 +1527,125 @@ fn frame_and_render_say_what_they_wrote() {
     assert!(stderr.contains(&wrote), "{stderr}");
     assert!(output.stdout.is_empty());
 }
+
+/// `<audio>` nodes in a 6 s scene, next to a stereo 1 kHz tone (`tone.wav`) at -20 dBFS until 3 s,
+/// silent after. A steady one measures -20 LUFS; the blocks where it stops take off 0.2.
+fn tone_scene(dir: &TempDir, audio: &str) -> String {
+    let tone = "aevalsrc=0.1*sin(2*PI*1000*t)*lt(t\\,3):s=48000:d=6,pan=stereo|c0=c0|c1=c0";
+    make_audio(dir, tone, "tone.wav");
+    dir.scene(&format!(
+        r#"export const meta = {{ width: 64, height: 64, fps: 10, duration: 6 }}
+           export default () => <div>{audio}</div>"#
+    ))
+}
+
+fn make_audio(dir: &TempDir, source: &str, name: &str) -> String {
+    let path = dir.0.join(name).to_str().unwrap().to_owned();
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", source])
+        .args(["-c:a", "pcm_f32le", &path])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    path
+}
+
+fn probe(path: &str) -> Value {
+    let output = gve(&["probe", path, "--json"]);
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)))
+}
+
+#[track_caller]
+fn assert_near(value: &Value, expected: f64, tolerance: f64) {
+    let near = value
+        .as_f64()
+        .is_some_and(|v| (v - expected).abs() <= tolerance);
+    assert!(near, "{value}, expected {expected} ± {tolerance}");
+}
+
+#[test]
+fn probe_measures_a_scenes_mix_like_the_video_rendered_from_it() {
+    let dir = TempDir::new("probe-scene");
+    let scene = tone_scene(&dir, r#"<audio src="tone.wav" />"#);
+    let mp4 = dir.0.join("out.mp4").to_str().unwrap().to_owned();
+    let render = gve(&["render", &scene, "-o", &mp4]);
+    assert!(
+        render.status.success(),
+        "{}",
+        String::from_utf8_lossy(&render.stderr)
+    );
+    // AAC overshoots where the tone stops.
+    for (path, peak_tolerance) in [(&scene, 0.1), (&mp4, 1.5)] {
+        let audio = &probe(path)["audio"];
+        assert_near(&audio["loudness_lufs"], -20.2, 0.3);
+        assert_near(&audio["true_peak_dbtp"], -20.0, peak_tolerance);
+        assert_eq!(audio["silent"].as_array().unwrap().len(), 1, "{audio}");
+        assert_near(&audio["silent"][0]["start"], 3.0, 0.05);
+        assert_near(&audio["silent"][0]["end"], 6.0, 0.05);
+    }
+    assert_eq!(probe(&scene)["audio"]["over_full_scale_db"], 0.0);
+
+    let text = String::from_utf8(gve(&["probe", &scene]).stdout).unwrap();
+    for part in [
+        "loudness -20.",
+        "true peak -20.0 dBTP",
+        "silent from 3.00s to 6.00s",
+    ] {
+        assert!(text.contains(part), "no '{part}' in {text}");
+    }
+}
+
+#[test]
+fn probe_says_how_far_a_scenes_mix_goes_over_full_scale() {
+    let dir = TempDir::new("probe-over");
+    // 16 tones of 0.1 peak at 1.6.
+    let scene = tone_scene(
+        &dir,
+        r#"{Array.from({ length: 16 }, (_, i) => <audio key={i} src="tone.wav" />)}"#,
+    );
+    assert_near(&probe(&scene)["audio"]["over_full_scale_db"], 4.1, 0.05);
+    let text = String::from_utf8(gve(&["probe", &scene]).stdout).unwrap();
+    assert!(text.contains("4.1 dB over full scale"), "{text}");
+}
+
+#[test]
+fn probe_counts_a_video_without_sound_yet_or_any_more_as_silent() {
+    let dir = TempDir::new("probe-partial");
+    let tone = make_audio(&dir, "sine=f=1000:r=48000:d=3", "tone.wav");
+    let video = dir.0.join("partial.mp4").to_str().unwrap().to_owned();
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=10:d=10"])
+        .args(["-itsoffset", "3", "-i", &tone, "-map", "0:v", "-map", "1:a", &video])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let silent = &probe(&video)["audio"]["silent"];
+    assert_eq!(silent.as_array().unwrap().len(), 2, "{silent}");
+    assert_near(&silent[0]["start"], 0.0, 0.05);
+    assert_near(&silent[0]["end"], 3.0, 0.05);
+    assert_near(&silent[1]["start"], 6.0, 0.05);
+    assert_near(&silent[1]["end"], 10.0, 0.05);
+}
+
+#[test]
+fn probe_has_no_numbers_where_there_is_nothing_to_measure() {
+    let dir = TempDir::new("probe-none");
+    let scene = tone_scene(&dir, "");
+    assert_eq!(probe(&scene)["audio"], Value::Null);
+    let text = String::from_utf8(gve(&["probe", &scene]).stdout).unwrap();
+    assert!(text.contains("no audio"), "{text}");
+
+    let silent = make_audio(&dir, "anullsrc=r=48000:d=3", "silent.wav");
+    let audio = &probe(&silent)["audio"];
+    assert_eq!(audio["loudness_lufs"], Value::Null);
+    assert_eq!(audio["true_peak_dbtp"], Value::Null);
+    assert_eq!(audio["silent"], json!([{ "start": 0.0, "end": 3.0 }]));
+
+    let short = make_audio(&dir, "sine=f=1000:r=48000:d=0.1", "short.wav");
+    let audio = &probe(&short)["audio"];
+    assert_eq!(audio["loudness_lufs"], Value::Null);
+    assert_near(&audio["true_peak_dbtp"], -18.1, 0.2);
+    let text = String::from_utf8(gve(&["probe", &short]).stdout).unwrap();
+    assert!(text.contains("loudness none"), "{text}");
+}

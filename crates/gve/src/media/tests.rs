@@ -441,7 +441,7 @@ fn mix_matches_the_continuously_decoded_source() {
         ),
     ];
     for (name, fps, duration, events, expected) in cases {
-        let mixed = mix_samples(&events, fps, duration).unwrap();
+        let (mixed, _) = mix_samples(&events, fps, duration).unwrap();
         assert_eq!(
             mixed.len(),
             (duration * 48_000.0).round() as usize * 2,

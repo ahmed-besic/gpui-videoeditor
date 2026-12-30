@@ -27,11 +27,16 @@ use anyhow::{Context as _, Result, bail};
 
 use serde::{Deserialize, de::IgnoredAny};
 
-use super::{ffprobe, project_path};
+use super::{AudioInfo, ffprobe, project_path};
 use crate::tree::{Element, Kind, Node};
 
 const SAMPLE_RATE: u32 = 48_000;
 const SR: f64 = SAMPLE_RATE as f64;
+/// What `mix` writes.
+pub const MIX_FORMAT: AudioInfo = AudioInfo {
+    sample_rate: SAMPLE_RATE,
+    channels: 2,
+};
 /// Fade length where a track starts and after it stops: 5 ms.
 const FADE: usize = 240;
 /// Seek points sit on this grid (seconds): whole samples at every common rate (8–96 kHz, the
@@ -107,13 +112,15 @@ pub fn collect_audio(
 }
 
 /// Mixes `events` (frames at `fps`) into a `duration`-second 48 kHz stereo 32-bit float WAV.
-pub fn mix(events: &[AudioEvent], fps: f64, duration: f64, wav: &Path) -> Result<()> {
-    let samples = mix_samples(events, fps, duration)?;
-    write_wav(wav, &samples).with_context(|| format!("writing {}", wav.display()))
+/// Returns how many dB the mix went over full scale before soft clipping; 0 if it fits.
+pub fn mix(events: &[AudioEvent], fps: f64, duration: f64, wav: &Path) -> Result<f64> {
+    let (samples, over) = mix_samples(events, fps, duration)?;
+    write_wav(wav, &samples).with_context(|| format!("writing {}", wav.display()))?;
+    Ok(over)
 }
 
-/// The mix as interleaved stereo samples.
-pub fn mix_samples(events: &[AudioEvent], fps: f64, duration: f64) -> Result<Vec<f32>> {
+/// The mix as interleaved stereo samples, and its dB over full scale (see `mix`).
+pub fn mix_samples(events: &[AudioEvent], fps: f64, duration: f64) -> Result<(Vec<f32>, f64)> {
     let total = (duration * SR).round() as usize;
     let boundary = |frame: u32| (f64::from(frame) * SR / fps).round() as usize;
     let mut tracks: BTreeMap<&str, BTreeMap<u32, &AudioEvent>> = BTreeMap::new();
@@ -177,8 +184,8 @@ pub fn mix_samples(events: &[AudioEvent], fps: f64, duration: f64) -> Result<Vec
             }
         }
     }
-    soft_clip(&mut out);
-    Ok(out)
+    let over = soft_clip(&mut out);
+    Ok((out, over))
 }
 
 /// A decoded stretch of a source: 48 kHz interleaved stereo from sample `start` of the file.
@@ -205,14 +212,14 @@ impl Clip {
     }
 }
 
-fn soft_clip(samples: &mut [f32]) {
+fn soft_clip(samples: &mut [f32]) -> f64 {
     let peak = samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
     if peak <= 1.0 {
-        return;
+        return 0.0;
     }
+    let over = 20.0 * f64::from(peak).log10();
     eprintln!(
-        "warning: the audio mix peaks at {:+.1} dBFS; soft-clipping samples above {KNEE}",
-        20.0 * peak.log10()
+        "warning: the audio mix peaks at {over:+.1} dBFS; soft-clipping samples above {KNEE}"
     );
     for sample in samples {
         let level = sample.abs();
@@ -221,6 +228,86 @@ fn soft_clip(samples: &mut [f32]) {
             *sample = sample.signum() * (KNEE + (1.0 - KNEE) * over.tanh());
         }
     }
+    over
+}
+
+/// How a file's first audio stream sounds, in numbers.
+pub struct Loudness {
+    /// Integrated LUFS; `None` for silence, or under the 0.4 s it takes to measure.
+    pub integrated: Option<f64>,
+    /// dBTP; `None` for silence.
+    pub true_peak: Option<f64>,
+    /// Start and end, in seconds, of every 2 s or more below -60 dBFS.
+    pub silent: Vec<(f64, f64)>,
+}
+
+impl Loudness {
+    /// One line for the levels, one for the silences.
+    pub fn human(&self) -> String {
+        let loudness = match self.integrated {
+            Some(lufs) => format!("{lufs:.1} LUFS"),
+            None => "none (silent, or under 0.4 s)".into(),
+        };
+        let peak = match self.true_peak {
+            Some(peak) => format!("{peak:.1} dBTP"),
+            None => "none (silent)".into(),
+        };
+        let silent = match self.silent.as_slice() {
+            [] => "no silence of 2 s or more".into(),
+            silent => {
+                let stretches: Vec<_> = silent
+                    .iter()
+                    .map(|(start, end)| format!("{start:.2}s to {end:.2}s"))
+                    .collect();
+                format!("silent from {}", stretches.join(", "))
+            }
+        };
+        format!("  loudness {loudness}, true peak {peak}\n  {silent}\n")
+    }
+}
+
+/// Measures `path`'s first audio stream over the file's `duration` with ffmpeg's filters, which
+/// log their results. Where the stream has no samples (it starts late, stops early), it's silent.
+pub fn loudness(path: &Path, duration: Option<f64>) -> Result<Loudness> {
+    let pad = duration.map_or(String::new(), |d| format!("apad=whole_dur={d},"));
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-af"])
+        .arg(format!(
+            "aresample=async=1:first_pts=0,{pad}\
+             ebur128=peak=true:framelog=verbose,silencedetect=noise=-60dB:duration=2"
+        ))
+        .args(["-f", "null", "-"])
+        .output()
+        .context("spawning ffmpeg")?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        bail!(
+            "ffmpeg failed measuring the audio of {}: {}",
+            path.display(),
+            log.lines().last().unwrap_or_default()
+        );
+    }
+    let number = |text: &str| text.split_whitespace().next()?.parse::<f64>().ok();
+    let summary = |label: &str| {
+        log.lines()
+            .find_map(|line| number(line.trim().strip_prefix(label)?))
+            .with_context(|| format!("no '{label}' in ffmpeg's ebur128 summary"))
+    };
+    let times = |label: &'static str| {
+        log.lines()
+            .filter_map(move |line| number(line.split_once(label)?.1))
+    };
+    Ok(Loudness {
+        // -70 is where ebur128 starts: nothing was loud or long enough to count.
+        integrated: Some(summary("I:")?).filter(|lufs| *lufs > -70.0),
+        true_peak: Some(summary("Peak:")?).filter(|peak| peak.is_finite()),
+        silent: times("] silence_start: ")
+            .map(|start| start.max(0.0))
+            .zip(times("] silence_end: "))
+            .collect(),
+    })
 }
 
 /// The first audio stream between `from` and `to` seconds as 48 kHz stereo f32, on the file's

@@ -26,7 +26,7 @@ my-video/
 1. `gve new my-video --template explainer` (or `blank`, `vertical-short`, `product-launch`, `data-story`, `math`). For a 9:16 video start from `vertical-short`. `gve new .` uses the current folder, which must be empty.
 2. `gve check scene.tsx`: fix everything it reports. It exits 1 on errors. The one warning you may silence is `overlap`, when you mean it: class `overlap-ok` (see Pitfalls). Give rows of an animated list a stable `id`: `check` then reports a row's problem once, not again at every place it moves to.
 3. `gve sheet scene.tsx -o /tmp/sheet.png`, then open the PNG: the whole video in one image. Zoom in with `gve frame scene.tsx --t 2.5 -o /tmp/f.png`. `check` only looks every 0.5 s and at each sequence's first and last frame, so look at fast motion yourself: `gve sheet scene.tsx --at 1,1.05,1.1,1.2`.
-4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags.
+4. Measure instead of guessing: `gve inspect scene.tsx --t 2.5` lists every box's position, size and flags. If the video has sound, `gve probe scene.tsx` measures its mix: for web video aim for about -14 LUFS and a true peak below -1 dBTP, with no silence you didn't plan.
 5. Repeat 2–4 until `check` is clean and the sheet looks right, then show it: `gve render scene.tsx --quality draft -o draft.mp4`. A draft is the whole video, sound included, in about a quarter of the time: same layout and timing, but 540p, 20–30 fps and without motion blur. Send one after every change someone wants to see, and say it's a draft. If they have `gve studio` open, saving is enough: it shows the change at once.
 6. When they're happy with it, `gve render scene.tsx -o out.mp4`. Never hand over a draft as the finished video.
 
@@ -39,7 +39,7 @@ my-video/
 | `gve inspect <scene> --t T` | The laid-out boxes at a time: `x,y w×h` in video px, and what's wrong. |
 | `gve render <scene> [-o out.mp4] [--quality draft]` | The video (also ProRes/WebM with alpha, PNG sequence, GIF). `--quality draft` while it's still changing, without it for the finished one. |
 | `gve studio <scene>` | A live-reloading preview window with a timeline, for a person: it runs until closed and shows errors in its window. Look for yourself with `check`, `sheet` and `frame`. |
-| `gve probe <media>` | A media file's duration, size, fps and audio: for timing cuts. |
+| `gve probe <media \| scene>` | A media file's duration, size, fps and audio, for timing cuts, and how it sounds: loudness, true peak, silences. For a scene, its final mix, without drawing the video. |
 | `gve types [-o gve.d.ts]` | Writes the declarations again (after updating `gve`). |
 | `gve update` | Installs the newest release. `gve new` does this by itself; other commands only say when there is one. A new version can change how a video looks, so finish the video you're on first. |
 

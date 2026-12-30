@@ -25,7 +25,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, de::DeserializeOwned};
 
-pub use audio::{AudioEvent, collect_audio, mix, mix_samples};
+pub use audio::{AudioEvent, Loudness, MIX_FORMAT, collect_audio, loudness, mix, mix_samples};
 pub use video::VideoDecoder;
 
 #[derive(Clone, Debug, PartialEq)]

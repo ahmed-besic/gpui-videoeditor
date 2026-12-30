@@ -44,7 +44,7 @@ const USAGE: &str = "usage:
              [--quality draft|standard|high|lossless] [--preset slow] [--encoder cpu|gpu]
              [--format mp4|mov-prores4444|webm-vp9-alpha|png-seq|gif|raw]
              [--motion-blur [S]] [--shutter DEG]
-  gve probe <media>
+  gve probe <media | scene.tsx>
   gve studio <scene.tsx> [--at SECONDS]
   gve update
   gve --version
@@ -153,7 +153,10 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "probe",
-        "  Prints a media file's duration, video size and fps, and audio format.
+        "  Prints a media file's duration, video size and fps, and audio format, and how it sounds:
+  integrated loudness (LUFS), true peak (dBTP) and every silence of 2 s or more (below 60 dB
+  under full scale). For a scene (.tsx or .jsx), the same for the audio render would mix, without
+  drawing the video, and how far that mix goes over full scale.
 
   --json              print them as JSON",
     ),
@@ -493,17 +496,52 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
         }
         "probe" => {
             let args = parse(&[], &[])?;
-            let path = args.positional("a media file")?;
-            let info = media::probe(Path::new(path))?;
-            let value = json!({
+            let path = args.positional("a media file or scene")?;
+            let file = Path::new(path);
+            let scene = file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tsx") || e.eq_ignore_ascii_case("jsx"));
+            // `over`: dB over full scale, for a scene's mix.
+            let (info, sound, over) = if scene {
+                let (meta, sound) = render::scene_loudness(file)?;
+                let (sound, over) = sound.unzip();
+                let info = media::MediaInfo {
+                    duration: Some(meta.duration),
+                    video: Some(media::VideoInfo {
+                        width: meta.width,
+                        height: meta.height,
+                        fps: meta.fps,
+                        rotation: 0,
+                    }),
+                    audio: sound.is_some().then_some(media::MIX_FORMAT),
+                };
+                (info, sound, over)
+            } else {
+                let info = media::probe(file)?;
+                let sound = info.audio.as_ref().and_then(|_| {
+                    media::loudness(file, info.duration)
+                        .inspect_err(|e| eprintln!("warning: {e:#}"))
+                        .ok()
+                });
+                (info, sound, None)
+            };
+            let mut value = json!({
                 "duration": info.duration,
                 "video": info.video.as_ref().map(|v| json!({
                     "width": v.width, "height": v.height, "fps": v.fps, "rotation": v.rotation,
                 })),
                 "audio": info.audio.as_ref().map(|a| json!({
                     "sample_rate": a.sample_rate, "channels": a.channels,
+                    "loudness_lufs": sound.as_ref().and_then(|s| s.integrated),
+                    "true_peak_dbtp": sound.as_ref().and_then(|s| s.true_peak),
+                    "silent": sound.as_ref().map(|s| s.silent.iter()
+                        .map(|(start, end)| json!({ "start": start, "end": end }))
+                        .collect::<Vec<_>>()),
                 })),
             });
+            if let Some(over) = over {
+                value["audio"]["over_full_scale_db"] = over.into();
+            }
             match args.json {
                 true => print_json(&value),
                 false => {
@@ -519,8 +557,21 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                     }
                     if let Some(a) = &info.audio {
                         parts.push(format!("audio {} Hz, {} ch", a.sample_rate, a.channels));
+                    } else if scene {
+                        parts.push("no audio".into());
                     }
                     println!("{path}: {}", parts.join(", "));
+                    if let Some(sound) = &sound {
+                        print!("{}", sound.human());
+                    }
+                    if let Some(over) = over {
+                        match over > 0. {
+                            true => println!(
+                                "  the mix goes {over:.1} dB over full scale, so it's soft-clipped: lower the volumes"
+                            ),
+                            false => println!("  the mix stays within full scale"),
+                        }
+                    }
                 }
             }
         }
