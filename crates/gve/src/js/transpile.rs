@@ -133,7 +133,8 @@ pub fn transpile(name: &str, source: &str, sources: bool) -> Result<Transpiled, 
         jsx: JsxOptions {
             runtime: JsxRuntime::Automatic,
             import_source: Some("gve".into()),
-            development: sources,
+            // A file with its own JSX runtime may have no `jsx-dev-runtime`.
+            development: sources && !source.contains("@jsxImportSource"),
             ..JsxOptions::enable()
         },
         ..TransformOptions::default()

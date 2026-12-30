@@ -244,6 +244,27 @@ fn runtime_errors_point_to_the_original_line_and_column() {
 }
 
 #[test]
+fn a_scene_with_its_own_jsx_runtime_loads_for_reports_too() {
+    let scene = project(
+        "own-jsx",
+        &[
+            ("myjsx/jsx-runtime.ts", r#"export { jsx, jsxs } from "gve/jsx-runtime""#),
+            (
+                "scene.tsx",
+                r#"/** @jsxImportSource ./myjsx */
+                   export const meta = { width: 64, height: 64, fps: 30, duration: 1 }
+                   export default () => <div>hello</div>"#,
+            ),
+        ],
+    );
+    let tree = |scene: Scene| scene.frame(0.).unwrap();
+    assert_eq!(
+        tree(Scene::load_with_sources(&scene).unwrap()),
+        tree(Scene::load(&scene).unwrap())
+    );
+}
+
+#[test]
 fn runaway_or_escaping_scenes_fail_with_clear_errors() {
     let outside = std::env::temp_dir().join(format!("gve-test-outside-{}.tsx", std::process::id()));
     std::fs::write(&outside, "export default 1;").unwrap();
