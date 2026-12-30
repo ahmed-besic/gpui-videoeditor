@@ -113,7 +113,7 @@ fn decode_node_validates_strictly_drops_fn_symbol_props_and_formats_style_values
         let decode = |expr: &str| {
             let val: Value = ctx.eval(expr).unwrap();
             let mut dropped = Vec::new();
-            let res = decode_node(&ctx, val, &atoms, &mut |tag, prop| {
+            let res = decode_node(&ctx, val, &atoms, &mut |tag, prop, _| {
                 dropped.push(format!("<{tag} {prop}>"));
             });
             (res, dropped)
@@ -193,10 +193,9 @@ fn decode_node_validates_strictly_drops_fn_symbol_props_and_formats_style_values
     let warnings = scene.take_warnings();
     assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(
-        warnings
-            .iter()
-            .any(|(at, msg)| at == "<div onClick>"
-                && msg == "<div onClick>: event handlers and refs do nothing in a video; dropped"),
+        warnings.iter().any(|w| w.at == "<div onClick>"
+            && w.message
+                == "<div onClick>: event handlers and refs do nothing in a video; dropped"),
         "{warnings:?}"
     );
 }

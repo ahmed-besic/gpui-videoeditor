@@ -6,7 +6,8 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 
 `gve help <command>` (or `gve <command> --help`) prints a command's flags with their meanings. Every command takes `--json` (machine-readable, on stdout). Times are seconds (`2.5` or `2.5s`).
 
-- `gve check <scene>` lays out frames every 0.5 s, plus each sequence's first and last frame and the video's last frame, and reports each problem once: what, where (`scene.tsx:line:col` or an element path, and the time) and a fix. Exit 1 on errors.
+- `gve check <scene>` lays out frames every 0.5 s, plus each sequence's first and last frame and the video's last frame, and reports each problem once: what, where (the time, the `scene.tsx:line:col` of the element's JSX or the error, and the element's path) and a fix. Exit 1 on errors.
+  - The line is where the element is written, in whichever project file that is; text has the line of the element it's in. What a `gve`, `gve/kit` or `gve/math` component draws has the line where you use the component. The path tells apart elements written once and drawn many times (`.map`). In `--json`, the line is `source` (`null` when there's none) and the path is `at`; for an error in your code both are its line.
   - **Errors**: the scene doesn't load (syntax, imports, `meta`); `size`: an odd `meta` width or height, which mp4 can't encode; a frame throws (with the source line); a frame can't be drawn (a missing video or audio file, a shared media key); a `<Sequence>` that starts after `meta.duration`; nondeterminism (rendering the same times in reverse order, in a fresh scene, gives a different tree or throws).
   - **Warnings**: `style`, `asset`, `overflow`, `clipped`, `truncated`, `offscreen`, `partly-offscreen`, `overlap` (not while a transition shows two scenes, nor for text in an `overlap-ok` element), `contrast`, `missing-glyph` (characters no bundled or project font has; not in text inside an inline `<svg>`), `playback-rate`, `rotated-clip`, `audio-cut`, `slow` (JS and layout over 25 ms a frame), `notes-file` (the notes file isn't valid; see Notes file).
   - **Notes**: each open note in the notes file, kind `note` with its `id`, `t`, `until` (only on a section note), `at` (the element path or `null`) and `message`. The text output gives a section note's range: `t=3.00–5.00s`. Notes never fail `check`; the summary counts them.
@@ -17,12 +18,12 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 
     ```
     # no id
-    warning[contrast] t=0.00s div[0] > div[0] > div[0] > text[0] "M"
-    warning[contrast] t=1.00s div[0] > div[0] > div[1] > text[0] "M"
+    warning[contrast] t=0.00s scene.tsx:9:7 div[0] > div[0] > div[0] > text[0] "M"
+    warning[contrast] t=1.00s scene.tsx:9:7 div[0] > div[0] > div[1] > text[0] "M"
     # id="row-m"
-    warning[contrast] t=0.00s #row-m > text[0] "M"
+    warning[contrast] t=0.00s scene.tsx:9:7 #row-m > text[0] "M"
     ```
-- `gve inspect <scene> --t T` prints the laid-out tree: path, `x,y w×h` in video px of the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners), text, and flags: `offscreen`, `partly-offscreen`, `clipped`, `hidden` (entirely hidden by an `overflow-hidden` ancestor), `truncated`, `overflow`, `zero-size`, `transparent` (opacity 0, or its back faces the viewer under `backface-hidden`), `rotated-clip`. The JSON always has every key: `name`, `text` (`null` when absent), `flags`, `children` (`[]`); siblings are in paint order. `T` must be inside the video.
+- `gve inspect <scene> --t T` prints the laid-out tree: path, `x,y w×h` in video px of the box each element paints in after transforms (for a rotated or 3D-turned box, the axis-aligned bounds of its projected corners), text, the line of its JSX (as in `check`), and flags: `offscreen`, `partly-offscreen`, `clipped`, `hidden` (entirely hidden by an `overflow-hidden` ancestor), `truncated`, `overflow`, `zero-size`, `transparent` (opacity 0, or its back faces the viewer under `backface-hidden`), `rotated-clip`. The JSON always has every key: `source`, `name`, `text` (`null` when absent), `flags`, `children` (`[]`); siblings are in paint order. `T` must be inside the video.
 - `gve sheet <scene> [--every 1s | --at 0,1.5,3] [--cols N] [--width PX] [-o sheet.png]`: by default about 12 frames spread over the video plus each top-level sequence's start; tiles 480 px on their long side. `--width` is each tile's width, not the sheet's: `--width 400 --cols 4` makes a sheet 1688 px wide. `--at` times must be inside the video. A frame that throws or can't be drawn is an error tile; the sheet is still written, the tile's JSON has an `error` (`message`, `at` as in `check`) and the command exits 1.
 - `gve frame <scene> --t T [-o frame.png] [--scale 0.5] [--transparent] [--motion-blur [S]] [--shutter DEG]`: one frame as a PNG. `T` must be inside the video.
 - `gve render <scene> [-o out.mp4] [--range A..B] [--quality draft|standard|high|lossless] [--preset slow] [--encoder cpu|gpu] [--format …] [--motion-blur [S]] [--shutter DEG]`.
@@ -43,16 +44,16 @@ Everything `AGENTS.md` leaves out, by topic. API signatures, defaults and exampl
 
 ```
 $ gve check scene.tsx
-warning[overflow] t=0.00s #card > text[0] "Revenue grew forty percent across every region this year"
+warning[overflow] t=0.00s scene.tsx:4:5 #card > text[0] "Revenue grew forty percent across every region this year"
   text sticks out 80px past the bottom of #card, which has a set size
   fix: give it more room or make it smaller; let text wrap (no whitespace-nowrap; min-w-0 on flex items), and don't fix the height of boxes that hold text
 scene.tsx: 0 errors, 1 warning in 5 frames (0.00–1.97s)
 
 $ gve inspect scene.tsx --t 1
 t=1.00s on 640×360: x,y w×h in video px, after transforms
-div[0] 0,0 640×360
-  #card 200,140 240×80
-    text[0] 216,156 208×128 [overflow] "Revenue grew forty percent across every region t…"
+div[0] 0,0 640×360 scene.tsx:3:3
+  #card 200,140 240×80 scene.tsx:4:5
+    text[0] 216,156 208×128 [overflow] "Revenue grew forty percent across every region t…" scene.tsx:4:5
 ```
 
 ## Elements and the style prop

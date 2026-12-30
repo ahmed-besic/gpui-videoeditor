@@ -793,7 +793,7 @@ impl Renderer {
             cx.global_mut::<Assets>().take_failure()
         })?;
         match failure {
-            Some(failure) => bail!("{failure}"),
+            Some(failure) => Err(failure.into()),
             None => Ok(()),
         }
     }

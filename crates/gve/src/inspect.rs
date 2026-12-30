@@ -249,6 +249,8 @@ fn spill<'a>(
 #[derive(Serialize)]
 pub struct Laid {
     pub path: String,
+    /// `file:line:col` of its JSX, when known.
+    pub source: Option<String>,
     #[serde(skip)]
     pub segment: String,
     pub tag: &'static str,
@@ -271,6 +273,7 @@ pub fn tree(boxes: &[Measured], canvas: Size<f32>) -> Vec<Laid> {
         .map(|(i, b)| {
             Some(Laid {
                 path: b.path.clone(),
+                source: b.source.clone(),
                 segment: b.segment.clone(),
                 tag: b.tag,
                 name: b.name.clone(),
@@ -308,7 +311,7 @@ pub fn shorten(text: &str, max: usize) -> String {
     }
 }
 
-/// The tree as indented lines: `segment "name" x,y w×h flags "text"`.
+/// The tree as indented lines: `segment "name" x,y w×h flags "text" source`.
 pub fn print(laid: &[Laid], depth: usize, out: &mut String) {
     for b in laid {
         let mut line = format!("{}{}", "  ".repeat(depth), b.segment);
@@ -321,6 +324,9 @@ pub fn print(laid: &[Laid], depth: usize, out: &mut String) {
         }
         if let Some(text) = &b.text {
             line.push_str(&format!(" \"{}\"", shorten(text, 48)));
+        }
+        if let Some(source) = &b.source {
+            line.push_str(&format!(" {source}"));
         }
         out.push_str(&line);
         out.push('\n');

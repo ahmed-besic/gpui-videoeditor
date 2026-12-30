@@ -146,7 +146,7 @@ fn check_reports_each_mistake_once_and_nothing_else() {
                  </div>
                )"#
             .into(),
-            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "overlaps div[0] > div[1] > text[0]")),
+            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "scene.tsx:5:20 div[0] > div[1] > text[0]")),
         ),
         (
             "a toast marked overlap-ok over a phone header",
@@ -174,7 +174,7 @@ fn check_reports_each_mistake_once_and_nothing_else() {
                  </div>
                )"#
             .into(),
-            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "overlaps div[0] > div[1] > text[0]")),
+            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "scene.tsx:5:20 div[0] > div[1] > text[0]")),
         ),
         (
             "low contrast text marked overlap-ok",
@@ -286,6 +286,14 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             Some(("frame", "error", "div[0] > video[0]", "missing.mp4")),
         ),
         // What isn't a mistake.
+        (
+            "module-level state that picks between two elements that draw the same",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               let calls = 0
+               export default () => calls++ % 2 ? <div class="size-full" /> : <div class="size-full" />"#
+                .into(),
+            None,
+        ),
         (
             "text sliding in through the canvas edge",
             r#"import { interpolate, useTime } from "gve"
@@ -472,6 +480,11 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             for key in ["severity", "kind", "t", "at", "text", "message", "fix"] {
                 assert!(item.get(key).is_some(), "{name}: no {key} in {item:#}");
             }
+            // `size` is about `meta`; everything else here has a line to go to.
+            assert!(
+                item["kind"] == "size" || item["source"].is_string(),
+                "{name}: {item:#}"
+            );
         }
         let Some((kind, severity, at, message)) = expect else {
             assert!(ok && items.is_empty(), "{name}: {report:#}");
@@ -498,6 +511,64 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
         );
         assert_eq!(ok, severity == "warning", "{name}: exit status");
     }
+}
+
+#[test]
+fn check_points_at_the_jsx_of_each_element() {
+    let dir = TempDir::new("sources");
+    let row = r#"import { splitWords } from "gve"
+export const Row = ({ text }: { text: string }) => (
+  <div class="text-slate-900">{splitWords(text)}</div>
+)"#;
+    fs::write(dir.0.join("Row.tsx"), row).unwrap();
+    let scene = dir.scene(
+        r#"import { Series } from "gve"
+import { TitleCard } from "gve/kit"
+import { Row } from "./Row"
+export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+const items = [{ id: "a" }, { id: "b" }]
+export default () => (
+  <div class="size-full bg-slate-900">
+    <Row text="In a file of its own" />
+    {items.map((item) => <p {...item} key={item.id} class="text-slate-900">Item</p>)}
+    <Series>
+      <Series.Sequence duration={2} class="text-hugest">
+        <TitleCard title="From the kit" titleClass="text-slate-900" />
+      </Series.Sequence>
+    </Series>
+  </div>
+)"#,
+    );
+    let (report, _) = check(&scene);
+    let found: Vec<_> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let source = Path::new(item["source"].as_str().unwrap());
+            let file = source.file_name().unwrap().to_str().unwrap();
+            (file, item["at"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("scene.tsx:11:7", "div[0] > sequence[3]"),
+            ("scene.tsx:9:26", "#a > text[0]"),
+            ("scene.tsx:9:26", "#b > text[0]"),
+            ("Row.tsx:3:3", "div[0] > div[0] > text[0]"),
+            // A library component's own elements: where the scene uses it.
+            (
+                "scene.tsx:12:9",
+                "div[0] > sequence[3] > div[0] > div[0] > text[0]"
+            ),
+        ],
+        "{report:#}"
+    );
+    let output = gve(&["check", &scene]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = format!("warning[contrast] t=0.00s {scene}:9:26 #a > text[0] \"Item\"\n");
+    assert!(text.contains(&line), "{text}");
 }
 
 #[test]

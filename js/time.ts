@@ -82,6 +82,7 @@ function SeriesImpl({ children }: { children?: Child }): GveElement[] {
     }
     at += offset;
     const sequence = jsx(Sequence, { ...rest, from: at, duration }, child.key);
+    sequence.source = child.source;
     at += duration;
     return sequence;
   });

@@ -309,7 +309,7 @@ pub struct Assets {
     media_keys: HashSet<String>,
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
     /// a shared media key); it must not be captured.
-    failure: Option<String>,
+    failure: Option<Failure>,
     /// Project files (fonts, images, SVGs, media) this renderer has read, for Studio's fast watch.
     watched: HashSet<PathBuf>,
     /// Parsed Tailwind class strings, reused across frames.
@@ -351,8 +351,26 @@ pub struct Warning {
     pub about: About,
     /// An element path (`div[0] > span[2]`, `#id`).
     pub at: String,
+    /// The element's `Source`.
+    pub source: Option<String>,
     pub message: String,
 }
+
+/// Why a frame can't be drawn.
+#[derive(Debug)]
+pub struct Failure {
+    /// The `Source` of the element it's about.
+    pub source: Option<String>,
+    pub message: String,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Failure {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum About {
@@ -453,6 +471,7 @@ impl Assets {
         key: String,
         about: About,
         at: impl fmt::Display,
+        source: Option<&str>,
         message: impl FnOnce() -> String,
     ) {
         if !self.reported.insert(key) {
@@ -461,6 +480,7 @@ impl Assets {
         let warning = Warning {
             about,
             at: at.to_string(),
+            source: source.map(str::to_owned),
             message: message(),
         };
         match &mut self.collected {
@@ -484,12 +504,12 @@ impl Assets {
     }
 
     /// Marks the frame as unrenderable, keeping the first reason.
-    pub fn fail(&mut self, reason: String) {
+    pub fn fail(&mut self, reason: Failure) {
         self.failure.get_or_insert(reason);
     }
 
     /// Why this frame can't be rendered, if it can't.
-    pub fn take_failure(&mut self) -> Option<String> {
+    pub fn take_failure(&mut self) -> Option<Failure> {
         self.failure.take()
     }
 
@@ -623,7 +643,10 @@ impl Assets {
     /// `clip`'s frame. The image it replaces is dropped, so GPUI frees its atlas tile and long
     /// videos don't grow the atlas. On failure, `take_failure` says why.
     pub fn video_frame(&mut self, clip: &Clip) -> Option<Arc<RenderImage>> {
-        let failed = |e: anyhow::Error| format!("decoding video {}: {e:#}", clip.path.display());
+        let failed = |e: anyhow::Error| Failure {
+            source: None,
+            message: format!("decoding video {}: {e:#}", clip.path.display()),
+        };
         let key = (clip.path.clone(), clip.key.clone());
         let decoder = match self.decoders.entry(key) {
             hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),

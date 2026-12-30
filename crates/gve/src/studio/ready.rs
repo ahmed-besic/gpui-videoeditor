@@ -235,6 +235,7 @@ pub fn digest(tree: &Node) -> u64 {
             style,
             id,
             children,
+            source: _,
         }) = node
         else {
             return write!(hash, "{node:?}");
