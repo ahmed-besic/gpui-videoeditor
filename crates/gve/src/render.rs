@@ -1332,7 +1332,7 @@ pub fn scene_loudness(scene_path: &Path) -> Result<(Meta, Option<(Loudness, f64)
     let wav = std::env::temp_dir().join(format!("gve-probe-{}.wav", std::process::id()));
     let duration = f64::from(meta.total_frames()) / meta.fps;
     let result = media::mix(&events, meta.fps, duration, &wav)
-        .and_then(|over| Ok((media::loudness(&wav)?, over)));
+        .and_then(|over| Ok((media::loudness(&wav, None)?, over)));
     let _ = fs::remove_file(&wav);
     Ok((meta, Some(result?)))
 }

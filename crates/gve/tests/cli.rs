@@ -1610,6 +1610,25 @@ fn probe_says_how_far_a_scenes_mix_goes_over_full_scale() {
 }
 
 #[test]
+fn probe_counts_a_video_without_sound_yet_or_any_more_as_silent() {
+    let dir = TempDir::new("probe-partial");
+    let tone = make_audio(&dir, "sine=f=1000:r=48000:d=3", "tone.wav");
+    let video = dir.0.join("partial.mp4").to_str().unwrap().to_owned();
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=10:d=10"])
+        .args(["-itsoffset", "3", "-i", &tone, "-map", "0:v", "-map", "1:a", &video])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let silent = &probe(&video)["audio"]["silent"];
+    assert_eq!(silent.as_array().unwrap().len(), 2, "{silent}");
+    assert_near(&silent[0]["start"], 0.0, 0.05);
+    assert_near(&silent[0]["end"], 3.0, 0.05);
+    assert_near(&silent[1]["start"], 6.0, 0.05);
+    assert_near(&silent[1]["end"], 10.0, 0.05);
+}
+
+#[test]
 fn probe_has_no_numbers_where_there_is_nothing_to_measure() {
     let dir = TempDir::new("probe-none");
     let scene = tone_scene(&dir, "");

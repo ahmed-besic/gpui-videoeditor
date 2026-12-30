@@ -266,13 +266,18 @@ impl Loudness {
     }
 }
 
-/// Measures `path`'s first audio stream with ffmpeg's filters, which log their results.
-pub fn loudness(path: &Path) -> Result<Loudness> {
+/// Measures `path`'s first audio stream over the file's `duration` with ffmpeg's filters, which
+/// log their results. Where the stream has no samples (it starts late, stops early), it's silent.
+pub fn loudness(path: &Path, duration: Option<f64>) -> Result<Loudness> {
+    let pad = duration.map_or(String::new(), |d| format!("apad=whole_dur={d},"));
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
         .arg(path)
         .args(["-map", "0:a:0", "-af"])
-        .arg("ebur128=peak=true:framelog=verbose,silencedetect=noise=-60dB:duration=2")
+        .arg(format!(
+            "aresample=async=1:first_pts=0,{pad}\
+             ebur128=peak=true:framelog=verbose,silencedetect=noise=-60dB:duration=2"
+        ))
         .args(["-f", "null", "-"])
         .output()
         .context("spawning ffmpeg")?;

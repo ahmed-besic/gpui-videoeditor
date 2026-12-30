@@ -498,7 +498,9 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
             let args = parse(&[], &[])?;
             let path = args.positional("a media file or scene")?;
             let file = Path::new(path);
-            let scene = file.extension().is_some_and(|e| e == "tsx" || e == "jsx");
+            let scene = file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tsx") || e.eq_ignore_ascii_case("jsx"));
             // `over`: dB over full scale, for a scene's mix.
             let (info, sound, over) = if scene {
                 let (meta, sound) = render::scene_loudness(file)?;
@@ -516,21 +518,25 @@ fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                 (info, sound, over)
             } else {
                 let info = media::probe(file)?;
-                let sound = info.audio.is_some().then(|| media::loudness(file));
-                (info, sound.transpose()?, None)
+                let sound = info.audio.as_ref().and_then(|_| {
+                    media::loudness(file, info.duration)
+                        .inspect_err(|e| eprintln!("warning: {e:#}"))
+                        .ok()
+                });
+                (info, sound, None)
             };
             let mut value = json!({
                 "duration": info.duration,
                 "video": info.video.as_ref().map(|v| json!({
                     "width": v.width, "height": v.height, "fps": v.fps, "rotation": v.rotation,
                 })),
-                "audio": info.audio.as_ref().zip(sound.as_ref()).map(|(a, s)| json!({
+                "audio": info.audio.as_ref().map(|a| json!({
                     "sample_rate": a.sample_rate, "channels": a.channels,
-                    "loudness_lufs": s.integrated,
-                    "true_peak_dbtp": s.true_peak,
-                    "silent": s.silent.iter()
+                    "loudness_lufs": sound.as_ref().and_then(|s| s.integrated),
+                    "true_peak_dbtp": sound.as_ref().and_then(|s| s.true_peak),
+                    "silent": sound.as_ref().map(|s| s.silent.iter()
                         .map(|(start, end)| json!({ "start": start, "end": end }))
-                        .collect::<Vec<_>>(),
+                        .collect::<Vec<_>>()),
                 })),
             });
             if let Some(over) = over {
