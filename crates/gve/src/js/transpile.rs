@@ -176,16 +176,21 @@ pub fn is_module(source: &str) -> bool {
         .has_module_syntax
 }
 
-/// Whether scenes can `import { name } from "gve"`: a value, as transpiling drops the types.
-pub fn library_exports(name: &str) -> bool {
-    library_get("gve:index.ts").is_some_and(|index| {
-        let allocator = Allocator::default();
-        Parser::new(&allocator, &index.code, SourceType::mjs())
-            .parse()
-            .module_record
-            .exported_bindings
-            .contains_key(name)
-    })
+/// The module scenes `import { name }` from: `gve`, `gve/kit` or `gve/math` (`gve/jsx-runtime`
+/// is for the compiler). Only values: transpiling drops the types.
+pub fn library_module(name: &str) -> Option<&'static str> {
+    let (_, module) = PUBLIC.into_iter().find(|(file, module)| {
+        *module != "gve/jsx-runtime"
+            && library_get(&format!("gve:{file}")).is_some_and(|library| {
+                let allocator = Allocator::default();
+                Parser::new(&allocator, &library.code, SourceType::mjs())
+                    .parse()
+                    .module_record
+                    .exported_bindings
+                    .contains_key(name)
+            })
+    })?;
+    Some(module)
 }
 
 /// What a CommonJS module exports, found without running it, like Node's cjs-module-lexer:
