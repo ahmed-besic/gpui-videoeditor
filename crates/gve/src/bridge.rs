@@ -113,6 +113,8 @@ pub struct Measured {
     pub spans_paint: bool,
     /// It or an ancestor is marked `overlap-ok`.
     pub overlap_ok: bool,
+    /// A sequence in a running transition to the next one (see `Kind::Sequence`).
+    pub exiting: bool,
 }
 
 /// Why a box under a 3D transform isn't checked: checks treat it as not drawn.
@@ -154,6 +156,7 @@ struct Probe {
     style: Option<Box<Style>>,
     paint: Option<Paint>,
     overlap_ok: bool,
+    exiting: bool,
 }
 
 impl Probe {
@@ -256,6 +259,7 @@ impl Probe {
             color: lines.as_ref().map(|l| l.color),
             spans_paint: lines.as_ref().is_some_and(|l| l.spans_paint),
             overlap_ok: self.overlap_ok || above.is_some_and(|a| a.overlap_ok),
+            exiting: self.exiting,
             missing: lines.map_or(Vec::new(), |l| l.missing),
         };
         log.boxes.push(measured);
@@ -438,6 +442,7 @@ impl<'a> Bridge<'a> {
             style: None,
             paint: None,
             overlap_ok: false,
+            exiting: false,
         })
     }
 
@@ -982,6 +987,7 @@ impl<'a> Bridge<'a> {
                 style: Some(Box::new(full)),
                 paint,
                 overlap_ok,
+                exiting: matches!(element.kind, Kind::Sequence { exiting: true, .. }),
             })
         });
         let mut div = div();

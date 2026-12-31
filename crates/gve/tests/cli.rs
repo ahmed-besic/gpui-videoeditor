@@ -66,6 +66,21 @@ fn check_reports_each_mistake_once_and_nothing_else() {
                )"#
         )
     };
+    // A transition that takes the whole video.
+    let scenes = |scene: &str| {
+        format!(
+            r#"import {{ linearTiming, Sequence, TransitionSeries }} from "gve"
+               export const meta = {{ width: 1280, height: 720, fps: 30, duration: 2 }}
+               const Scenes = ({{ a, b }}) => (
+                 <TransitionSeries>
+                   <TransitionSeries.Sequence duration={{2}}>{{a}}</TransitionSeries.Sequence>
+                   <TransitionSeries.Transition timing={{linearTiming({{ duration: 2 }})}} />
+                   <TransitionSeries.Sequence duration={{2}}>{{b}}</TransitionSeries.Sequence>
+                 </TransitionSeries>
+               )
+               {scene}"#
+        )
+    };
     let cases: Vec<(&str, String, Expect)> = vec![
         (
             "text overflowing a card",
@@ -175,6 +190,58 @@ fn check_reports_each_mistake_once_and_nothing_else() {
                )"#
             .into(),
             Some(("overlap", "warning", "div[0] > div[0] > text[0]", "scene.tsx:5:20 div[0] > div[1] > text[0]")),
+        ),
+        (
+            "a caption over a title, each in its own sequence",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default () => (
+                 <div class="size-full">
+                   <Sequence name="Title"><h1 class="absolute left-20 top-20 text-7xl">Quarterly results</h1></Sequence>
+                   <Sequence name="Caption" from={1}><p class="absolute left-40 top-28 text-5xl">Revenue up 40%</p></Sequence>
+                 </div>
+               )"#
+            .into(),
+            Some(("overlap", "warning", "div[0] > sequence[0] > div[0] > text[0]", "sequence[1] > div[0] > text[0] \"Revenue up 40%\"")),
+        ),
+        (
+            "a scene with its own background over one still running",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default () => (
+                 <div class="size-full bg-black text-white">
+                   <Sequence><h1 class="text-7xl">Before</h1></Sequence>
+                   <Sequence from={1} class="bg-slate-900"><h1 class="text-7xl">After</h1></Sequence>
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "the two scenes of a slow transition",
+            scenes(
+                r#"export default () => <Scenes a={<h1 class="text-7xl">Before</h1>} b={<h1 class="text-7xl">After</h1>} />"#,
+            ),
+            None,
+        ),
+        (
+            "two texts of the scene a transition leaves",
+            scenes(
+                r#"export default () => <Sequence><Scenes a={<><h1 class="text-7xl">Before</h1><h2 class="absolute top-2 text-7xl">Beside</h2></>} b={<h1 class="text-7xl">After</h1>} /></Sequence>"#,
+            ),
+            Some(("overlap", "warning", "sequence[0] > div[0] > div[0] > div[0] > text[0]", "\"Beside\"")),
+        ),
+        (
+            "a title over the scene a transition brings, inside a scene of another transition",
+            scenes(
+                r#"export default () => (
+                 <Scenes
+                   a={<><Scenes a={<h1 class="text-7xl">Before</h1>} b={<><h1 class="text-7xl">After</h1><p class="absolute top-60 text-7xl">Below</p></>} /><h2 class="absolute top-60 text-7xl">Title</h2></>}
+                   b={<h1 class="text-7xl">Outer</h1>}
+                 />
+               )"#,
+            ),
+            Some(("overlap", "warning", "text[0]", "\"Title\"")),
         ),
         (
             "low contrast text marked overlap-ok",

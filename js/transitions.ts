@@ -247,7 +247,8 @@ function present({ style, clip, perspective }: TransitionLayer, scene: GveElemen
 }
 
 function TransitionSeriesImpl({ children }: { children?: Child }): GveElement[] {
-  const { fps } = currentScope("<TransitionSeries>").video;
+  const { frameT: now, video } = currentScope("<TransitionSeries>");
+  const { fps } = video;
   // Same frame tolerance as <Sequence>, so float noise never adds a stray transition frame.
   const epsilon = 1e-6 / fps;
   const steps = flatten(children).map((child): { change: Change } | { sequence: GveElement } => {
@@ -304,7 +305,9 @@ function TransitionSeriesImpl({ children }: { children?: Child }): GveElement[] 
       if (enter && frameT < enterDuration - epsilon) scene = present(enter.presentation(enter.timing.getProgress(t, fps), "entering"), scene);
       return scene;
     };
-    const sequence = jsx(Sequence, { ...rest, from, duration, children: render }, step.sequence.key);
+    // Tells `gve check` that this scene and the next are meant to be over each other.
+    const exiting = (exit && now - from >= exitAt - epsilon) || undefined;
+    const sequence = jsx(Sequence, { ...rest, from, duration, exiting, children: render }, step.sequence.key);
     sequence.source = step.sequence.source;
     return [sequence];
   });

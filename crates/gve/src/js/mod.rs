@@ -306,6 +306,7 @@ pub(crate) struct NodeAtoms<'js> {
     name: Atom<'js>,
     from: Atom<'js>,
     duration: Atom<'js>,
+    exiting: Atom<'js>,
     source: Atom<'js>,
 }
 
@@ -328,6 +329,7 @@ impl<'js> NodeAtoms<'js> {
             name: Atom::from_str(ctx.clone(), "name")?,
             from: Atom::from_str(ctx.clone(), "from")?,
             duration: Atom::from_str(ctx.clone(), "duration")?,
+            exiting: Atom::from_str(ctx.clone(), "exiting")?,
             source: Atom::from_str(ctx.clone(), "source")?,
         })
     }
@@ -366,6 +368,7 @@ pub(crate) fn decode_node<'js>(
     let mut name: Option<String> = None;
     let mut from: Option<f64> = None;
     let mut duration: Option<f64> = None;
+    let mut exiting = false;
 
     let props_val: Value = obj.get(a.props.clone())?;
     if !props_val.is_undefined() {
@@ -420,6 +423,10 @@ pub(crate) fn decode_node<'js>(
                 from = Some(expect_f64(val, &tag, "from")?);
             } else if prop == a.duration && tag == "sequence" {
                 duration = Some(expect_f64(val, &tag, "duration")?);
+            } else if prop == a.exiting && tag == "sequence" {
+                exiting = val
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("<{tag}>: `exiting` must be a boolean"))?;
             } else {
                 let prop_name = prop.to_string()?;
                 return Err(anyhow!("<{tag}>: unknown field `{prop_name}`"));
@@ -456,6 +463,7 @@ pub(crate) fn decode_node<'js>(
             name: name.ok_or_else(|| missing("name"))?,
             from: from.ok_or_else(|| missing("from"))?,
             duration: duration.ok_or_else(|| missing("duration"))?,
+            exiting,
         },
         _ => return Err(anyhow!("<{tag}>: unknown variant `{tag}`")),
     };

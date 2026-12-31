@@ -78,6 +78,7 @@ fn renders_a_scene_with_relative_tsx_json_and_text_imports() {
                     name: "Intro".into(),
                     from: 1.0,
                     duration: 1.0,
+                    exiting: false,
                 },
                 "",
                 vec![Node::Element(Element::new(

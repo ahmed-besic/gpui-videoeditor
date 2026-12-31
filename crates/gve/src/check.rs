@@ -651,54 +651,74 @@ impl Pass {
             })
             .collect();
 
-        // Overlaps, except while a transition shows two sibling sequences.
-        let mut active = HashSet::new();
-        let transition = boxes
-            .iter()
-            .any(|b| b.tag == "sequence" && !active.insert(b.parent));
-        if !transition {
-            for (n, &(i, a)) in texts.iter().enumerate() {
-                for &(j, b) in &texts[n + 1..] {
-                    if boxes[i].overlap_ok || boxes[j].overlap_ok {
-                        continue;
-                    }
-                    let both = a.intersect(&b);
-                    let area =
-                        |r: Bounds<Pixels>| f32::from(r.size.width) * f32::from(r.size.height);
-                    // Line boxes include leading: a sliver of overlap is only leading.
-                    let [_, _, w, h] = rect(both);
-                    let small = |f: fn(Bounds<Pixels>) -> f32| f(a).min(f(b)) / 4.;
-                    if w < small(|r| f32::from(r.size.width))
-                        || h < small(|r| f32::from(r.size.height))
-                        || area(both) < 100.
-                    {
-                        continue;
-                    }
-                    let shape = rect(both).to_vec();
-                    let [x, y, w, h] = rect(both).map(|v| v.round());
-                    self.sight(
-                        &boxes[i].path,
-                        Problem::Overlap,
-                        Sighting {
-                            t,
-                            tolerance: loose(&shape),
-                            shape,
-                            settles: true,
-                            place: format!("{x},{y},{w},{h} overlap"),
-                            detail: format!(
-                                "text overlaps {}{}{} by {w}×{h}px",
-                                boxes[j]
-                                    .source
-                                    .as_ref()
-                                    .map_or(String::new(), |s| format!("{s} ")),
-                                boxes[j].path,
-                                text_of(j).map_or(String::new(), |t| format!(" \"{t}\"")),
-                            ),
-                            text: text_of(i),
-                            source: boxes[i].source.clone(),
-                        },
-                    );
+        // Overlaps, except between the two scenes of a running transition. A box's descendants
+        // follow it, and the entering scene comes right after the exiting one.
+        let end = |i: usize| {
+            (i + 1..boxes.len())
+                .find(|&k| boxes[k].parent < Some(i))
+                .unwrap_or(boxes.len())
+        };
+        let transitions: Vec<_> = (0..boxes.len())
+            .filter(|&i| boxes[i].exiting)
+            .map(|exiting| (exiting..end(exiting), end(exiting)..end(end(exiting))))
+            .collect();
+        let changing = |i: usize, j: usize| {
+            transitions
+                .iter()
+                .any(|(exiting, entering)| exiting.contains(&i) && entering.contains(&j))
+        };
+        // Nobody sees what's under an opaque background as large as the canvas: a scene that
+        // starts over one still running.
+        let backdrop = boxes.iter().rposition(|b| {
+            let [_, _, w, h] = rect(b.bounds.intersect(&b.mask));
+            matches!(b.paint, Some(Paint::Solid(color)) if color.a * b.opacity >= 0.99)
+                && !b.warped
+                && w >= canvas.width - 1.
+                && h >= canvas.height - 1.
+        });
+        for (n, &(i, a)) in texts.iter().enumerate() {
+            if Some(i) < backdrop {
+                continue;
+            }
+            for &(j, b) in &texts[n + 1..] {
+                if boxes[i].overlap_ok || boxes[j].overlap_ok || changing(i, j) {
+                    continue;
                 }
+                let both = a.intersect(&b);
+                let area = |r: Bounds<Pixels>| f32::from(r.size.width) * f32::from(r.size.height);
+                // Line boxes include leading: a sliver of overlap is only leading.
+                let [_, _, w, h] = rect(both);
+                let small = |f: fn(Bounds<Pixels>) -> f32| f(a).min(f(b)) / 4.;
+                if w < small(|r| f32::from(r.size.width))
+                    || h < small(|r| f32::from(r.size.height))
+                    || area(both) < 100.
+                {
+                    continue;
+                }
+                let shape = rect(both).to_vec();
+                let [x, y, w, h] = rect(both).map(|v| v.round());
+                self.sight(
+                    &boxes[i].path,
+                    Problem::Overlap,
+                    Sighting {
+                        t,
+                        tolerance: loose(&shape),
+                        shape,
+                        settles: true,
+                        place: format!("{x},{y},{w},{h} overlap"),
+                        detail: format!(
+                            "text overlaps {}{}{} by {w}×{h}px",
+                            boxes[j]
+                                .source
+                                .as_ref()
+                                .map_or(String::new(), |s| format!("{s} ")),
+                            boxes[j].path,
+                            text_of(j).map_or(String::new(), |t| format!(" \"{t}\"")),
+                        ),
+                        text: text_of(i),
+                        source: boxes[i].source.clone(),
+                    },
+                );
             }
         }
 
