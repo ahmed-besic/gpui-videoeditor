@@ -169,7 +169,9 @@ impl Problem {
                 "fade its volume to 0 before the end, e.g. volume={interpolate(t, [end - 1, end], \
                  [v, 0], clamp)}, or end its sequence earlier"
             }
-            Problem::Slow => "draw repeating marks as one inline <svg>, and keep node counts down",
+            Problem::Slow => {
+                "draw repeating marks as one inline <svg>, and keep node counts down"
+            }
             Problem::Note => {
                 "do what it asks, then set its status to \"done\" and a one-line reply (what \
                  changed) in the notes file; never delete notes"
