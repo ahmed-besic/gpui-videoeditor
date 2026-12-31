@@ -22,7 +22,7 @@ use gpui::{
 
 use crate::{
     media::{self, MediaInfo, VideoDecoder},
-    style::{ObjectFit, Offset},
+    style::{ObjectFit, Offset, css_color},
     svg_gpu,
 };
 
@@ -265,6 +265,8 @@ pub struct Vector {
     pub attributes: Size<Option<DefiniteLength>>,
     /// How an inline SVG fits its box, by its root's `preserveAspectRatio`.
     pub fit: (ObjectFit, [Offset; 2]),
+    /// An inline SVG's colors that can't be parsed, as `<path> fill: value`.
+    pub unknown_colors: Rc<[String]>,
 }
 
 impl Media {
@@ -685,9 +687,7 @@ impl Assets {
         color: Hsla,
         svg: &SvgRenderer,
     ) -> Result<Vector, String> {
-        let Rgba { r, g, b, a } = color.into();
-        let [r, g, b] = [r, g, b].map(|c| (c * 255.).round() as u8);
-        let color = format!("rgba({r},{g},{b},{a})");
+        let color = rgba(color);
         let inherited = [("font-family", family), ("color", color.as_str())];
         self.svg_stats.lookups += 1;
         vector(
@@ -792,9 +792,13 @@ fn vector(
     let mut parsed = false;
     let vector = cached(svgs, frame, key, || {
         parsed = true;
-        let root = root_tag(markup).ok_or("no <svg> root element")?;
+        let (markup, unknown_colors) = match inherited {
+            [] => (Cow::Borrowed(markup), Vec::new()),
+            _ => convert_colors(markup),
+        };
+        let root = root_tag(&markup).ok_or("no <svg> root element")?;
         let invalid = |e| format!("invalid SVG: {e}");
-        let mut markup = Cow::Borrowed(markup);
+        let mut markup = Cow::Borrowed(&*markup);
         let mut own_size = None;
         let mut attributes = Size::default();
         let mut fit = aspect_ratio("");
@@ -857,6 +861,7 @@ fn vector(
             drawn,
             attributes,
             fit,
+            unknown_colors: unknown_colors.into(),
         })
     });
     if parsed {
@@ -864,6 +869,76 @@ fn vector(
         stats.parse += start.elapsed();
     }
     vector
+}
+
+/// Inline markup with the colors only `style` parses (`oklch()`, `red-500`) as `rgba()`, which
+/// resvg does too, and the colors neither parses, as `<path> fill: value`.
+fn convert_colors(markup: &str) -> (Cow<'_, str>, Vec<String>) {
+    let mut converted = String::new();
+    let mut copied = 0;
+    let mut unknown = Vec::new();
+    // The JS runtime escapes `<` and `>` in text and values, and `"` in values.
+    for (tag, _) in markup.split('<').filter_map(|s| s.split_once('>')) {
+        let element = tag.split([' ', '/']).next().unwrap_or_default();
+        let mut color = |property: &str, value: &str| {
+            let value = value.trim();
+            // `url(#id) fallback`
+            let color = match value.starts_with("url(") {
+                true => value.split_once(')').map_or("", |(_, fallback)| fallback.trim()),
+                false => value,
+            };
+            if !matches!(
+                property,
+                "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color" | "color"
+            ) || (svgtypes::Paint::from_str(color).is_ok()
+                // svgtypes takes `hsl(200 50 50)`, without `%`, as 100% of both.
+                && (!color.starts_with("hsl") || color.contains('%')))
+                // Nothing to convert, and an `<animate>`'s `fill` isn't a color.
+                || matches!(color, "" | "initial" | "freeze" | "remove")
+            {
+                return;
+            }
+            let Some(parsed) = css_color(color) else {
+                unknown.push(format!("<{element}> {property}: {value}"));
+                return;
+            };
+            let start = color.as_ptr() as usize - markup.as_ptr() as usize;
+            converted += &markup[copied..start];
+            converted += &rgba(parsed);
+            copied = start + color.len();
+        };
+        let mut parts = tag.split('"');
+        while let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+            let name = name.rsplit(' ').next().unwrap_or_default().trim_end_matches('=');
+            if name != "style" {
+                color(name, value);
+                continue;
+            }
+            // Not at the `;` in `url(&quot;#id&quot;)`.
+            let mut depth = 0;
+            let declarations = value.split(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                c == ';' && depth == 0
+            });
+            for (property, value) in declarations.filter_map(|d| d.split_once(':')) {
+                // Without a comment or `!important`.
+                let value = value.split("/*").next().unwrap_or_default();
+                color(property.trim(), value.split('!').next().unwrap_or_default());
+            }
+        }
+    }
+    if copied == 0 {
+        return (Cow::Borrowed(markup), unknown);
+    }
+    converted += &markup[copied..];
+    (Cow::Owned(converted), unknown)
+}
+
+/// A color as resvg parses it.
+fn rgba(color: Hsla) -> String {
+    let Rgba { r, g, b, a } = color.into();
+    let [r, g, b] = [r, g, b].map(|c| (c * 255.).round() as u8);
+    format!("rgba({r},{g},{b},{a})")
 }
 
 /// A `preserveAspectRatio` as the `object-fit` and `object-position` that draw the same.

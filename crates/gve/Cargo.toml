@@ -24,6 +24,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 # Studio's note field moves and deletes by grapheme, like a text box should.
 unicode-segmentation = "1"
+# usvg's own color parser, to tell which colors it draws.
+svgtypes = "0.16"
 ttf-parser = { version = "0.25", default-features = false, features = ["variable-fonts"] }
 usvg = { version = "0.51", default-features = false }
 # WOFF/WOFF2 project fonts, decoded to TrueType/OpenType at load.

@@ -917,6 +917,9 @@ impl<'a> Bridge<'a> {
                 let family = self.assets.drawn_family(&inherited.family, 400, false);
                 match self.assets.svg(markup, &family, inherited.color, &self.svg) {
                     Ok(vector) => {
+                        for color in vector.unknown_colors.iter() {
+                            self.warn(trail, color, style::EXPECTED_COLOR);
+                        }
                         // Its attributes size it where no class or style does; without either
                         // it fills its container's width (CSS).
                         let (css, own) = (style.size.clone(), vector.attributes);

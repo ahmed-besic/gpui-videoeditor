@@ -117,9 +117,13 @@ fn named(name: &str) -> Option<Hsla> {
     Some(oklch(l, c, h, 1.))
 }
 
+/// What `css_color` takes, for warnings.
+pub const EXPECTED_COLOR: &str =
+    "expected a color: #rrggbb, rgb(), hsl(), oklch() or a palette name like red-500";
+
 /// CSS colors: `#rgb[a]`, `#rrggbb[aa]`, `rgb()/rgba()`, `hsl()/hsla()`, `oklch()`, plus
 /// `white`/`black`/`transparent` and Tailwind palette names.
-pub(super) fn css_color(s: &str) -> Option<Hsla> {
+pub fn css_color(s: &str) -> Option<Hsla> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix('#') {
         return hex_color(hex);

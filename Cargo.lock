@@ -2365,6 +2365,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "svgtypes",
  "ttf-parser",
  "unicode-segmentation",
  "usvg",
