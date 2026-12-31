@@ -15,6 +15,7 @@ mod palette;
 #[cfg(test)]
 mod tests;
 
+pub use color::{EXPECTED_COLOR, css_color};
 use gpui::{
     AbsoluteLength, ColorSpace, CornersRefinement, DefiniteLength, EdgesRefinement, FontWeight,
     Hsla, Length, SizeRefinement, StyleRefinement, px, relative,

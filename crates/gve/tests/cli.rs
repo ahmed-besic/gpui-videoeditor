@@ -1344,6 +1344,88 @@ fn an_inline_svg_fits_its_box_by_preserve_aspect_ratio() {
 }
 
 #[test]
+fn an_inline_svg_draws_the_colors_style_takes() {
+    let dir = TempDir::new("svg-colors");
+    // Chromium's pixels, over black.
+    const BLUE: [u8; 3] = [0, 106, 175];
+    const HALF: [u8; 3] = [0, 53, 87];
+    let cases = [
+        (r#"fill="oklch(50% 0.15 240)""#, BLUE),
+        (r#"style={{ fill: "oklch(50% 0.15 240)" }}"#, BLUE),
+        (r#"style="opacity: 1; fill: oklch(50% 0.15 240) !important""#, BLUE),
+        (r#"fill="none" stroke="oklch(50% 0.15 240)" strokeWidth={40}"#, BLUE),
+        (r#"fill="currentColor" color="oklch(50% 0.15 240)""#, BLUE),
+        (r#"fill="url(#stops)""#, BLUE),
+        (r#"fill="url(#missing) oklch(50% 0.15 240)""#, BLUE),
+        (r##"style={{ fill: 'url("#missing") oklch(50% 0.15 240)' }}"##, BLUE),
+        (r#"filter="url(#flood)""#, BLUE),
+        (r#"fill="oklch(50% 0.15 240 / 0.5)""#, HALF),
+        (r#"fill="oklch(50% 0.15 240)" fillOpacity={0.5}"#, HALF),
+        (r#"fill="oklch(50% 0.15 240 / 0.5)" opacity={0.5}"#, [0, 27, 44]),
+        (r#"fill="rgb(255 0 0 / 50%)""#, [128, 0, 0]),
+    ];
+    let shapes: String = (cases.iter().enumerate())
+        .map(|(i, (color, _))| format!(r#"<rect x={{{}}} width="20" height="20" {color} />"#, i * 20))
+        .collect();
+    let scene = dir.scene(&format!(
+        r##"export const meta = {{ width: 260, height: 20, fps: 30, duration: 1 }}
+           export default () => <div class="size-full bg-black"><svg viewBox="0 0 260 20" class="size-full">
+             <linearGradient id="stops"><stop stopColor="oklch(50% 0.15 240)" /><stop offset="1" stopColor="oklch(50% 0.15 240)" /></linearGradient>
+             <filter id="flood" x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB"><feFlood floodColor="oklch(50% 0.15 240)" /></filter>
+             {shapes}
+           </svg></div>"##
+    ));
+    let (report, _) = check(&scene);
+    assert_eq!(report["items"], json!([]), "{report:#}");
+    let out = dir.0.join("frame.png");
+    // SVGs as rasters, and as GPU paths.
+    for svg_gpu in ["0", "1"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gve"))
+            .env("GVE_SVG_GPU", svg_gpu)
+            .args(["frame", &scene, "--t", "0", "-o", out.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frame = image::open(&out).unwrap().into_rgb8();
+        for (i, (color, expected)) in cases.iter().enumerate() {
+            let drawn = frame.get_pixel(i as u32 * 20 + 10, 10).0;
+            let near = drawn.iter().zip(expected).all(|(a, b)| a.abs_diff(*b) <= 2);
+            assert!(near, "{color}: {drawn:?}, not {expected:?} (GVE_SVG_GPU={svg_gpu})");
+        }
+    }
+}
+
+#[test]
+fn check_warns_about_colors_an_inline_svg_cant_draw() {
+    let dir = TempDir::new("svg-unknown-colors");
+    let scene = dir.scene(
+        r##"export const meta = { width: 100, height: 100, fps: 30, duration: 1 }
+           export default ({ t }: { t: number }) => <svg id="mark" viewBox="0 0 20 20" class="size-full">
+             <defs><linearGradient id="g"><stop stopColor="HotPink" /></linearGradient></defs>
+             <g fill="none" stroke="currentColor" color="hwb(200 10% 10%)" style={{ fill: 'url("#g") red' }}>
+               <path d="M0 0H9" fill="inherit" stroke="context-stroke" style="fill:initial; stroke:/* a */red" />
+               <circle r="3" stroke="" fill="url(#g) none"><animate attributeName="r" to="5" fill="freeze" /></circle>
+             </g>
+             <text>{'fill="nope"'}</text>
+             <path d="M0 0H9" stroke={`oklhc(50% ${t} 240)`} />
+             <rect width="9" height="9" style={{ fill: "var(--brand)" }} />
+           </svg>"##,
+    );
+    let (report, _) = check(&scene);
+    let expected = "expected a color: #rrggbb, rgb(), hsl(), oklch() or a palette name like red-500";
+    let items: Vec<_> = (report["items"].as_array().unwrap().iter())
+        .map(|i| (i["kind"].as_str().unwrap(), i["at"].as_str().unwrap(), i["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("style", "#mark", &*format!("<path> stroke: oklhc(50% 0 240): {expected}")),
+            ("style", "#mark", &*format!("<rect> fill: var(--brand): {expected}")),
+        ]
+    );
+}
+
+#[test]
 fn an_inline_svg_without_a_view_box_draws_at_its_own_scale() {
     let dir = TempDir::new("svg-no-view-box");
     let scene = |attributes: &str| {

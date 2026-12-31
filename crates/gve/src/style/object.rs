@@ -13,7 +13,7 @@ use gpui::{BlendMode, BoxShadow, Hsla, TextShadow, point, px};
 use serde_json::{Map, Value};
 
 use super::class::{object_position, origin_pair};
-use super::color::css_color;
+use super::color::{EXPECTED_COLOR, css_color};
 use super::{
     Axis, ColorProp, Corners, Diagnostic, Len, LenProp, LenProp::Radius, NumProp, Parsed, Side,
     angle, css_len, num, ratio, suggest,
@@ -279,9 +279,7 @@ fn apply_key(out: &mut Parsed, key: Key, value: &Value) -> Result<(), String> {
             Ok(())
         }
         Key::Color(prop) => {
-            let color = value.as_str().and_then(css_color).ok_or(
-                "expected a color: #rrggbb, rgb(), hsl(), oklch() or a palette name like red-500",
-            )?;
+            let color = value.as_str().and_then(css_color).ok_or(EXPECTED_COLOR)?;
             out.set_color(prop, color);
             Ok(())
         }
