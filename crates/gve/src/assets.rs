@@ -890,8 +890,10 @@ fn convert_colors(markup: &str) -> (Cow<'_, str>, Vec<String>) {
             if !matches!(
                 property,
                 "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color" | "color"
-            ) || svgtypes::Paint::from_str(color).is_ok()
-                // resvg draws these right, and an `<animate>`'s `fill` isn't a color.
+            ) || (svgtypes::Paint::from_str(color).is_ok()
+                // svgtypes takes `hsl(200 50 50)`, without `%`, as 100% of both.
+                && (!color.starts_with("hsl") || color.contains('%')))
+                // Nothing to convert, and an `<animate>`'s `fill` isn't a color.
                 || matches!(color, "" | "initial" | "freeze" | "remove")
             {
                 return;

@@ -1363,13 +1363,14 @@ fn an_inline_svg_draws_the_colors_style_takes() {
         (r#"fill="oklch(50% 0.15 240)" fillOpacity={0.5}"#, HALF),
         (r#"fill="oklch(50% 0.15 240 / 0.5)" opacity={0.5}"#, [0, 27, 44]),
         (r#"fill="rgb(255 0 0 / 50%)""#, [128, 0, 0]),
+        (r#"fill="hsl(200 50 50)""#, [64, 149, 191]),
     ];
     let shapes: String = (cases.iter().enumerate())
         .map(|(i, (color, _))| format!(r#"<rect x={{{}}} width="20" height="20" {color} />"#, i * 20))
         .collect();
     let scene = dir.scene(&format!(
-        r##"export const meta = {{ width: 260, height: 20, fps: 30, duration: 1 }}
-           export default () => <div class="size-full bg-black"><svg viewBox="0 0 260 20" class="size-full">
+        r##"export const meta = {{ width: 280, height: 20, fps: 30, duration: 1 }}
+           export default () => <div class="size-full bg-black"><svg viewBox="0 0 280 20" class="size-full">
              <linearGradient id="stops"><stop stopColor="oklch(50% 0.15 240)" /><stop offset="1" stopColor="oklch(50% 0.15 240)" /></linearGradient>
              <filter id="flood" x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB"><feFlood floodColor="oklch(50% 0.15 240)" /></filter>
              {shapes}
