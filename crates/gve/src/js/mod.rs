@@ -32,7 +32,7 @@ use transpile::{
     CommonJsExports, MATHJAX, Transpiled, code_frame, is_module, library_contains, library_get,
     transpile,
 };
-pub use transpile::{declarations, library_exports};
+pub use transpile::{declarations, library_module};
 
 use crate::{
     assets::{About, Warning},

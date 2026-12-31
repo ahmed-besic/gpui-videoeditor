@@ -584,7 +584,17 @@ fn check_names_the_missing_import_of_a_gve_export() {
             "const v = spring({ t: 1 }); export default () => <div />",
             r#"if you mean gve's, import it: import { spring } from "gve""#,
         ),
+        (
+            "export default () => <LineChart data={[]} />",
+            r#"if you mean gve's, import it: import { LineChart } from "gve/kit""#,
+        ),
+        (
+            "export default () => <Write tex=\"x\" />",
+            r#"if you mean gve's, import it: import { Write } from "gve/math""#,
+        ),
         ("export default () => <Missing />", generic),
+        // Exported by `gve/jsx-runtime`, for GVE itself.
+        ("shift(); export default () => <div />", generic),
         // Exported by `gve`, but only as a type.
         ("export default () => <SequenceProps />", generic),
     ] {

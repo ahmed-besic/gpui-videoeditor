@@ -1146,13 +1146,15 @@ fn frame_error(e: &anyhow::Error) -> (Option<String>, String) {
     (location(&message), message)
 }
 
-/// The fix when an error's first line says a `gve` export isn't defined.
+/// The fix when an error's first line says an export of `gve`, `gve/kit` or `gve/math` isn't defined.
 /// Conditional: `fade` or `zoom` may be the scene's own variable.
 fn missing_import(error: &str) -> Option<String> {
     let (_, error) = error.split_once("ReferenceError: ")?;
     let name = error.strip_suffix(" is not defined")?;
-    js::library_exports(name)
-        .then(|| format!("if you mean gve's, import it: import {{ {name} }} from \"gve\""))
+    let module = js::library_module(name)?;
+    Some(format!(
+        "if you mean gve's, import it: import {{ {name} }} from \"{module}\""
+    ))
 }
 
 /// Items in the order found, each reported once.
