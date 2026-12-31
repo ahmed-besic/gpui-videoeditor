@@ -677,6 +677,7 @@ fn tracks(tree: &Node) -> Vec<Track> {
                 name,
                 from,
                 duration,
+                ..
             } => {
                 out.push(Track {
                     name: name.clone(),

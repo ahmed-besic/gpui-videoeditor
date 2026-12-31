@@ -468,6 +468,7 @@ fn collect_audio_gathers_audio_and_unmuted_video_nodes() {
                 name: "Intro".into(),
                 from: 1.0,
                 duration: 2.0,
+                exiting: false,
             },
             vec![
                 elem(

@@ -81,5 +81,7 @@ pub enum Kind {
         /// Absolute start.
         from: f64,
         duration: f64,
+        /// In a running `TransitionSeries` transition to the next sequence. Changes nothing drawn.
+        exiting: bool,
     },
 }

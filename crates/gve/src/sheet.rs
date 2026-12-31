@@ -201,6 +201,7 @@ fn active_sequences(tree: &Node, t: f64) -> Vec<String> {
             name,
             from,
             duration,
+            ..
         } = &e.kind
             && !e.children.is_empty()
             && (*from..from + duration).contains(&t)
