@@ -218,6 +218,32 @@ fn check_reports_each_mistake_once_and_nothing_else() {
             None,
         ),
         (
+            "a scene with a growing gradient background over one still running",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default () => (
+                 <div class="size-full bg-black text-white">
+                   <Sequence><h1 class="absolute left-20 top-20 text-7xl">Before</h1></Sequence>
+                   <Sequence from={1}>{(t: number) => <div class="size-full bg-linear-to-r from-slate-900 to-indigo-950" style={{ scale: 1 + t * 0.02 }}><h1 class="absolute left-20 top-20 text-7xl">After</h1></div>}</Sequence>
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "overlapping texts under a full-frame tint that blends",
+            r#"export const meta = { width: 1280, height: 720, fps: 30, duration: 2 }
+               export default () => (
+                 <div class="size-full bg-slate-600 text-white">
+                   <h1 class="absolute left-20 top-20 text-7xl">Quarterly results</h1>
+                   <p class="absolute left-40 top-28 text-5xl">Revenue up 40%</p>
+                   <div class="absolute inset-0 mix-blend-multiply"><div class="size-full bg-amber-100" /></div>
+                 </div>
+               )"#
+            .into(),
+            Some(("overlap", "warning", "div[0] > div[0] > text[0]", "\"Revenue up 40%\"")),
+        ),
+        (
             "the two scenes of a slow transition",
             scenes(
                 r#"export default () => <Scenes a={<h1 class="text-7xl">Before</h1>} b={<h1 class="text-7xl">After</h1>} />"#,

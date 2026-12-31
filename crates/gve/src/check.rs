@@ -671,8 +671,8 @@ impl Pass {
         // starts over one still running.
         let backdrop = boxes.iter().rposition(|b| {
             let [_, _, w, h] = rect(b.bounds.intersect(&b.mask));
-            matches!(b.paint, Some(Paint::Solid(color)) if color.a * b.opacity >= 0.99)
-                && !b.warped
+            b.covers
+                && b.opacity >= 0.99
                 && w >= canvas.width - 1.
                 && h >= canvas.height - 1.
         });

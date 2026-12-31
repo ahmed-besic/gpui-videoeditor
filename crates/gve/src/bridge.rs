@@ -105,6 +105,10 @@ pub struct Measured {
     pub content: Bounds<Pixels>,
     /// What it paints behind its children.
     pub paint: Option<Paint>,
+    /// It or an ancestor blends with what's under it, or is `invisible`.
+    pub see_through: bool,
+    /// Its background hides what's under `bounds`, but for its `opacity`.
+    pub covers: bool,
     /// Text: its color.
     pub color: Option<Hsla>,
     /// Text: its characters no font covers, which draw as empty boxes.
@@ -155,6 +159,8 @@ struct Probe {
     /// An element's style (transform, opacity, overflow); `None` for text.
     style: Option<Box<Style>>,
     paint: Option<Paint>,
+    /// The background is an opaque color or gradient.
+    opaque: bool,
     overlap_ok: bool,
     exiting: bool,
 }
@@ -226,6 +232,11 @@ impl Probe {
             (_, true) => Some(Unseen::BehindViewer),
             _ => above.and_then(|a| a.unseen),
         };
+        let upright = transform.is_affine() && xy.abs() <= 1e-4 && yx.abs() <= 1e-4;
+        let see_through = above.is_some_and(|a| a.see_through)
+            || style.is_some_and(|s| {
+                s.blend_mode != BlendMode::Normal || s.visibility == gpui::Visibility::Hidden
+            });
         let measured = Measured {
             path: self.path.clone(),
             segment: self.segment.clone(),
@@ -249,13 +260,15 @@ impl Probe {
             },
             truncated: lines.as_ref().is_some_and(|l| l.truncated),
             clips,
-            rotated_clip: clips && (xy.abs() > 1e-4 || yx.abs() > 1e-4 || !transform.is_affine()),
+            rotated_clip: clips && !upright,
             warped: !transform.is_affine()
                 || [xx - 1., xy, yx, yy - 1.].iter().any(|v| v.abs() > 1e-4),
             in_flow: style.is_none_or(|s| s.position != Position::Absolute),
             sized: style.map_or([false; 2], |s| [sized(s.size.width), sized(s.size.height)]),
             content,
             paint: self.paint,
+            see_through,
+            covers: self.opaque && upright && !see_through,
             color: lines.as_ref().map(|l| l.color),
             spans_paint: lines.as_ref().is_some_and(|l| l.spans_paint),
             overlap_ok: self.overlap_ok || above.is_some_and(|a| a.overlap_ok),
@@ -441,6 +454,7 @@ impl<'a> Bridge<'a> {
             text: None,
             style: None,
             paint: None,
+            opaque: false,
             overlap_ok: false,
             exiting: false,
         })
@@ -866,6 +880,8 @@ impl<'a> Bridge<'a> {
         let mut children = Vec::new();
         let mut z_indices = Vec::new();
         let gradient_layer = gradient.is_some();
+        let opaque_gradient =
+            (gradient.as_ref()).is_some_and(|g| g.stops.iter().all(|stop| stop.color.a >= 0.99));
         if let Some(gradient) = gradient {
             // `refinement.background` holds an approximation; the layer paints it exactly.
             style.background = None;
@@ -986,6 +1002,8 @@ impl<'a> Bridge<'a> {
                 text: None,
                 style: Some(Box::new(full)),
                 paint,
+                opaque: opaque_gradient
+                    || matches!(paint, Some(Paint::Solid(color)) if color.a >= 0.99),
                 overlap_ok,
                 exiting: matches!(element.kind, Kind::Sequence { exiting: true, .. }),
             })
