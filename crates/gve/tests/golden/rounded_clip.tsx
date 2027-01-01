@@ -54,6 +54,10 @@ export default function RoundedClip() {
       <div class={`${card} rounded-[40px] rotate-6`}><Half /></div>
       {/* the issue's pill */}
       <div class="relative w-40 h-10 rounded-full overflow-hidden bg-white"><Half class="bg-yellow-300" /></div>
+      {/* a blend mode in two clips is cut by both, and still sees what's behind them */}
+      <div class="relative size-28 rounded-full overflow-hidden bg-yellow-300">
+        <div class="relative w-full h-16 rounded-lg overflow-hidden"><Half /><div class="absolute inset-0 bg-cyan-300 mix-blend-multiply" /></div>
+      </div>
     </div>
   )
 }

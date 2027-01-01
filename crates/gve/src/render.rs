@@ -2592,6 +2592,46 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_the_corners_of_a_turning_clip_when_its_angle_is_zero() {
+        // Given red boxes that fill rounded clips on white, which a turn to 0 degrees ends in,
+        let red = r#"<div class="size-full bg-[#ff0000]" />"#;
+        let clip = |style: &str| {
+            format!(r#"<div class="size-4 rounded-full overflow-hidden" style={{{{ {style} }}}}>{red}</div>"#)
+        };
+        let (square, round) = ([0, 0, 255], [255; 3]);
+        let cases = [
+            (clip("rotate: 8 * (1 - t)"), square),
+            (clip("rotateY: 90 * (1 - t)"), square),
+            (format!("<div style={{{{ rotate: 8 * (1 - t) }}}}>{}</div>", clip("")), square),
+            (clip("scale: t, x: 1 - t"), round),
+        ];
+        let width = 16 * cases.len();
+        let cells: String = (cases.iter())
+            .map(|(cell, _)| format!(r#"<div class="size-4">{cell}</div>"#))
+            .collect();
+        let scene = scene(
+            "turning-clip",
+            &format!(
+                r#"export const meta = {{ width: {width}, height: 16, fps: 30, duration: 2 }};
+                export default function Video({{ t }}) {{
+                  return <div class="size-full flex bg-white">{cells}</div>
+                }}"#
+            ),
+        );
+
+        // when the frame at the end of the turn is rendered,
+        let frame = renderer(&scene)
+            .render_frame(scene.frame(1.).unwrap())
+            .unwrap();
+
+        // then a clip that turned is still a rectangle, and one that didn't is round.
+        for (i, (cell, expected)) in cases.into_iter().enumerate() {
+            let pixel = &frame.as_bytes()[16 * i * 4..][..3];
+            assert_eq!(pixel, expected, "{cell}");
+        }
+    }
+
+    #[test]
     fn should_recolor_filtered_elements_like_a_browser() {
         // Given 16 px boxes on black, each with color filters, which browsers clamp to 0..1
         // after every step,

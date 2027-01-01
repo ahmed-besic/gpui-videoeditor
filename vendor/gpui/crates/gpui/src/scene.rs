@@ -303,30 +303,20 @@ impl Scene {
         // Where the layer being painted shows, if one is.
         let mut layer: Option<Bounds<ScaledPixels>> = None;
         for (range, shown) in painted.items() {
-            let last = &painted.paint_operations[range.end - 1];
-            let cut = match last {
-                PaintOperation::Primitive(primitive) => {
-                    clip.cuts(shown, primitive.rounding(shown, &clip))
-                }
-                _ => clip.cuts(shown, Corners::default()),
+            let (primitive, own_effect) = match &painted.paint_operations[range.end - 1] {
+                PaintOperation::Primitive(primitive) => (Some(primitive), None),
+                PaintOperation::EndEffectLayer(own) => (None, Some(*own)),
+                PaintOperation::StartLayer(_)
+                | PaintOperation::EndLayer
+                | PaintOperation::StartEffectLayer => (None, None),
             };
-            let rounded = match last {
-                PaintOperation::Primitive(primitive) if cut => clip.round(primitive),
-                _ => None,
-            };
-            let own_layer = match last {
-                // A blend mode would see only a layer around it.
-                PaintOperation::EndEffectLayer(own)
-                    if cut && (own.clip.is_none() || own.blend_mode != BlendMode::Normal) =>
-                {
-                    Some(LayerEffect {
-                        clip: own.clip.or(Some(clip)),
-                        ..*own
-                    })
-                }
-                _ => None,
-            };
-            let in_layer = cut && rounded.is_none() && own_layer.is_none();
+            let radii = primitive.map_or(Corners::default(), |it| it.rounding(shown, &clip));
+            let cut = clip.cuts(shown, radii);
+            let rounded = primitive.filter(|_| cut).and_then(|it| clip.round(it));
+            // A blend mode would see only a layer around it, so it's that layer's instead.
+            let own_effect = own_effect
+                .filter(|own| cut && (own.clip.is_none() || own.blend_mode != BlendMode::Normal));
+            let in_layer = cut && rounded.is_none() && own_effect.is_none();
             let joins = in_layer && layer.is_some_and(|layer| layer.intersects(&shown));
             if layer.is_some() && !joins {
                 self.pop_effect_layer(effect);
@@ -340,10 +330,27 @@ impl Scene {
             }
             if let Some(primitive) = rounded {
                 self.insert_primitive(primitive);
-            } else if let Some(effect) = own_layer {
+            } else if let Some(own) = own_effect {
                 self.push_effect_layer();
-                self.replay(range.start + 1..range.end - 1, &painted);
-                self.pop_effect_layer(effect);
+                let content = range.start + 1..range.end - 1;
+                if own.clip.is_none() {
+                    self.replay(content, &painted);
+                    self.pop_effect_layer(LayerEffect {
+                        clip: Some(clip),
+                        ..own
+                    });
+                } else {
+                    self.push_effect_layer();
+                    self.replay(content, &painted);
+                    self.pop_effect_layer(LayerEffect {
+                        blend_mode: BlendMode::Normal,
+                        ..own
+                    });
+                    self.pop_effect_layer(LayerEffect {
+                        blend_mode: own.blend_mode,
+                        ..effect
+                    });
+                }
             } else {
                 self.replay(range, &painted);
             }
@@ -968,12 +975,20 @@ impl Primitive {
     /// Its corner radii in the space of `clip`, where `shown`, what its mask leaves of it, has them.
     fn rounding(&self, shown: Bounds<ScaledPixels>, clip: &RoundedClip) -> Corners<ScaledPixels> {
         let whole = self.transformation().transform_bounds(*self.bounds()) == shown;
+        if !whole || self.transformation() != clip.transformation {
+            return Corners::default();
+        }
         match self {
-            _ if !whole || self.transformation() != clip.transformation => Corners::default(),
             Primitive::Quad(quad) => quad.corner_radii,
             Primitive::PolychromeSprite(image) => image.corner_radii,
             Primitive::BackdropBlur(blur) => blur.corner_radii,
-            _ => Corners::default(),
+            Primitive::Shadow(_)
+            | Primitive::Path(_)
+            | Primitive::Underline(_)
+            | Primitive::MonochromeSprite(_)
+            | Primitive::SubpixelSprite(_)
+            | Primitive::Surface(_)
+            | Primitive::NativeView(_) => Corners::default(),
         }
     }
 
@@ -1567,7 +1582,15 @@ impl RoundedClip {
             }
             Primitive::PolychromeSprite(image) => (&mut image.bounds, &mut image.corner_radii),
             Primitive::BackdropBlur(blur) => (&mut blur.bounds, &mut blur.corner_radii),
-            _ => return None,
+            // Those with a border, and what has no corners to round.
+            Primitive::Quad(_)
+            | Primitive::Shadow(_)
+            | Primitive::Path(_)
+            | Primitive::Underline(_)
+            | Primitive::MonochromeSprite(_)
+            | Primitive::SubpixelSprite(_)
+            | Primitive::Surface(_)
+            | Primitive::NativeView(_) => return None,
         };
         let within = bounds.intersect(&self.bounds);
         if primitive.transformation() != self.transformation || (within != *bounds && !is_blur) {

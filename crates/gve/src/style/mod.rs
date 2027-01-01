@@ -26,6 +26,8 @@ use serde_json::{Map, Value};
 pub struct Parsed {
     pub refinement: StyleRefinement,
     pub transform: Transform,
+    /// A rotation or `translateZ` is set, even to 0: another frame may turn it.
+    pub turns: bool,
     /// For `img`/`video`.
     pub object_fit: Option<ObjectFit>,
     /// For `img`/`video`: where the content sits in its box (x, y); `None` centres it.
@@ -533,7 +535,10 @@ impl Parsed {
                 }
             }
             LenProp::TranslateZ => match len {
-                Len::Px(v) => self.transform.translate_z = v,
+                Len::Px(v) => {
+                    self.transform.translate_z = v;
+                    self.turns = true;
+                }
                 _ => return Err("translate-z takes px or rem".into()),
             },
             LenProp::FontSize => s.text.font_size = Some(absolute(len)?),
@@ -558,6 +563,8 @@ impl Parsed {
     }
 
     fn set_num(&mut self, prop: NumProp, n: f32) {
+        use NumProp::{Rotate, RotateX, RotateY, RotateZ};
+        self.turns |= matches!(prop, Rotate | RotateX | RotateY | RotateZ);
         let s = &mut self.refinement;
         match prop {
             NumProp::Opacity => s.opacity = Some(n.clamp(0., 1.)),
