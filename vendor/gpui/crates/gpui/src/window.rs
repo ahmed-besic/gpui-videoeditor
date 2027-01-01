@@ -5322,6 +5322,18 @@ impl Window {
         ((scale * 8.).round() / 8.).clamp(0.125, 8.)
     }
 
+    /// The pixel row the baseline of a glyph at `origin` is on, at [`Self::raster_scale`].
+    fn baseline_row(&self, origin: Point<Pixels>, raster_scale: f32) -> ScaledPixels {
+        let y = (origin + self.paint_offset()).y.0 * self.scale_factor;
+        ScaledPixels(if self.element_transformation.is_affine() {
+            round_half_toward_zero(y * raster_scale)
+        } else {
+            // Under perspective the scale differs along a line, and rounding at each letter's
+            // own would put them at different heights.
+            round_half_toward_zero(y) * raster_scale
+        })
+    }
+
     /// The window-space bounds of `mask` once transformed.
     fn transform_content_mask(&self, mask: ContentMask<Pixels>) -> ContentMask<Pixels> {
         if self.is_untransformed() {
@@ -6227,7 +6239,10 @@ impl Window {
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let integer_origin = point(
+            ScaledPixels(quantized_origin.x.trunc()),
+            self.baseline_row(origin, raster_scale),
+        );
         let params = RenderGlyphParams {
             font_id: state.font_id,
             glyph_id,
@@ -6314,7 +6329,10 @@ impl Window {
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let integer_origin = point(
+            ScaledPixels(quantized_origin.x.trunc()),
+            self.baseline_row(origin, raster_scale),
+        );
         let params = RenderGlyphParams {
             font_id: state.font_id,
             glyph_id,
@@ -6412,7 +6430,10 @@ impl Window {
         let raster_scale = self.raster_scale(origin);
         let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
-        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+        let integer_origin = point(
+            ScaledPixels(round_half_toward_zero(glyph_origin.x.0)),
+            self.baseline_row(origin, raster_scale),
+        );
         let params = RenderGlyphParams {
             font_id,
             glyph_id,

@@ -389,7 +389,15 @@ fn a_draft_is_smaller_with_fewer_frames_and_lays_out_the_same() {
     let stream = "stream=width,height,r_frame_rate,duration";
     let probe = run(
         "ffprobe",
-        &["-v", "error", "-show_entries", stream, "-of", "csv=p=0", mp4],
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            stream,
+            "-of",
+            "csv=p=0",
+            mp4,
+        ],
     );
     let probe = String::from_utf8(probe).unwrap();
     let fields: Vec<_> = probe.trim().split(',').collect();
@@ -404,7 +412,17 @@ fn a_draft_is_smaller_with_fewer_frames_and_lays_out_the_same() {
     let luma = run(
         "ffmpeg",
         &[
-            "-v", "error", "-i", mp4, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            "-v",
+            "error",
+            "-i",
+            mp4,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
         ],
     );
     let bar = luma.chunks(540).position(|row| row[270] > 128);
@@ -587,7 +605,12 @@ fn plex_faces(family: &str) -> Vec<Vec<u8>> {
 
 /// The fonts as one `.ttc`: a header, then the files with their table offsets moved.
 fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
-    let mut header = [b"ttcf".as_slice(), &[0, 1, 0, 0], &(fonts.len() as u32).to_be_bytes()].concat();
+    let mut header = [
+        b"ttcf".as_slice(),
+        &[0, 1, 0, 0],
+        &(fonts.len() as u32).to_be_bytes(),
+    ]
+    .concat();
     let mut faces = Vec::new();
     for font in fonts {
         let start = (12 + 4 * fonts.len() + faces.len()) as u32;
@@ -634,13 +657,19 @@ fn faces_of_a_font_collection_draw_like_separate_files() {
 
         // then it looks the same, and the only warning is about the broken face.
         assert_eq!(stderr.matches("warning:").count(), 1, "{class}: {stderr}");
-        assert!(stderr.contains("plex.ttc: skipped a broken face"), "{class}: {stderr}");
+        assert!(
+            stderr.contains("plex.ttc: skipped a broken face"),
+            "{class}: {stderr}"
+        );
         assert!(frame == expected, "{class}");
     }
 
     // The private family isn't there.
     let (_, stderr) = text_frame(&together, r#"<p class="font-[.BM_Plex_Serif]">Habm 12</p>"#);
-    assert!(stderr.contains("'.BM Plex Serif' isn't bundled"), "{stderr}");
+    assert!(
+        stderr.contains("'.BM Plex Serif' isn't bundled"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -808,5 +837,62 @@ fn font_features_inherit_like_css() {
         ),
     ] {
         assert!(frame(nested) == frame(whole), "{nested}");
+    }
+}
+
+/// How far the middles of the letters of `text_frame(body)`, all of them stems with a gap between
+/// them, are from the straight line that fits them best: the farthest, in pixels.
+fn baseline_unevenness(dir: &TempDir, body: &str) -> f64 {
+    let (frame, _) = text_frame(dir, body);
+    let mut stems: Vec<[f64; 3]> = Vec::new(); // sums of ink, ink × x and ink × y
+    let mut in_stem = false;
+    for x in 0..frame.width() {
+        let column = (0..frame.height()).map(|y| (y, 255. - f64::from(frame.get_pixel(x, y)[0])));
+        let (ink, moment) =
+            column.fold((0., 0.), |(ink, m), (y, v)| (ink + v, m + v * f64::from(y)));
+        if ink > 0. && !in_stem {
+            stems.push([0.; 3]);
+        }
+        in_stem = ink > 0.;
+        if let Some(stem) = stems.last_mut() {
+            *stem = [
+                stem[0] + ink,
+                stem[1] + ink * f64::from(x),
+                stem[2] + moment,
+            ];
+        }
+    }
+    let middles: Vec<_> = stems.iter().map(|[ink, x, y]| (x / ink, y / ink)).collect();
+    assert_eq!(
+        middles.len(),
+        24,
+        "{body}: the letters run together or are cut off"
+    );
+    let n = middles.len() as f64;
+    let (mx, my) = middles
+        .iter()
+        .fold((0., 0.), |(a, b), (x, y)| (a + x / n, b + y / n));
+    let slope = middles
+        .iter()
+        .map(|(x, y)| (x - mx) * (y - my))
+        .sum::<f64>()
+        / middles.iter().map(|(x, _)| (x - mx).powi(2)).sum::<f64>();
+    (middles
+        .iter()
+        .map(|(x, y)| (y - my - slope * (x - mx)).abs()))
+    .fold(0., f64::max)
+}
+
+#[test]
+fn letters_of_turned_text_sit_on_a_straight_line() {
+    let dir = TempDir::new("straight-baseline");
+    for turned in ["rotate: 1.5", "rotateY: 50"] {
+        let body = format!(
+            r#"<div class="size-full" style={{{{ perspective: 300 }}}}><p class="absolute font-[Inter] text-[24px]"
+               style={{{{ left: 20, top: 31, letterSpacing: 5, {turned} }}}}>{}</p></div>"#,
+            "I".repeat(24)
+        );
+        let off = baseline_unevenness(&dir, &body);
+        assert!(off < 0.2, "{turned}: a letter is {off:.2} px off the line");
     }
 }
