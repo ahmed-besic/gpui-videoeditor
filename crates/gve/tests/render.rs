@@ -389,15 +389,7 @@ fn a_draft_is_smaller_with_fewer_frames_and_lays_out_the_same() {
     let stream = "stream=width,height,r_frame_rate,duration";
     let probe = run(
         "ffprobe",
-        &[
-            "-v",
-            "error",
-            "-show_entries",
-            stream,
-            "-of",
-            "csv=p=0",
-            mp4,
-        ],
+        &["-v", "error", "-show_entries", stream, "-of", "csv=p=0", mp4],
     );
     let probe = String::from_utf8(probe).unwrap();
     let fields: Vec<_> = probe.trim().split(',').collect();
@@ -412,17 +404,7 @@ fn a_draft_is_smaller_with_fewer_frames_and_lays_out_the_same() {
     let luma = run(
         "ffmpeg",
         &[
-            "-v",
-            "error",
-            "-i",
-            mp4,
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "gray",
-            "-",
+            "-v", "error", "-i", mp4, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
         ],
     );
     let bar = luma.chunks(540).position(|row| row[270] > 128);
@@ -605,12 +587,7 @@ fn plex_faces(family: &str) -> Vec<Vec<u8>> {
 
 /// The fonts as one `.ttc`: a header, then the files with their table offsets moved.
 fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
-    let mut header = [
-        b"ttcf".as_slice(),
-        &[0, 1, 0, 0],
-        &(fonts.len() as u32).to_be_bytes(),
-    ]
-    .concat();
+    let mut header = [b"ttcf".as_slice(), &[0, 1, 0, 0], &(fonts.len() as u32).to_be_bytes()].concat();
     let mut faces = Vec::new();
     for font in fonts {
         let start = (12 + 4 * fonts.len() + faces.len()) as u32;
@@ -657,19 +634,13 @@ fn faces_of_a_font_collection_draw_like_separate_files() {
 
         // then it looks the same, and the only warning is about the broken face.
         assert_eq!(stderr.matches("warning:").count(), 1, "{class}: {stderr}");
-        assert!(
-            stderr.contains("plex.ttc: skipped a broken face"),
-            "{class}: {stderr}"
-        );
+        assert!(stderr.contains("plex.ttc: skipped a broken face"), "{class}: {stderr}");
         assert!(frame == expected, "{class}");
     }
 
     // The private family isn't there.
     let (_, stderr) = text_frame(&together, r#"<p class="font-[.BM_Plex_Serif]">Habm 12</p>"#);
-    assert!(
-        stderr.contains("'.BM Plex Serif' isn't bundled"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("'.BM Plex Serif' isn't bundled"), "{stderr}");
 }
 
 #[test]
@@ -877,10 +848,10 @@ fn baseline_unevenness(dir: &TempDir, body: &str) -> f64 {
         .map(|(x, y)| (x - mx) * (y - my))
         .sum::<f64>()
         / middles.iter().map(|(x, _)| (x - mx).powi(2)).sum::<f64>();
-    (middles
+    middles
         .iter()
-        .map(|(x, y)| (y - my - slope * (x - mx)).abs()))
-    .fold(0., f64::max)
+        .map(|(x, y)| (y - my - slope * (x - mx)).abs())
+        .fold(0., f64::max)
 }
 
 #[test]
