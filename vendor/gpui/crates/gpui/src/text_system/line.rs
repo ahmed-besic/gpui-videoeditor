@@ -563,7 +563,7 @@ fn paint_line(
         let baseline_offset = point(px(0.), layout.baseline_offset(line_height));
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
         let mut decorations = DecorationCursor::default();
-        let mut glyph_state = window.glyph_paint_state();
+        let mut glyph_state = window.glyph_paint_state(line.origin);
         let mut glyph_metrics = GlyphMetrics::default();
         // Each glyph is placed from an anchor, not by adding up the steps from the start of
         // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
@@ -781,7 +781,7 @@ fn paint_line_shadow(line: PlacedLine<'_>, shadow: &TextShadow, window: &mut Win
     window.paint_layer(|window| {
         let layout = line.layout;
         let baseline_offset = point(px(0.), layout.baseline_offset(line.line_height));
-        let mut glyph_state = window.glyph_paint_state();
+        let mut glyph_state = window.glyph_paint_state(line.origin);
         for placed in line.rows() {
             for (font_id, glyphs) in placed.row.runs() {
                 let run = window.prepare_glyph_run(

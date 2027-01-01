@@ -867,3 +867,22 @@ fn letters_of_turned_text_sit_on_a_straight_line() {
         assert!(off < 0.2, "{turned}: a letter is {off:.2} px off the line");
     }
 }
+
+#[test]
+fn enlarged_text_stays_put_as_its_turn_ends() {
+    let dir = TempDir::new("turn-end");
+    for axis in ["rotateY", "rotateX"] {
+        let frame = |degrees: f32| {
+            let body = format!(
+                r#"<div class="size-full" style={{{{ perspective: 800 }}}}><p class="absolute font-[Inter] text-[17px]"
+                   style={{{{ left: 110, top: 30, scale: 2, {axis}: {degrees} }}}}>Hello card</p></div>"#
+            );
+            text_frame(&dir, &body).0
+        };
+        let (turning, ended) = (frame(0.02), frame(0.));
+        let changed = (turning.as_raw().iter().zip(ended.as_raw()))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(changed < Some(30), "{axis}: pixels change by {changed:?}");
+    }
+}
