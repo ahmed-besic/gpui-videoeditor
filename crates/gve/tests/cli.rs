@@ -399,6 +399,75 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
+            "texts that wait off the canvas, slide in and leave again, beside a badge that goes first",
+            r#"import { interpolate } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 5 }
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full text-3xl">
+                   {t < 1.2 && <p class="absolute bottom-0">Live</p>}
+                   {["Plan", "Build", "Ship"].map((step, i) => {
+                     const at = 1 + i * 0.4
+                     const x = interpolate(t, [at, at + 0.3, 3, 3.3], [700, 0, 0, -700], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+                     return <p style={{ x }}>{step}</p>
+                   })}
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "counters and typed text that wait off the canvas and change on their way in",
+            r#"import { interpolate } from "gve"
+               import { Counter } from "gve/kit"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const y = interpolate(t, [1, 1.4], [800, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+                 return (
+                   <div class="size-full bg-black text-white" style={{ y }}>
+                     <Counter value={12480} prefix="$" delay={1} />
+                     <Counter value={110} from={100} delay={1} mode="roll" />
+                     <p class="text-5xl">{"Hello world".slice(0, Math.max(0, Math.floor((t - 1) * 10)))}|</p>
+                   </div>
+                 )
+               }"#
+            .into(),
+            None,
+        ),
+        (
+            "a list item off the canvas, whose path the next item takes when it leaves",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               const steps = [{ name: "Step 1", left: 900 }, { name: "Step 2", left: 40 }]
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full text-3xl">
+                   {steps.slice(t < 1.5 ? 0 : 1).map(({ name, left }) => <p class="absolute" style={{ left }}>{name}</p>)}
+                 </div>
+               )"#
+            .into(),
+            Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
+        ),
+        (
+            "a caption off the canvas, before another in the same element",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const [left, text] = t < 1.5 ? [900, "Plan it"] : [40, "Ship it"]
+                 return <div class="size-full text-3xl"><p class="absolute" style={{ left }}>{text}</p></div>
+               }"#
+            .into(),
+            Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
+        ),
+        (
+            "a button off the canvas in one sequence, and on it in the next",
+            r#"import { Sequence } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 4 }
+               export default () => (
+                 <div class="size-full text-3xl">
+                   {[900, 40].map((left, i) => <Sequence from={i * 2} duration={2}><p class="absolute" style={{ left }}>Buy now</p></Sequence>)}
+                 </div>
+               )"#
+            .into(),
+            Some(("offscreen", "warning", "div[0] > sequence[0] > div[0] > text[0]", "entirely outside")),
+        ),
+        (
             "a delayed wipe",
             r#"import { interpolate } from "gve"
                export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
