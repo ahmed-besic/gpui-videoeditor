@@ -570,7 +570,7 @@ impl Pass {
             let inside = b.parent.is_some_and(|p| counted[p] || explained[p]);
             let mut mine = false;
             let off = issues[i].iter().any(|issue| issue.flag == Flag::Offscreen);
-            if b.tag == "text" && visible(b) && !off {
+            if b.tag == "text" && visible(b) && !off && !hidden(i) {
                 self.on_canvas.insert((b.path.clone(), b.source.clone()));
             }
             for issue in &issues[i] {
