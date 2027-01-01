@@ -902,7 +902,7 @@ pub struct PlacedLine<'a> {
     pub(super) origin: Point<Pixels>,
     pub(super) line_height: Pixels,
     align: TextAlign,
-    available_width: Pixels,
+    pub(super) available_width: Pixels,
 }
 
 impl<'a> PlacedLine<'a> {

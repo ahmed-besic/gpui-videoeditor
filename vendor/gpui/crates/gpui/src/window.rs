@@ -1397,6 +1397,8 @@ enum InputModality {
 /// What painting a glyph needs from the window.
 pub(crate) struct GlyphPaintState {
     content_mask: ContentMask<ScaledPixels>,
+    /// See [`Window::baseline_y`].
+    line_scale: f32,
     resolved_font: Option<(FontId, Pixels)>,
     subpixel_rendering: bool,
     raw_color: Option<Hsla>,
@@ -1407,6 +1409,7 @@ pub(crate) struct GlyphPaintState {
 /// The resolved rendering parameters shared by a span of glyphs with one font and color.
 pub(crate) struct PreparedGlyphRun {
     content_mask: ContentMask<ScaledPixels>,
+    line_scale: f32,
     font_id: FontId,
     font_size: Pixels,
     subpixel_rendering: bool,
@@ -5322,6 +5325,22 @@ impl Window {
         ((scale * 8.).round() / 8.).clamp(0.125, 8.)
     }
 
+    /// The height of the baseline of a glyph at `origin`, at its `raster_scale`. It's on a whole
+    /// pixel at `line_scale`, the larger one of its line's two ends: under perspective the scale
+    /// differs along a line, and rounding at each letter's own would put them at different
+    /// heights, and at the far end's would make the near end jump.
+    fn baseline_y(
+        &self,
+        origin: Point<Pixels>,
+        raster_scale: f32,
+        line_scale: f32,
+    ) -> ScaledPixels {
+        let y = (origin + self.paint_offset())
+            .scale(self.scale_factor * line_scale)
+            .y;
+        ScaledPixels(round_half_toward_zero(y.0) * (raster_scale / line_scale))
+    }
+
     /// The window-space bounds of `mask` once transformed.
     fn transform_content_mask(&self, mask: ContentMask<Pixels>) -> ContentMask<Pixels> {
         if self.is_untransformed() {
@@ -6153,16 +6172,18 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let mut state = self.glyph_paint_state();
+        let mut state = self.glyph_paint_state(origin, px(0.));
         let run = self.prepare_glyph_run(&mut state, font_id, font_size, color);
         self.paint_glyph_with_state(&run, origin, glyph_id)
     }
 
     /// Captures what painting glyphs needs from the window, so that painting a line computes
-    /// it once rather than for every glyph.
-    pub(crate) fn glyph_paint_state(&self) -> GlyphPaintState {
+    /// it once rather than for every glyph. The line starts at `origin` and has room for `width`.
+    pub(crate) fn glyph_paint_state(&self, origin: Point<Pixels>, width: Pixels) -> GlyphPaintState {
+        let end = origin + point(width, px(0.));
         GlyphPaintState {
             content_mask: self.snapped_content_mask(),
+            line_scale: self.raster_scale(origin).max(self.raster_scale(end)),
             resolved_font: None,
             subpixel_rendering: false,
             raw_color: None,
@@ -6197,6 +6218,7 @@ impl Window {
         }
         PreparedGlyphRun {
             content_mask: state.content_mask,
+            line_scale: state.line_scale,
             font_id,
             font_size,
             subpixel_rendering: state.subpixel_rendering,
@@ -6227,7 +6249,10 @@ impl Window {
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let integer_origin = point(
+            ScaledPixels(quantized_origin.x.trunc()),
+            self.baseline_y(origin, raster_scale, state.line_scale),
+        );
         let params = RenderGlyphParams {
             font_id: state.font_id,
             glyph_id,
@@ -6314,7 +6339,10 @@ impl Window {
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let integer_origin = point(
+            ScaledPixels(quantized_origin.x.trunc()),
+            self.baseline_y(origin, raster_scale, state.line_scale),
+        );
         let params = RenderGlyphParams {
             font_id: state.font_id,
             glyph_id,
@@ -6396,7 +6424,7 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let state = self.glyph_paint_state();
+        let state = self.glyph_paint_state(origin, px(0.));
         self.paint_emoji_with_state(&state, origin, font_id, glyph_id, font_size)
     }
 
@@ -6412,7 +6440,10 @@ impl Window {
         let raster_scale = self.raster_scale(origin);
         let scale_factor = self.scale_factor * raster_scale;
         let glyph_origin = (origin + self.paint_offset()).scale(scale_factor);
-        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
+        let integer_origin = point(
+            ScaledPixels(round_half_toward_zero(glyph_origin.x.0)),
+            self.baseline_y(origin, raster_scale, state.line_scale),
+        );
         let params = RenderGlyphParams {
             font_id,
             glyph_id,

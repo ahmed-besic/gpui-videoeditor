@@ -810,3 +810,79 @@ fn font_features_inherit_like_css() {
         assert!(frame(nested) == frame(whole), "{nested}");
     }
 }
+
+/// How far the middles of the letters of `text_frame(body)`, all of them stems with a gap between
+/// them, are from the straight line that fits them best: the farthest, in pixels.
+fn baseline_unevenness(dir: &TempDir, body: &str) -> f64 {
+    let (frame, _) = text_frame(dir, body);
+    let mut stems: Vec<[f64; 3]> = Vec::new(); // sums of ink, ink × x and ink × y
+    let mut in_stem = false;
+    for x in 0..frame.width() {
+        let column = (0..frame.height()).map(|y| (y, 255. - f64::from(frame.get_pixel(x, y)[0])));
+        let (ink, moment) =
+            column.fold((0., 0.), |(ink, m), (y, v)| (ink + v, m + v * f64::from(y)));
+        if ink > 0. && !in_stem {
+            stems.push([0.; 3]);
+        }
+        in_stem = ink > 0.;
+        if let Some(stem) = stems.last_mut() {
+            *stem = [
+                stem[0] + ink,
+                stem[1] + ink * f64::from(x),
+                stem[2] + moment,
+            ];
+        }
+    }
+    let middles: Vec<_> = stems.iter().map(|[ink, x, y]| (x / ink, y / ink)).collect();
+    assert_eq!(
+        middles.len(),
+        24,
+        "{body}: the letters run together or are cut off"
+    );
+    let n = middles.len() as f64;
+    let (mx, my) = middles
+        .iter()
+        .fold((0., 0.), |(a, b), (x, y)| (a + x / n, b + y / n));
+    let slope = middles
+        .iter()
+        .map(|(x, y)| (x - mx) * (y - my))
+        .sum::<f64>()
+        / middles.iter().map(|(x, _)| (x - mx).powi(2)).sum::<f64>();
+    middles
+        .iter()
+        .map(|(x, y)| (y - my - slope * (x - mx)).abs())
+        .fold(0., f64::max)
+}
+
+#[test]
+fn letters_of_turned_text_sit_on_a_straight_line() {
+    let dir = TempDir::new("straight-baseline");
+    for turned in ["rotate: 1.5", "rotateY: 50"] {
+        let body = format!(
+            r#"<div class="size-full" style={{{{ perspective: 300 }}}}><p class="absolute font-[Inter] text-[24px]"
+               style={{{{ left: 20, top: 31, letterSpacing: 5, {turned} }}}}>{}</p></div>"#,
+            "I".repeat(24)
+        );
+        let off = baseline_unevenness(&dir, &body);
+        assert!(off < 0.2, "{turned}: a letter is {off:.2} px off the line");
+    }
+}
+
+#[test]
+fn enlarged_text_stays_put_as_its_turn_ends() {
+    let dir = TempDir::new("turn-end");
+    for axis in ["rotateY", "rotateX"] {
+        let frame = |degrees: f32| {
+            let body = format!(
+                r#"<div class="size-full" style={{{{ perspective: 800 }}}}><p class="absolute font-[Inter] text-[17px]"
+                   style={{{{ left: 110, top: 30, scale: 2, {axis}: {degrees} }}}}>Hello card</p></div>"#
+            );
+            text_frame(&dir, &body).0
+        };
+        let (turning, ended) = (frame(0.02), frame(0.));
+        let changed = (turning.as_raw().iter().zip(ended.as_raw()))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(changed < Some(30), "{axis}: pixels change by {changed:?}");
+    }
+}
