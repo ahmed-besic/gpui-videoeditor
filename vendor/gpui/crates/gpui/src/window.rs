@@ -5326,8 +5326,9 @@ impl Window {
     }
 
     /// The height of the baseline of a glyph at `origin`, at its `raster_scale`. It's on a whole
-    /// pixel at `line_scale`, the one its line starts with: under perspective the scale differs
-    /// along a line, and rounding at each letter's own would put them at different heights.
+    /// pixel at `line_scale`, the larger one of its line's two ends: under perspective the scale
+    /// differs along a line, and rounding at each letter's own would put them at different
+    /// heights, and at the far end's would make the near end jump.
     fn baseline_y(
         &self,
         origin: Point<Pixels>,
@@ -6171,17 +6172,18 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let mut state = self.glyph_paint_state(origin);
+        let mut state = self.glyph_paint_state(origin, px(0.));
         let run = self.prepare_glyph_run(&mut state, font_id, font_size, color);
         self.paint_glyph_with_state(&run, origin, glyph_id)
     }
 
     /// Captures what painting glyphs needs from the window, so that painting a line computes
-    /// it once rather than for every glyph. The line starts at `origin`.
-    pub(crate) fn glyph_paint_state(&self, origin: Point<Pixels>) -> GlyphPaintState {
+    /// it once rather than for every glyph. The line starts at `origin` and has room for `width`.
+    pub(crate) fn glyph_paint_state(&self, origin: Point<Pixels>, width: Pixels) -> GlyphPaintState {
+        let end = origin + point(width, px(0.));
         GlyphPaintState {
             content_mask: self.snapped_content_mask(),
-            line_scale: self.raster_scale(origin),
+            line_scale: self.raster_scale(origin).max(self.raster_scale(end)),
             resolved_font: None,
             subpixel_rendering: false,
             raw_color: None,
@@ -6422,7 +6424,7 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let state = self.glyph_paint_state(origin);
+        let state = self.glyph_paint_state(origin, px(0.));
         self.paint_emoji_with_state(&state, origin, font_id, glyph_id, font_size)
     }
 
