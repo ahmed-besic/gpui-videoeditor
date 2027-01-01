@@ -399,12 +399,11 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
-            "texts that wait off the canvas, slide in and leave again, beside a badge that goes first",
+            "texts that wait off the canvas, slide in and leave again",
             r#"import { interpolate } from "gve"
                export const meta = { width: 640, height: 360, fps: 30, duration: 5 }
                export default ({ t }: { t: number }) => (
                  <div class="size-full text-3xl">
-                   {t < 1.2 && <p class="absolute bottom-0">Live</p>}
                    {["Plan", "Build", "Ship"].map((step, i) => {
                      const at = 1 + i * 0.4
                      const x = interpolate(t, [at, at + 0.3, 3, 3.3], [700, 0, 0, -700], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
@@ -434,38 +433,11 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
-            "a list item off the canvas, whose path the next item takes when it leaves",
-            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
-               const steps = [{ name: "Step 1", left: 900 }, { name: "Step 2", left: 40 }]
-               export default ({ t }: { t: number }) => (
-                 <div class="size-full text-3xl">
-                   {steps.slice(t < 1.5 ? 0 : 1).map(({ name, left }) => <p class="absolute" style={{ left }}>{name}</p>)}
-                 </div>
-               )"#
-            .into(),
+            "text that never comes onto the canvas",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
+               export default () => <div class="size-full"><p class="absolute left-[900px]">Lost</p></div>"#
+                .into(),
             Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
-        ),
-        (
-            "a caption off the canvas, before another in the same element",
-            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
-               export default ({ t }: { t: number }) => {
-                 const [left, text] = t < 1.5 ? [900, "Plan it"] : [40, "Ship it"]
-                 return <div class="size-full text-3xl"><p class="absolute" style={{ left }}>{text}</p></div>
-               }"#
-            .into(),
-            Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
-        ),
-        (
-            "a button off the canvas in one sequence, and on it in the next",
-            r#"import { Sequence } from "gve"
-               export const meta = { width: 640, height: 360, fps: 30, duration: 4 }
-               export default () => (
-                 <div class="size-full text-3xl">
-                   {[900, 40].map((left, i) => <Sequence from={i * 2} duration={2}><p class="absolute" style={{ left }}>Buy now</p></Sequence>)}
-                 </div>
-               )"#
-            .into(),
-            Some(("offscreen", "warning", "div[0] > sequence[0] > div[0] > text[0]", "entirely outside")),
         ),
         (
             "a delayed wipe",

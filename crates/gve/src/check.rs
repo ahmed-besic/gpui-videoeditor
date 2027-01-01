@@ -303,7 +303,7 @@ pub fn check(scene_path: &str) -> Report {
         items,
         trees: Vec::new(),
         sightings: HashMap::new(),
-        texts: Vec::new(),
+        on_canvas: HashSet::new(),
         missing: Vec::new(),
         rates: HashMap::new(),
         slowest: None,
@@ -435,72 +435,6 @@ fn rect(b: Bounds<Pixels>) -> [f32; 4] {
     [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)
 }
 
-/// A text block in one sample.
-struct Text {
-    path: String,
-    source: Option<String>,
-    text: String,
-    /// Visible, and at least partly on the canvas.
-    on: bool,
-}
-
-impl Text {
-    /// The part of the path that stays when siblings come and go: up to its sequence, or its `#id`.
-    fn scope(&self) -> &str {
-        let last = self.path.rfind("sequence[");
-        let Some(start) = last.or(self.path.starts_with('#').then_some(0)) else {
-            return "";
-        };
-        let end = self.path[start..].find(" > ");
-        &self.path[..end.map_or(self.path.len(), |end| start + end)]
-    }
-
-    /// This text of sample `from` in sample `to`, where its path may have shifted: among equal
-    /// texts from one line of JSX, the one with as many before it.
-    fn find<'a>(&self, from: &[Text], to: &'a [Text]) -> Option<&'a Text> {
-        let same =
-            |o: &&Text| o.text == self.text && o.source == self.source && o.scope() == self.scope();
-        let before = from.iter().take_while(|o| !std::ptr::eq(*o, self));
-        to.iter().filter(same).nth(before.filter(same).count())
-    }
-}
-
-/// Is one the other typed further (a caret may follow), or counted on?
-fn continues(a: &str, b: &str) -> bool {
-    let words = |s: &str| -> Vec<char> {
-        s.chars()
-            .filter(|c| !c.is_ascii_digit() && !matches!(c, ',' | '.'))
-            .collect()
-    };
-    let (a, b) = (words(a), words(b));
-    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-    let tail = (a.iter().rev().zip(b.iter().rev()))
-        .take_while(|(a, b)| a == b)
-        .count();
-    head + tail >= a.len().min(b.len())
-}
-
-/// Is the text that's off the canvas at `path` at `t` on it in any sample?
-fn comes_on(samples: &[(f64, Vec<Text>)], path: &str, t: f64) -> bool {
-    let Some((now, text)) = samples
-        .iter()
-        .find(|(at, _)| *at == t)
-        .and_then(|(_, now)| Some((now, now.iter().find(|o| o.path == path && !o.on)?)))
-    else {
-        return false;
-    };
-    samples.iter().any(|(_, then)| match text.find(now, then) {
-        Some(o) => o.on,
-        // Its content changed, unless what's at its path now is another text that was elsewhere.
-        None => then.iter().any(|o| {
-            o.on && o.path == text.path
-                && o.source == text.source
-                && (o.text == text.text
-                    || continues(&o.text, &text.text) && o.find(then, now).is_none())
-        }),
-    })
-}
-
 /// Characters no font covers in one text block, over all the frames it was seen in.
 struct Missing {
     t: f64,
@@ -517,8 +451,8 @@ struct Pass {
     items: Items,
     trees: Vec<(u32, Node)>,
     sightings: HashMap<(String, Problem), Vec<Sighting>>,
-    /// Each sample's time and texts.
-    texts: Vec<(f64, Vec<Text>)>,
+    /// The path and source of each text visibly on the canvas in some sample.
+    on_canvas: HashSet<(String, Option<String>)>,
     missing: Vec<Missing>,
     /// The first rate seen per media key, with when and what.
     rates: HashMap<String, (f64, f64)>,
@@ -635,6 +569,10 @@ impl Pass {
             let extent = b.ink.map_or(b.bounds, |ink| ink.union(&b.bounds));
             let inside = b.parent.is_some_and(|p| counted[p] || explained[p]);
             let mut mine = false;
+            let off = issues[i].iter().any(|issue| issue.flag == Flag::Offscreen);
+            if b.tag == "text" && visible(b) && !off {
+                self.on_canvas.insert((b.path.clone(), b.source.clone()));
+            }
             for issue in &issues[i] {
                 if issue.flag == Flag::RotatedClip {
                     self.items.push(
@@ -709,16 +647,6 @@ impl Pass {
                 self.missing_glyphs(b, text_of(i), t);
             }
         }
-
-        let all = boxes.iter().zip(&issues).filter_map(|(b, issues)| {
-            Some(Text {
-                path: b.path.clone(),
-                source: b.source.clone(),
-                text: b.text.clone()?,
-                on: visible(b) && issues.iter().all(|issue| issue.flag != Flag::Offscreen),
-            })
-        });
-        self.texts.push((t, all.collect()));
 
         // Visible text: drawn mostly opaque, not hidden.
         let texts: Vec<(usize, Bounds<Pixels>)> = boxes
@@ -976,30 +904,23 @@ impl Pass {
 
     /// Layout problems that persist, slow frames, and nondeterminism.
     fn finish(&mut self, again: Again) {
-        let texts = std::mem::take(&mut self.texts);
         // The first sighting, or for what must stay put, the first one another repeats.
         let mut found: Vec<_> = self
             .sightings
             .drain()
             .filter_map(|(key, mut seen)| {
+                if key.1 == Problem::Layout(Flag::Offscreen) {
+                    let on = &self.on_canvas;
+                    seen.retain(|s| !on.contains(&(key.0.clone(), s.source.clone())));
+                }
                 seen.sort_by(|a, b| a.t.total_cmp(&b.t));
                 // Staying put: the same in neighboring samples (a grid step apart; frames a
                 // few apart match while anything moves slowly).
-                // Offscreen text that comes on: looked up once, not for each sample it waits in.
-                let mut comes = None;
                 let at = seen.iter().position(|s| {
-                    let stays = !s.settles
+                    !s.settles
                         || seen
                             .iter()
-                            .any(|o| (0.25..=0.75).contains(&(o.t - s.t)) && o.matches(s));
-                    if !stays || comes == Some(&s.text) {
-                        return false;
-                    }
-                    if key.1 == Problem::Layout(Flag::Offscreen) && comes_on(&texts, &key.0, s.t) {
-                        comes = Some(&s.text);
-                        return false;
-                    }
-                    true
+                            .any(|o| (0.25..=0.75).contains(&(o.t - s.t)) && o.matches(s))
                 })?;
                 Some((key, seen.swap_remove(at)))
             })
