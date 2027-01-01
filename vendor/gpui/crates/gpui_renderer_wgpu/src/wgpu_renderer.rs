@@ -6,9 +6,9 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, DevicePixels, EffectLayer,
-    GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
-    quad_depth, quad_depth_scale,
+    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, Corners, DevicePixels,
+    EffectLayer, GpuSpecs, PaintedPath, PrimitiveBatch, RoundedClip, ScaledPixels, Scene, Size,
+    TransformationMatrix, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -2685,14 +2685,26 @@ impl WgpuRendererCore {
             )?;
             (region_size, level_scale) = (blurred.size, blurred.scale);
         }
+        let shown = region_bounds(region);
+        let clip = layer.effect.clip.unwrap_or(RoundedClip {
+            bounds: shown,
+            corner_radii: Corners::default(),
+            transformation: TransformationMatrix::unit(),
+        });
+        let radii = clip.corner_radii;
         Ok(BlurComposite {
-            bounds: bounds_array(region_bounds(region)),
-            content_mask: bounds_array(layer.effect.content_mask.bounds),
-            corner_radii: [0.; 4],
-            rotation_scale: [[1., 0.], [0., 1.]],
-            translation: [0., 0.],
-            perspective: [0., 0.],
-            w: 1.,
+            bounds: bounds_array(clip.bounds),
+            content_mask: bounds_array(layer.effect.content_mask.bounds.intersect(&shown)),
+            corner_radii: [
+                radii.top_left.0,
+                radii.top_right.0,
+                radii.bottom_right.0,
+                radii.bottom_left.0,
+            ],
+            rotation_scale: clip.transformation.rotation_scale,
+            translation: clip.transformation.translation,
+            perspective: clip.transformation.perspective,
+            w: clip.transformation.w,
             pad: 0.,
             region_origin: [
                 left as f32 + layer.effect.offset.x.0,
@@ -4990,6 +5002,7 @@ mod tests {
                 opacity: 0.5,
                 offset: gpui::Point::default(),
                 content_mask: ContentMask { bounds: clip },
+                clip: None,
             });
             scene.insert_primitive(solid_quad(60., 28., 8., 8., gpui::red()));
             scene.finish();
@@ -5034,6 +5047,7 @@ mod tests {
                 opacity,
                 offset: gpui::Point::default(),
                 content_mask: target.content_mask,
+                clip: None,
             });
         };
         faded_box(&mut scene, 0., gpui::black(), 0.5);
@@ -5088,6 +5102,7 @@ mod tests {
                 opacity: 0.9,
                 offset: gpui::Point::default(),
                 content_mask,
+                clip: None,
             });
         };
         for degrees in (5..90).step_by(5) {
@@ -5135,6 +5150,7 @@ mod tests {
             opacity: 1.,
             offset: gpui::Point::default(),
             content_mask: ContentMask { bounds: target },
+            clip: None,
         });
         scene.finish();
         let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;

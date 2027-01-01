@@ -300,6 +300,11 @@ pub struct Style {
     /// each on its own. Only the wgpu renderer draws the effect layers this needs.
     pub group_opacity: bool,
 
+    /// Where `overflow` hides what sticks out along both axes, hides it past the element's rounded
+    /// corners too, like CSS, unless the element is rotated or mirrored. Not for one with cached
+    /// views in it. Only the wgpu renderer draws the effect layers this needs.
+    pub rounded_clip: bool,
+
     /// Where boxes in this element touch or are cut off, `translate` moves it as one picture,
     /// drawn on whole pixels, by what's left of a pixel, rather than each part on its own: then
     /// they show no seams, as at rest. Not for one that has a backdrop blur in it, or a child
@@ -1021,6 +1026,7 @@ impl Default for Style {
             mouse_cursor: None,
             opacity: None,
             group_opacity: false,
+            rounded_clip: false,
             moves_as_one: false,
             backdrop_blur: Pixels::ZERO,
             blur: Pixels::ZERO,

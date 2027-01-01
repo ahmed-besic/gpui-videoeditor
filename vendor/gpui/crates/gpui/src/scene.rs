@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AtlasTextureId, AtlasTile, Background, BlendMode, Bounds, ColorFilter, Corners, Edges, Hsla,
     Path, PathCurve, PathTile, Pixels, Point, ScaledPixels, TimedTransformation,
-    TransformationMatrix, path::PathTiles,
+    TransformationMatrix, color::BackgroundTag, path::PathTiles,
 };
 use gpui_util::collections::FxHashMap;
 use smallvec::SmallVec;
@@ -252,12 +252,7 @@ impl Scene {
         let Some(painted) = scene.primitive_bounds.union() else {
             return;
         };
-        // A Gaussian is negligible past three standard deviations.
-        let mut reach = (effect.blur_radius.0 * 3.).ceil();
-        if effect.offset != Point::default() {
-            reach += 1.;
-        }
-        let bounds = painted.dilate(ScaledPixels(reach));
+        let bounds = painted.dilate(effect.reach());
         let clipped_bounds = bounds.intersect(&effect.content_mask.bounds);
         if clipped_bounds.is_empty() {
             return;
@@ -272,6 +267,130 @@ impl Scene {
             effect,
             scene,
         });
+    }
+
+    /// Ends the effect layer that began when this scene's length was `start`, without drawing it
+    /// as one: what was painted in it is inserted as usual, but for what shows past the rounded
+    /// corners of `clip`. That gets its own corners rounded, if it shares the clip's, or else is
+    /// clipped in a layer, as small as it is. So nothing hides what's behind the clip from
+    /// backdrop blurs and blend modes, as in CSS.
+    pub fn pop_rounded_clip(
+        &mut self,
+        start: usize,
+        clip: RoundedClip,
+        content_mask: ContentMask<ScaledPixels>,
+    ) {
+        let Some(mut parent) = self.effect_parents.pop() else {
+            debug_assert!(false, "unbalanced effect layers");
+            return;
+        };
+        let mut painted = std::mem::take(self);
+        parent.effect_parents = std::mem::take(&mut painted.effect_parents);
+        let content = painted.paint_operations.split_off(start + 1);
+        parent.paint_operations = std::mem::replace(&mut painted.paint_operations, content);
+        parent.paint_operations.pop();
+        *self = parent;
+
+        let effect = LayerEffect {
+            blur_radius: ScaledPixels(0.),
+            color_filter: ColorFilter::default(),
+            blend_mode: BlendMode::Normal,
+            opacity: 1.,
+            offset: Point::default(),
+            content_mask,
+            clip: Some(clip),
+        };
+        // Where the layer being painted shows, if one is.
+        let mut layer: Option<Bounds<ScaledPixels>> = None;
+        for (range, shown) in painted.items() {
+            let last = &painted.paint_operations[range.end - 1];
+            let cut = match last {
+                PaintOperation::Primitive(primitive) => {
+                    clip.cuts(shown, primitive.rounding(shown, &clip))
+                }
+                _ => clip.cuts(shown, Corners::default()),
+            };
+            let rounded = match last {
+                PaintOperation::Primitive(primitive) if cut => clip.round(primitive),
+                _ => None,
+            };
+            let own_layer = match last {
+                // A blend mode would see only a layer around it.
+                PaintOperation::EndEffectLayer(own)
+                    if cut && (own.clip.is_none() || own.blend_mode != BlendMode::Normal) =>
+                {
+                    Some(LayerEffect {
+                        clip: own.clip.or(Some(clip)),
+                        ..*own
+                    })
+                }
+                _ => None,
+            };
+            let in_layer = cut && rounded.is_none() && own_layer.is_none();
+            let joins = in_layer && layer.is_some_and(|layer| layer.intersects(&shown));
+            if layer.is_some() && !joins {
+                self.pop_effect_layer(effect);
+                layer = None;
+            }
+            if in_layer {
+                if !joins {
+                    self.push_effect_layer();
+                }
+                layer = Some(layer.map_or(shown, |layer| layer.join(&shown)));
+            }
+            if let Some(primitive) = rounded {
+                self.insert_primitive(primitive);
+            } else if let Some(effect) = own_layer {
+                self.push_effect_layer();
+                self.replay(range.start + 1..range.end - 1, &painted);
+                self.pop_effect_layer(effect);
+            } else {
+                self.replay(range, &painted);
+            }
+        }
+        if layer.is_some() {
+            self.pop_effect_layer(effect);
+        }
+    }
+
+    /// What was painted, in order: the operations of each primitive, and of each whole layer, and
+    /// where it shows.
+    fn items(&self) -> Vec<(Range<usize>, Bounds<ScaledPixels>)> {
+        let mut items = Vec::new();
+        let mut open: Vec<(usize, Option<Bounds<ScaledPixels>>)> = Vec::new();
+        for (index, operation) in self.paint_operations.iter().enumerate() {
+            let (start, shown) = match operation {
+                PaintOperation::StartLayer(_) | PaintOperation::StartEffectLayer => {
+                    open.push((index, None));
+                    continue;
+                }
+                PaintOperation::Primitive(primitive) => {
+                    let bounds = primitive
+                        .transformation()
+                        .transform_bounds(*primitive.bounds());
+                    (
+                        index,
+                        Some(bounds.intersect(&primitive.content_mask().bounds)),
+                    )
+                }
+                PaintOperation::EndLayer => open.pop().unwrap_or((index, None)),
+                PaintOperation::EndEffectLayer(effect) => {
+                    let (start, painted) = open.pop().unwrap_or((index, None));
+                    let shown = painted.map(|painted| {
+                        (painted.dilate(effect.reach())).intersect(&effect.content_mask.bounds)
+                    });
+                    (start, shown)
+                }
+            };
+            match (open.last_mut(), shown) {
+                (Some((_, around)), Some(shown)) if !shown.is_empty() => {
+                    *around = Some(around.map_or(shown, |around| around.join(&shown)));
+                }
+                (Some(_), _) => {}
+                (None, shown) => items.push((start..index + 1, shown.unwrap_or_default())),
+            }
+        }
+        items
     }
 
     /// Whether fading each primitive on its own looks the same as fading them all as one,
@@ -846,6 +965,18 @@ impl Primitive {
         clipped_bounds
     }
 
+    /// Its corner radii in the space of `clip`, where `shown`, what its mask leaves of it, has them.
+    fn rounding(&self, shown: Bounds<ScaledPixels>, clip: &RoundedClip) -> Corners<ScaledPixels> {
+        let whole = self.transformation().transform_bounds(*self.bounds()) == shown;
+        match self {
+            _ if !whole || self.transformation() != clip.transformation => Corners::default(),
+            Primitive::Quad(quad) => quad.corner_radii,
+            Primitive::PolychromeSprite(image) => image.corner_radii,
+            Primitive::BackdropBlur(blur) => blur.corner_radii,
+            _ => Corners::default(),
+        }
+    }
+
     /// Multiplies its opacity, if it has one, and clips it to `mask`.
     fn fade(&mut self, opacity: f32, mask: &ContentMask<ScaledPixels>) {
         let content_mask = match self {
@@ -1364,14 +1495,128 @@ pub struct LayerEffect {
     pub offset: Point<ScaledPixels>,
     /// Clips the layer after its effect, in device pixels.
     pub content_mask: ContentMask<ScaledPixels>,
+    /// Clips the layer after its effect to a rounded box too.
+    pub clip: Option<RoundedClip>,
+}
+
+/// A rounded box that clips an effect layer, with antialiased edges.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct RoundedClip {
+    /// The box, in the space `transformation` maps to device pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    #[expect(missing_docs)]
+    pub corner_radii: Corners<ScaledPixels>,
+    /// Moves and scales the box. It doesn't turn or mirror it.
+    pub transformation: TransformationMatrix,
+}
+
+impl RoundedClip {
+    /// Whether any of a box in device pixels, itself rounded by `radii` (in the clip's space), is
+    /// past the clip's rounded corners. It's taken to be within the clip's straight edges.
+    fn cuts(&self, device: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> bool {
+        if device.is_empty() {
+            return false;
+        }
+        let [[scale_x, _], [_, scale_y]] = self.transformation.rotation_scale;
+        let [x, y] = self.transformation.translation;
+        let left = (device.left().0 - x) / scale_x - self.bounds.left().0;
+        let right = self.bounds.right().0 - (device.right().0 - x) / scale_x;
+        let top = (device.top().0 - y) / scale_y - self.bounds.top().0;
+        let bottom = self.bounds.bottom().0 - (device.bottom().0 - y) / scale_y;
+        let (clip, own) = (&self.corner_radii, &radii);
+        [
+            (left, top, clip.top_left, own.top_left),
+            (right, top, clip.top_right, own.top_right),
+            (right, bottom, clip.bottom_right, own.bottom_right),
+            (left, bottom, clip.bottom_left, own.bottom_left),
+        ]
+        .into_iter()
+        .any(|(x, y, ScaledPixels(radius), ScaledPixels(own))| {
+            // From the center of the clip's arc to the furthest point of the box's.
+            let own = own.min(radius);
+            let (x, y) = ((radius - own - x).max(0.), (radius - own - y).max(0.));
+            radius > 0. && x.hypot(y) + own > radius + 0.1
+        })
+    }
+
+    /// The same primitive, clipped by rounding its own corners, if all of those the clip cuts are
+    /// the clip's own. A backdrop blur can't be clipped another way, so it's always rounded.
+    fn round(&self, primitive: &Primitive) -> Option<Primitive> {
+        let unit = TransformationMatrix::unit();
+        if let Primitive::Quad(quad) = primitive
+            && quad.background.tag == BackgroundTag::Solid
+            && quad.border_widths == Edges::default()
+            && quad.corner_radii == Corners::default()
+            && [quad.transformation, self.transformation] == [unit; 2]
+        {
+            // It's on whole pixels, so its edges can be a mask's: what shows is the part of the
+            // clip's box in it.
+            let bounds = quad.bounds.intersect(&quad.content_mask.bounds);
+            return Some(Primitive::Quad(Quad {
+                bounds: self.bounds,
+                corner_radii: self.corner_radii,
+                content_mask: ContentMask { bounds },
+                ..*quad
+            }));
+        }
+        let mut rounded = primitive.clone();
+        let is_blur = matches!(rounded, Primitive::BackdropBlur(_));
+        let (bounds, radii) = match &mut rounded {
+            Primitive::Quad(quad) if quad.border_widths == Edges::default() => {
+                (&mut quad.bounds, &mut quad.corner_radii)
+            }
+            Primitive::PolychromeSprite(image) => (&mut image.bounds, &mut image.corner_radii),
+            Primitive::BackdropBlur(blur) => (&mut blur.bounds, &mut blur.corner_radii),
+            _ => return None,
+        };
+        let within = bounds.intersect(&self.bounds);
+        if primitive.transformation() != self.transformation || (within != *bounds && !is_blur) {
+            return is_blur.then_some(rounded);
+        }
+        *bounds = within;
+        let [left, right] = [
+            within.left() == self.bounds.left(),
+            within.right() == self.bounds.right(),
+        ];
+        let [top, bottom] = [
+            within.top() == self.bounds.top(),
+            within.bottom() == self.bounds.bottom(),
+        ];
+        // A corner ends at the middle of the box, so a larger one has to be all but straight there:
+        // within half a pixel.
+        let most = within.size.width.min(within.size.height).0 / 2.;
+        let fits = |radius: f32| radius <= most || (radius - most).powi(2) <= radius;
+        let clip = self.corner_radii;
+        for (shared, own, ScaledPixels(radius)) in [
+            (left && top, &mut radii.top_left, clip.top_left),
+            (right && top, &mut radii.top_right, clip.top_right),
+            (right && bottom, &mut radii.bottom_right, clip.bottom_right),
+            (left && bottom, &mut radii.bottom_left, clip.bottom_left),
+        ] {
+            if shared && (fits(radius) || is_blur) {
+                own.0 = own.0.max(radius);
+            }
+        }
+        let shown = self.transformation.transform_bounds(within);
+        (is_blur || !self.cuts(shown, *radii)).then_some(rounded)
+    }
 }
 
 impl LayerEffect {
-    /// Whether the layer is only faded, moved and clipped.
+    /// How far it spreads what is painted in the layer.
+    fn reach(&self) -> ScaledPixels {
+        // A Gaussian is negligible past three standard deviations.
+        let blur = (self.blur_radius.0 * 3.).ceil();
+        let moved = self.offset != Point::default();
+        ScaledPixels(blur + f32::from(u8::from(moved)))
+    }
+
+    /// Whether the layer is only faded, moved and clipped to `content_mask`.
     fn is_only_opacity(&self) -> bool {
         self.blur_radius.0 <= 0.
             && self.color_filter == ColorFilter::default()
             && self.blend_mode == BlendMode::Normal
+            && self.clip.is_none()
     }
 }
 
@@ -1814,6 +2059,7 @@ mod tests {
             opacity: 0.5,
             offset: Point::default(),
             content_mask: ContentMask { bounds: everywhere },
+            clip: None,
         });
         scene.insert_primitive(quad(5.));
         let labels = ["quads (1)", "effect layers (1)", "quads (1)"];
@@ -1835,6 +2081,60 @@ mod tests {
         assert_eq!(batch_labels(&mut replayed), labels);
         assert_eq!(replayed.effect_layers[0].bounds, reach);
         assert_eq!(replayed.effect_layers[0].scene.underlines.len(), 1);
+    }
+
+    #[test]
+    fn a_rounded_clip_takes_a_layer_only_for_what_it_cannot_round() {
+        let bounds = |x, y, width, height| Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        };
+        let clip = RoundedClip {
+            bounds: bounds(0., 0., 100., 100.),
+            corner_radii: Corners::all(ScaledPixels(20.)),
+            transformation: TransformationMatrix::unit(),
+        };
+        let content_mask = ContentMask {
+            bounds: clip.bounds,
+        };
+        let red = |bounds| Quad {
+            bounds,
+            content_mask: content_mask.clone(),
+            background: crate::red().into(),
+            ..quad(0.)
+        };
+        let line = |bounds| Underline {
+            bounds,
+            content_mask: content_mask.clone(),
+            ..underline(0.)
+        };
+        let square = Corners::default();
+        let cases: [(Primitive, &str, Corners<ScaledPixels>); 4] = [
+            (red(bounds(10., 10., 80., 80.)).into(), "quads (1)", square),
+            (
+                red(bounds(0., 0., 50., 100.)).into(),
+                "quads (1)",
+                clip.corner_radii,
+            ),
+            (
+                line(bounds(10., 10., 80., 2.)).into(),
+                "underlines (1)",
+                square,
+            ),
+            (
+                line(bounds(0., 0., 80., 2.)).into(),
+                "effect layers (1)",
+                square,
+            ),
+        ];
+        for (primitive, label, radii) in cases {
+            let mut scene = Scene::default();
+            scene.push_effect_layer();
+            scene.insert_primitive(primitive);
+            scene.pop_rounded_clip(0, clip, content_mask.clone());
+            assert_eq!(batch_labels(&mut scene), [label]);
+            assert!(scene.quads.iter().all(|quad| quad.corner_radii == radii));
+        }
     }
 
     #[test]
@@ -1860,6 +2160,7 @@ mod tests {
                         point(ScaledPixels(100.), ScaledPixels(100.)),
                     ),
                 },
+                clip: None,
             });
             assert_eq!(batch_labels(&mut scene), [label]);
             let faded = crate::red().opacity(0.5).into();

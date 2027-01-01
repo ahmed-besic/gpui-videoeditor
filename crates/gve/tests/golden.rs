@@ -283,6 +283,11 @@ fn screen_and_multiply_blend_modes() {
 }
 
 #[test]
+fn overflow_hidden_clips_to_rounded_corners() {
+    check("rounded_clip");
+}
+
+#[test]
 fn same_frame_renders_byte_identical() {
     let out = std::env::temp_dir().join(format!("gve-determinism-{}.png", std::process::id()));
     for (name, svg_gpu) in [("media", "0"), ("svg_paths", "1")] {

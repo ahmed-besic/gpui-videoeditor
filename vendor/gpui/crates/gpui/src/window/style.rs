@@ -1,5 +1,5 @@
 use crate::{
-    App, BorderStyle, Bounds, Corners, Edges, Fill, Hsla, Pixels, Style, Window,
+    App, BorderStyle, Bounds, Corners, Edges, Fill, Hsla, Overflow, Pixels, Style, Window,
     color::BackgroundTag, px, quad,
 };
 
@@ -106,7 +106,12 @@ impl Style {
 
         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
 
-        continuation(window, cx);
+        match self.rounded_overflow(bounds, corner_radii, rem_size) {
+            Some((bounds, radii)) => {
+                window.paint_rounded_clip(bounds, radii, |window| continuation(window, cx))
+            }
+            None => continuation(window, cx),
+        }
 
         if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
@@ -126,6 +131,32 @@ impl Style {
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
         }
+    }
+
+    /// The box that [`Style::rounded_clip`] clips this element's content to, inside its border,
+    /// with its corner radii, if any of them is rounded.
+    fn rounded_overflow(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        rem_size: Pixels,
+    ) -> Option<(Bounds<Pixels>, Corners<Pixels>)> {
+        let visible = [self.overflow.x, self.overflow.y].contains(&Overflow::Visible);
+        if !self.rounded_clip || visible {
+            return None;
+        }
+        let inner = self.overflow_mask(bounds, rem_size)?.bounds;
+        let (left, top) = (inner.left() - bounds.left(), inner.top() - bounds.top());
+        let right = bounds.right() - inner.right();
+        let bottom = bounds.bottom() - inner.bottom();
+        let within = |radius: Pixels, a: Pixels, b: Pixels| (radius - a.max(b)).max(px(0.));
+        let radii = Corners {
+            top_left: within(corner_radii.top_left, left, top),
+            top_right: within(corner_radii.top_right, right, top),
+            bottom_right: within(corner_radii.bottom_right, right, bottom),
+            bottom_left: within(corner_radii.bottom_left, left, bottom),
+        };
+        (radii != Corners::default()).then_some((inner, radii))
     }
 
     /// Tells the window where this element's boxes are, for an ancestor that `moves_as_one`.

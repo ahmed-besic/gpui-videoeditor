@@ -826,6 +826,7 @@ impl<'a> Bridge<'a> {
         }
         transform_style(&mut style, transform);
         style.group_opacity = Some(true);
+        style.rounded_clip = Some(true);
 
         let flow = match style.display {
             Some(Display::None) => return None,
