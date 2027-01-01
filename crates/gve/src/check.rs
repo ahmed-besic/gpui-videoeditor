@@ -458,9 +458,8 @@ impl Text {
     /// This text of sample `from` in sample `to`, where its path may have shifted: among equal
     /// texts from one line of JSX, the one with as many before it.
     fn find<'a>(&self, from: &[Text], to: &'a [Text]) -> Option<&'a Text> {
-        let same = |o: &&Text| {
-            o.text == self.text && o.source == self.source && o.scope() == self.scope()
-        };
+        let same =
+            |o: &&Text| o.text == self.text && o.source == self.source && o.scope() == self.scope();
         let before = from.iter().take_while(|o| !std::ptr::eq(*o, self));
         to.iter().filter(same).nth(before.filter(same).count())
     }
@@ -483,9 +482,11 @@ fn continues(a: &str, b: &str) -> bool {
 
 /// Is the text that's off the canvas at `path` at `t` on it in any sample?
 fn comes_on(samples: &[(f64, Vec<Text>)], path: &str, t: f64) -> bool {
-    let Some((now, text)) = samples.iter().find(|(at, _)| *at == t).and_then(|(_, now)| {
-        Some((now, now.iter().find(|o| o.path == path && !o.on)?))
-    }) else {
+    let Some((now, text)) = samples
+        .iter()
+        .find(|(at, _)| *at == t)
+        .and_then(|(_, now)| Some((now, now.iter().find(|o| o.path == path && !o.on)?)))
+    else {
         return false;
     };
     samples.iter().any(|(_, then)| match text.find(now, then) {
