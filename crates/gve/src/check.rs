@@ -435,6 +435,12 @@ fn rect(b: Bounds<Pixels>) -> [f32; 4] {
     [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)
 }
 
+/// What stays of a text while it counts: another step of the video in the same element differs.
+fn letters(text: &Option<String>) -> String {
+    let text = text.as_deref().unwrap_or_default();
+    text.chars().filter(|c| c.is_alphabetic()).collect()
+}
+
 /// Characters no font covers in one text block, over all the frames it was seen in.
 struct Missing {
     t: f64,
@@ -451,8 +457,8 @@ struct Pass {
     items: Items,
     trees: Vec<(u32, Node)>,
     sightings: HashMap<(String, Problem), Vec<Sighting>>,
-    /// The path and source of each text visibly on the canvas in some sample.
-    on_canvas: HashSet<(String, Option<String>)>,
+    /// Each text visibly on the canvas in some sample: its path, source and letters.
+    on_canvas: HashSet<(String, Option<String>, String)>,
     missing: Vec<Missing>,
     /// The first rate seen per media key, with when and what.
     rates: HashMap<String, (f64, f64)>,
@@ -571,7 +577,8 @@ impl Pass {
             let mut mine = false;
             let off = issues[i].iter().any(|issue| issue.flag == Flag::Offscreen);
             if b.tag == "text" && visible(b) && !off && !hidden(i) {
-                self.on_canvas.insert((b.path.clone(), b.source.clone()));
+                self.on_canvas
+                    .insert((b.path.clone(), b.source.clone(), letters(&text_of(i))));
             }
             for issue in &issues[i] {
                 if issue.flag == Flag::RotatedClip {
@@ -911,7 +918,9 @@ impl Pass {
             .filter_map(|(key, mut seen)| {
                 if key.1 == Problem::Layout(Flag::Offscreen) {
                     let on = &self.on_canvas;
-                    seen.retain(|s| !on.contains(&(key.0.clone(), s.source.clone())));
+                    seen.retain(|s| {
+                        !on.contains(&(key.0.clone(), s.source.clone(), letters(&s.text)))
+                    });
                 }
                 seen.sort_by(|a, b| a.t.total_cmp(&b.t));
                 // Staying put: the same in neighboring samples (a grid step apart; frames a

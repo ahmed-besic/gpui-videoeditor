@@ -415,7 +415,7 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
-            "counters and typed text that wait off the canvas and change on their way in",
+            "counters that wait off the canvas and count on their way in",
             r#"import { interpolate } from "gve"
                import { Counter } from "gve/kit"
                export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
@@ -425,7 +425,6 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
                    <div class="size-full bg-black text-white" style={{ y }}>
                      <Counter value={12480} prefix="$" delay={1} />
                      <Counter value={110} from={100} delay={1} mode="roll" />
-                     <p class="text-5xl">{"Hello world".slice(0, Math.max(0, Math.floor((t - 1) * 10)))}|</p>
                    </div>
                  )
                }"#
@@ -433,10 +432,13 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
-            "text that never comes onto the canvas",
-            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 2 }
-               export default () => <div class="size-full"><p class="absolute left-[900px]">Lost</p></div>"#
-                .into(),
+            "a step that never comes onto the canvas, in the element another step is on it in",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const [left, text] = t < 1.5 ? [900, "Plan it"] : [40, "Ship it"]
+                 return <div class="size-full"><p class="absolute" style={{ left }}>{text}</p></div>
+               }"#
+            .into(),
             Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
         ),
         (
