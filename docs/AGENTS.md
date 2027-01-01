@@ -120,7 +120,7 @@ What `gve check` reports, and the fix:
 |---|---|---|
 | `overflow` | Text sticks out of its box, or flow content out of an ancestor with a set size, or off a full-frame box. | Give it room or make it smaller; let text wrap (no `whitespace-nowrap`; `min-w-0` on `flex-1` items); don't fix the height of boxes that hold text. |
 | `clipped`, `truncated` | Text cut by an `overflow-hidden` ancestor, or by `truncate`/`line-clamp-*`. | A bigger box, smaller or shorter text. |
-| `offscreen`, `partly-offscreen` | Text or a box off the canvas edge, holding still. | Check its position, `x`/`y` and width. |
+| `offscreen`, `partly-offscreen` | Text that never comes onto the canvas; text or a box cut by its edge, holding still. | Check its position, `x`/`y` and width. |
 | `overlap` | Two visible text blocks drawn over each other. | Lay them out in a flex row or column with a gap instead of two absolutes. If it's the design (a toast over a header, a fan of cards), put the class `overlap-ok` on the toast or the fan's wrapper: it covers everything inside. Never use it to hide a layout mistake. |
 | `contrast` | Text under 3:1 against the solid background behind it. | Lighter text on dark (or darker on light), or a solid backing. |
 | `missing-glyph` | Characters no bundled or project font has (most emoji, CJK, Arabic, …): they draw as empty boxes. | Draw them as an `<img>` or SVG shapes, or put a font that has them in `fonts/` (see Fonts). |

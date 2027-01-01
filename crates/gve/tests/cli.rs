@@ -399,6 +399,49 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
             None,
         ),
         (
+            "texts that wait off the canvas, slide in and leave again",
+            r#"import { interpolate } from "gve"
+               export const meta = { width: 640, height: 360, fps: 30, duration: 5 }
+               export default ({ t }: { t: number }) => (
+                 <div class="size-full text-3xl">
+                   {["Plan", "Build", "Ship"].map((step, i) => {
+                     const at = 1 + i * 0.4
+                     const x = interpolate(t, [at, at + 0.3, 3, 3.3], [700, 0, 0, -700], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+                     return <p style={{ x }}>{step}</p>
+                   })}
+                 </div>
+               )"#
+            .into(),
+            None,
+        ),
+        (
+            "counters that wait off the canvas and count on their way in",
+            r#"import { interpolate } from "gve"
+               import { Counter } from "gve/kit"
+               export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const y = interpolate(t, [1, 1.4], [800, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+                 return (
+                   <div class="size-full bg-black text-white" style={{ y }}>
+                     <Counter value={12480} prefix="$" delay={1} />
+                     <Counter value={110} from={100} delay={1} mode="roll" />
+                   </div>
+                 )
+               }"#
+            .into(),
+            None,
+        ),
+        (
+            "a step that never comes onto the canvas, in the element another step is on it in",
+            r#"export const meta = { width: 640, height: 360, fps: 30, duration: 3 }
+               export default ({ t }: { t: number }) => {
+                 const [left, text] = t < 1.5 ? [900, "Plan it"] : [40, "Ship it"]
+                 return <div class="size-full"><p class="absolute" style={{ left }}>{text}</p></div>
+               }"#
+            .into(),
+            Some(("offscreen", "warning", "div[0] > div[0] > text[0]", "entirely outside")),
+        ),
+        (
             "a delayed wipe",
             r#"import { interpolate } from "gve"
                export const meta = { width: 1280, height: 720, fps: 30, duration: 3 }
