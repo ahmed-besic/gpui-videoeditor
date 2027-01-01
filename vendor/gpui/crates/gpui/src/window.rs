@@ -18,10 +18,10 @@ use crate::{
     MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, NativeViewId, PaintedPath, Path, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Rems, Render, RenderGlyphParams,
-    RenderImage, RenderImageParams, RenderSvgParams, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, Task, TextInputConfiguration, TextInputStateChange,
+    RenderImage, RenderImageParams, RenderSvgParams, ResizeEdge, RoundedClip,
+    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
+    SharedString, Size, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextShadow, TextStyle, TextStyleRefinement, ThermalState, TransformStyle,
     TransformationMatrix, TransformationMatrix3d, Underline, UnderlineStyle, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowInsets,
@@ -5831,6 +5831,7 @@ impl Window {
             opacity: self.element_opacity,
             offset,
             content_mask: self.snapped_content_mask(),
+            clip: None,
         };
         let content_mask_stack = mem::take(&mut self.content_mask_stack);
         let element_opacity = mem::replace(&mut self.element_opacity, 1.);
@@ -5848,6 +5849,42 @@ impl Window {
         self.next_frame.scene.pop_effect_layer(effect);
         self.content_mask_stack = content_mask_stack;
         self.element_opacity = element_opacity;
+        self.can_use_subpixel_rendering = can_use_subpixel_rendering;
+        result
+    }
+
+    /// Paints what `f` paints, showing only what is in the rounded box, with antialiased edges: see
+    /// [`Scene::pop_rounded_clip`]. What sticks out past its straight edges is up to the content
+    /// mask, and nothing is clipped where the box is rotated, mirrored or in perspective.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub(crate) fn paint_rounded_clip<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let [[xx, xy], [yx, yy]] = self.element_transformation.rotation_scale;
+        let upright = xy.abs().max(yx.abs()) <= 1e-4 && xx.min(yy) > 0.;
+        if !upright || !self.element_transformation.is_affine() {
+            return f(self);
+        }
+        let bounds = bounds + self.paint_offset();
+        let snapped_bounds = self.snap_bounds(bounds);
+        let clip = RoundedClip {
+            bounds: snapped_bounds,
+            corner_radii: self.snap_corner_radii(corner_radii, bounds.size, snapped_bounds.size),
+            transformation: self.primitive_transformation(),
+        };
+        let content_mask = self.snapped_content_mask();
+        // As in `paint_filtered`.
+        let can_use_subpixel_rendering = mem::replace(&mut self.can_use_subpixel_rendering, false);
+        let start = self.next_frame.scene.len();
+        self.next_frame.scene.push_effect_layer();
+        let result = f(self);
+        let scene = &mut self.next_frame.scene;
+        scene.pop_rounded_clip(start, clip, content_mask);
         self.can_use_subpixel_rendering = can_use_subpixel_rendering;
         result
     }

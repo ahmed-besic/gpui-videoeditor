@@ -351,6 +351,8 @@ struct Inherited {
     font_weight: FontWeight,
     font_style: FontStyle,
     font_features: FontFeatures,
+    /// It or an ancestor `turns`.
+    turns: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -471,6 +473,7 @@ impl<'a> Bridge<'a> {
             font_weight: FontWeight::NORMAL,
             font_style: FontStyle::Normal,
             font_features: FontFeatures::default(),
+            turns: false,
         };
         self.children(std::slice::from_ref(node), Flow::Block, &inherited, None)
             .1
@@ -801,6 +804,7 @@ impl<'a> Bridge<'a> {
         let Parsed {
             refinement,
             transform,
+            turns,
             object_fit,
             object_position,
             letter_spacing,
@@ -845,6 +849,9 @@ impl<'a> Bridge<'a> {
         }
 
         let mut inherited = inherited.clone();
+        // Turned, a clip is a rectangle, so it stays one in the frames where the angle is 0.
+        inherited.turns |= turns;
+        style.rounded_clip = Some(!inherited.turns);
         if let Some(family) = style.text.font_family.take() {
             inherited.family = self.family(&family, trail);
             style.text.font_family = Some(inherited.family.clone());

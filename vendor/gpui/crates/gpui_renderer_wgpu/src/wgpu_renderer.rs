@@ -6,9 +6,9 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, DevicePixels, EffectLayer,
-    GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
-    quad_depth, quad_depth_scale,
+    AtlasTextureId, BackdropBlur, BlendMode, Bounds, ColorFilter, Corners, DevicePixels,
+    EffectLayer, GpuSpecs, PaintedPath, PrimitiveBatch, RoundedClip, ScaledPixels, Scene, Size,
+    TransformationMatrix, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -221,9 +221,11 @@ struct PreparedScene<'a> {
     scene: &'a Scene,
     bindings: InstanceBindings,
     globals: wgpu::BindGroup,
-    /// The layers that show, and how many layer textures they're in.
+    /// The layers that show.
     layers: Vec<PlacedLayer<'a>>,
-    layer_textures: usize,
+    /// If it's drawn alone, how many layer textures its layers are in, then those in them that
+    /// share passes, and so on.
+    layer_textures: Vec<usize>,
 }
 
 /// Where a scene is drawn.
@@ -232,8 +234,6 @@ struct SceneTarget<'a> {
     view: &'a wgpu::TextureView,
     clear_color: wgpu::Color,
     size: Size<DevicePixels>,
-    /// How many effect layers it's drawn in.
-    nesting: usize,
 }
 
 /// How far the batches of a scene are drawn.
@@ -255,6 +255,14 @@ struct PlacedLayer<'a> {
     content: PreparedScene<'a>,
 }
 
+/// Whether a layer takes a pass of its own, rather than one it shares: with backdrop blurs in it,
+/// which read what's drawn of it so far. One with layers in it does too, unless they're rounded
+/// clips, which are common: elsewhere in a texture, a few of its pixels round differently.
+fn draw_alone(scene: &Scene) -> bool {
+    let has_clips = (scene.effect_layers.iter()).any(|layer| layer.effect.clip.is_some());
+    !scene.backdrop_blurs.is_empty() || (!scene.effect_layers.is_empty() && !has_clips)
+}
+
 /// What composites the layers of a [`PreparedScene`], once they're drawn.
 struct DrawnLayers {
     /// One [`BlurComposite`] per layer.
@@ -263,8 +271,7 @@ struct DrawnLayers {
     images: SmallVec<[wgpu::BindGroup; 4]>,
 }
 
-/// The layer texture that layers with layers or backdrop blurs in them are drawn into, one after
-/// another.
+/// The layer texture that layers that [`draw_alone`] are drawn into, one after another.
 const SCRATCH_LAYER_TEXTURE: usize = 0;
 
 /// A blurred image in the blur textures.
@@ -468,6 +475,10 @@ struct LayerTextures {
 }
 
 impl LayerTextures {
+    fn count(&self) -> usize {
+        SCRATCH_LAYER_TEXTURE + 1 + self.packers.len()
+    }
+
     /// The texture that holds `sides` pixels, and where in it.
     fn place(&mut self, sides: [i32; 2]) -> (usize, [i32; 2]) {
         let place = (self.packers.iter_mut().enumerate())
@@ -1945,7 +1956,9 @@ impl WgpuRendererCore {
             layers: 0,
             ramps: scene.ramps,
         };
-        let (layers, layer_textures) = self.prepare_layers(&mut frame, scene, size)?;
+        let mut layer_textures = Vec::new();
+        let layers = self.prepare_layers(&mut frame, scene, size, 0, &mut layer_textures)?;
+        let layer_textures = layer_textures.iter().map(LayerTextures::count).collect();
         let prepared = PreparedScene {
             scene,
             bindings: instance_bindings,
@@ -1959,29 +1972,55 @@ impl WgpuRendererCore {
             view: frame_view,
             clear_color,
             size,
-            nesting: 0,
         };
-        self.encode_scene(&mut encoder, &mut frame, &mut queries, &prepared, target)?;
+        let layers = self.draw_layers(
+            &mut encoder,
+            &mut frame,
+            &mut queries,
+            &[&prepared],
+            &prepared.layer_textures,
+            size,
+            0,
+        )?;
+        let layers = layers.first().and_then(Option::as_ref);
+        self.encode_scene(
+            &mut encoder,
+            &mut frame,
+            &mut queries,
+            &prepared,
+            layers,
+            target,
+        )?;
         Ok(encoder)
     }
 
-    /// Finds the effect layers of a scene that show a place in layer textures, and writes what
-    /// they draw. Returns them, and how many textures they're in.
+    /// Finds the effect layers of a scene that show a place in the layer textures of their
+    /// `nesting`, and writes what they draw. Layers nested as deep share the textures, up from
+    /// the nesting below the one that's drawn alone.
     fn prepare_layers<'a>(
         &mut self,
         frame: &mut FrameEncoder,
         scene: &'a Scene,
         size: Size<DevicePixels>,
-    ) -> Result<(Vec<PlacedLayer<'a>>, usize)> {
+        nesting: usize,
+        textures: &mut Vec<LayerTextures>,
+    ) -> Result<Vec<PlacedLayer<'a>>> {
         let mut layers = Vec::new();
-        let mut textures = LayerTextures {
-            size: level_dims(size, 0),
-            packers: Vec::new(),
-        };
+        if scene.effect_layers.is_empty() {
+            return Ok(layers);
+        }
+        if textures.len() == nesting {
+            textures.push(LayerTextures {
+                size: level_dims(size, 0),
+                packers: Vec::new(),
+            });
+        }
         // The last one drawn into the scratch texture can stay there.
-        let stays = (scene.effect_layers.iter()).rposition(|layer| layer.scene.has_effects());
+        let stays = (scene.effect_layers.iter())
+            .rposition(|layer| draw_alone(&layer.scene))
+            .filter(|_| nesting == 0);
         if self.resources().pipelines.effects.is_none() {
-            return Ok((layers, 0));
+            return Ok(layers);
         }
         for (index, layer) in scene.effect_layers.iter().enumerate() {
             let visible = layer.bounds.intersect(&layer.effect.content_mask.bounds);
@@ -1994,11 +2033,11 @@ impl WgpuRendererCore {
             let [left, top, right, bottom] = region;
             let (texture, at) = match stays == Some(index) {
                 true => (SCRATCH_LAYER_TEXTURE, [left, top]),
-                false => textures.place([right - left, bottom - top]),
+                false => textures[nesting].place([right - left, bottom - top]),
             };
             let scene = &layer.scene;
             let bindings = self.write_scene_instances(scene, &mut frame.instance_offset)?;
-            let origin = match scene.has_effects() {
+            let origin = match draw_alone(scene) {
                 true => [0, 0],
                 false => [left - at[0], top - at[1]],
             };
@@ -2006,7 +2045,11 @@ impl WgpuRendererCore {
             let globals = self.layer_globals(frame.layers, &globals);
             frame.layers += 1;
             frame.ramps += scene.ramps;
-            let (layers_in_it, layer_textures) = self.prepare_layers(frame, scene, size)?;
+            let mut own_textures = Vec::new();
+            let layers_in_it = match draw_alone(scene) {
+                true => self.prepare_layers(frame, scene, size, 0, &mut own_textures)?,
+                false => self.prepare_layers(frame, scene, size, nesting + 1, textures)?,
+            };
             layers.push(PlacedLayer {
                 index,
                 layer,
@@ -2018,12 +2061,11 @@ impl WgpuRendererCore {
                     bindings,
                     globals,
                     layers: layers_in_it,
-                    layer_textures,
+                    layer_textures: own_textures.iter().map(LayerTextures::count).collect(),
                 },
             });
         }
-        let textures = SCRATCH_LAYER_TEXTURE + 1 + textures.packers.len();
-        Ok((layers, textures))
+        Ok(layers)
     }
 
     fn scene_globals(
@@ -2110,15 +2152,15 @@ impl WgpuRendererCore {
             })
     }
 
-    /// Draws a scene into its target: its effect layers into textures of their own first, then
-    /// all of it in one render pass, unless it has backdrop blurs, each of which ends the pass,
-    /// for drawing offscreen.
+    /// Draws a scene, whose effect layers are drawn, into its target: in one render pass, unless
+    /// it has backdrop blurs, each of which ends the pass, for drawing offscreen.
     fn encode_scene(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &mut FrameEncoder,
         queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
         prepared: &PreparedScene<'_>,
+        layers: Option<&DrawnLayers>,
         target: SceneTarget<'_>,
     ) -> Result<()> {
         let PreparedScene {
@@ -2132,7 +2174,6 @@ impl WgpuRendererCore {
             view: target_view,
             clear_color,
             size,
-            nesting,
         } = target;
         let load = wgpu::LoadOp::Clear(clear_color);
         let depth_view = self
@@ -2142,7 +2183,6 @@ impl WgpuRendererCore {
             .view
             .clone();
         let can_blur = self.can_blur(target);
-        let layers = self.draw_layers(encoder, frame, queries, prepared, size, nesting)?;
         // Opaque quads are drawn first in each pass, so a pass draws those before its end,
         // which is how many quads are drawn before what ends it.
         let pass_ends = Self::pass_end_quad_cursors(scene, can_blur, size);
@@ -2169,14 +2209,7 @@ impl WgpuRendererCore {
         let mut cursor = BatchCursor::default();
         for batch in scene.batches() {
             let PrimitiveBatch::BackdropBlurs(range) = batch else {
-                self.draw_batch(
-                    batch,
-                    prepared,
-                    layers.as_ref(),
-                    size,
-                    &mut cursor,
-                    &mut pass,
-                )?;
+                self.draw_batch(batch, prepared, layers, size, &mut cursor, &mut pass)?;
                 continue;
             };
             if !can_blur {
@@ -2529,91 +2562,139 @@ impl WgpuRendererCore {
         cursors
     }
 
-    /// Draws the effect layers of a scene that show into layer textures, and blurs them. Returns
-    /// what composites them, if there are any.
+    /// Draws the effect layers of `scenes` into layer textures, and blurs them, and returns what
+    /// composites each scene's, if it has any. The layers in them that don't [`draw_alone`] are
+    /// drawn first, all together.
+    #[allow(clippy::too_many_arguments)]
     fn draw_layers(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &mut FrameEncoder,
         queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
-        prepared: &PreparedScene<'_>,
+        scenes: &[&PreparedScene<'_>],
+        layer_textures: &[usize],
         size: Size<DevicePixels>,
         nesting: usize,
-    ) -> Result<Option<DrawnLayers>> {
-        if prepared.layers.is_empty() {
-            return Ok(None);
-        }
+    ) -> Result<Vec<Option<DrawnLayers>>> {
+        let Some((&texture_count, textures_in_them)) = layer_textures.split_first() else {
+            return Ok(scenes.iter().map(|_| None).collect());
+        };
+        let together: Vec<_> = (scenes.iter().flat_map(|scene| &scene.layers))
+            .filter(|placed| !draw_alone(placed.content.scene))
+            .collect();
+        let contents: Vec<_> = together.iter().map(|placed| &placed.content).collect();
+        let drawn = self.draw_layers(
+            encoder,
+            frame,
+            queries,
+            &contents,
+            textures_in_them,
+            size,
+            nesting + 1,
+        )?;
+        let together: Vec<_> = together.into_iter().zip(drawn).collect();
+
         let device = self.resources.device.clone();
         let effects = self
             .effect_textures
             .as_mut()
             .context("effect textures missing")?;
-        let textures: SmallVec<[EffectTexture; 4]> = (0..prepared.layer_textures)
+        let textures: SmallVec<[EffectTexture; 4]> = (0..texture_count)
             .map(|index| effects.layer(&device, nesting, index).clone())
             .collect();
-
         for (index, texture) in textures.iter().enumerate() {
-            let plain = |layer: &&PlacedLayer<'_>| {
-                layer.texture == index && !layer.content.scene.has_effects()
-            };
-            let mut layers = prepared.layers.iter().filter(plain).peekable();
+            let mut layers = (together.iter())
+                .filter(|(placed, _)| placed.texture == index)
+                .peekable();
             if layers.peek().is_some() {
                 self.draw_plain_layers(encoder, queries, layers, texture, size)?;
             }
         }
-        let mut composites = Vec::with_capacity(prepared.layers.len());
-        for placed in &prepared.layers {
-            let texture = &textures[placed.texture];
-            if placed.content.scene.has_effects() {
-                let scratch = &textures[SCRATCH_LAYER_TEXTURE];
-                let target = SceneTarget {
-                    texture: &scratch.texture,
-                    view: &scratch.view,
-                    clear_color: wgpu::Color::TRANSPARENT,
-                    size,
-                    nesting: nesting + 1,
-                };
-                self.encode_scene(encoder, frame, queries, &placed.content, target)?;
-                if placed.texture != SCRATCH_LAYER_TEXTURE {
-                    let [left, top, right, bottom] = placed.region;
-                    let place = |texture, [x, y]: [i32; 2]| wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: x as u32,
-                            y: y as u32,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
+        let images: SmallVec<[wgpu::BindGroup; 4]> = (textures.iter())
+            .map(|texture| self.create_texture_bind_group("layer_bind_group", &texture.view))
+            .collect();
+
+        let mut drawn = Vec::with_capacity(scenes.len());
+        for scene in scenes {
+            let mut composites = Vec::with_capacity(scene.layers.len());
+            for placed in &scene.layers {
+                let texture = &textures[placed.texture];
+                let content = &placed.content;
+                if draw_alone(content.scene) {
+                    let layers_in_it = self.draw_layers(
+                        encoder,
+                        frame,
+                        queries,
+                        &[content],
+                        &content.layer_textures,
+                        size,
+                        nesting + 1,
+                    )?;
+                    let layers_in_it = layers_in_it.first().and_then(Option::as_ref);
+                    let scratch = &textures[SCRATCH_LAYER_TEXTURE];
+                    let target = SceneTarget {
+                        texture: &scratch.texture,
+                        view: &scratch.view,
+                        clear_color: wgpu::Color::TRANSPARENT,
+                        size,
                     };
-                    encoder.copy_texture_to_texture(
-                        place(&scratch.texture, [left, top]),
-                        place(&texture.texture, placed.at),
-                        wgpu::Extent3d {
-                            width: (right - left) as u32,
-                            height: (bottom - top) as u32,
-                            depth_or_array_layers: 1,
-                        },
-                    );
+                    self.encode_scene(encoder, frame, queries, content, layers_in_it, target)?;
+                    if placed.texture != SCRATCH_LAYER_TEXTURE {
+                        Self::copy_from_scratch(encoder, placed, scratch, texture);
+                    }
                 }
+                composites
+                    .push(self.composite_layer(encoder, frame, queries, placed, texture, size)?);
             }
-            composites.push(self.composite_layer(encoder, frame, queries, placed, texture, size)?);
+            if composites.is_empty() {
+                drawn.push(None);
+                continue;
+            }
+            let offset = &mut frame.instance_offset;
+            drawn.push(Some(DrawnLayers {
+                composites: self.write_instance_binding("layer_composites", offset, &composites)?,
+                images: images.clone(),
+            }));
         }
-        let offset = &mut frame.instance_offset;
-        Ok(Some(DrawnLayers {
-            composites: self.write_instance_binding("layer_composites", offset, &composites)?,
-            images: (textures.iter())
-                .map(|texture| self.create_texture_bind_group("layer_bind_group", &texture.view))
-                .collect(),
-        }))
+        Ok(drawn)
     }
 
-    /// Draws layers without effects in them into a texture they share, in one pass.
+    /// Copies a layer drawn into the scratch texture, where it is in the scene, to its place.
+    fn copy_from_scratch(
+        encoder: &mut wgpu::CommandEncoder,
+        placed: &PlacedLayer<'_>,
+        scratch: &EffectTexture,
+        texture: &EffectTexture,
+    ) {
+        let [left, top, right, bottom] = placed.region;
+        let place = |texture, [x, y]: [i32; 2]| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: x as u32,
+                y: y as u32,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        };
+        encoder.copy_texture_to_texture(
+            place(&scratch.texture, [left, top]),
+            place(&texture.texture, placed.at),
+            wgpu::Extent3d {
+                width: (right - left) as u32,
+                height: (bottom - top) as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Draws layers into a texture they share, in one pass. Each comes with the layers in it,
+    /// drawn.
     fn draw_plain_layers<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
-        layers: impl Iterator<Item = &'a PlacedLayer<'a>>,
+        layers: impl Iterator<Item = &'a (&'a PlacedLayer<'a>, Option<DrawnLayers>)>,
         texture: &EffectTexture,
         size: Size<DevicePixels>,
     ) -> Result<()> {
@@ -2623,7 +2704,7 @@ impl WgpuRendererCore {
             .context("depth texture missing")?;
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut pass = self.begin_scene_pass(encoder, &texture.view, &depth.view, clear, queries);
-        for placed in layers {
+        for (placed, layers_in_it) in layers {
             let content = &placed.content;
             let ([x, y], [left, top, right, bottom]) = (placed.at, placed.region);
             let [x, y, width, height] = [x, y, right - left, bottom - top].map(|v| v as u32);
@@ -2638,7 +2719,8 @@ impl WgpuRendererCore {
             );
             let mut cursor = BatchCursor::default();
             for batch in content.scene.batches() {
-                self.draw_batch(batch, content, None, size, &mut cursor, &mut pass)?;
+                let layers_in_it = layers_in_it.as_ref();
+                self.draw_batch(batch, content, layers_in_it, size, &mut cursor, &mut pass)?;
             }
         }
         Self::end_pass(pass, queries);
@@ -2685,14 +2767,26 @@ impl WgpuRendererCore {
             )?;
             (region_size, level_scale) = (blurred.size, blurred.scale);
         }
+        let shown = region_bounds(region);
+        let clip = layer.effect.clip.unwrap_or(RoundedClip {
+            bounds: shown,
+            corner_radii: Corners::default(),
+            transformation: TransformationMatrix::unit(),
+        });
+        let radii = clip.corner_radii;
         Ok(BlurComposite {
-            bounds: bounds_array(region_bounds(region)),
-            content_mask: bounds_array(layer.effect.content_mask.bounds),
-            corner_radii: [0.; 4],
-            rotation_scale: [[1., 0.], [0., 1.]],
-            translation: [0., 0.],
-            perspective: [0., 0.],
-            w: 1.,
+            bounds: bounds_array(clip.bounds),
+            content_mask: bounds_array(layer.effect.content_mask.bounds.intersect(&shown)),
+            corner_radii: [
+                radii.top_left.0,
+                radii.top_right.0,
+                radii.bottom_right.0,
+                radii.bottom_left.0,
+            ],
+            rotation_scale: clip.transformation.rotation_scale,
+            translation: clip.transformation.translation,
+            perspective: clip.transformation.perspective,
+            w: clip.transformation.w,
             pad: 0.,
             region_origin: [
                 left as f32 + layer.effect.offset.x.0,
@@ -4990,6 +5084,7 @@ mod tests {
                 opacity: 0.5,
                 offset: gpui::Point::default(),
                 content_mask: ContentMask { bounds: clip },
+                clip: None,
             });
             scene.insert_primitive(solid_quad(60., 28., 8., 8., gpui::red()));
             scene.finish();
@@ -5034,6 +5129,7 @@ mod tests {
                 opacity,
                 offset: gpui::Point::default(),
                 content_mask: target.content_mask,
+                clip: None,
             });
         };
         faded_box(&mut scene, 0., gpui::black(), 0.5);
@@ -5088,6 +5184,7 @@ mod tests {
                 opacity: 0.9,
                 offset: gpui::Point::default(),
                 content_mask,
+                clip: None,
             });
         };
         for degrees in (5..90).step_by(5) {
@@ -5135,6 +5232,7 @@ mod tests {
             opacity: 1.,
             offset: gpui::Point::default(),
             content_mask: ContentMask { bounds: target },
+            clip: None,
         });
         scene.finish();
         let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
