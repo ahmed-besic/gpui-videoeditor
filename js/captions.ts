@@ -116,27 +116,54 @@ export type PaginateOptions = {
 /** A group of words shown together. `end` is when it leaves the screen. */
 export type Page = { start: number; end: number; text: string; words: Word[] };
 
+/** What it costs to end a page after this word. */
+function breakCost(word: string): number {
+  if (/[.?!…。！？]\p{P}*$/u.test(word)) return 0;
+  if (/[,:;、，：；]\p{P}*$/u.test(word)) return 60; // a comma is a weaker break than a sentence's end
+  return word.length > 4 ? 100 : 130; // short words (a, the, your) lead into the next one
+}
+
 /**
- * Groups words into caption pages. A page stays up until the next one starts, unless there's
+ * Groups words into as few caption pages as the limits allow, breaking after punctuation and into
+ * even lengths where it can. A page stays up until the next one starts, unless there's
  * a pause longer than `maxGap`; then it leaves when its last word ends.
  * @example const pages = paginate(words, { maxChars: 20 })
  */
 export function paginate(words: readonly Word[], { maxChars = 32, maxWords = Infinity, maxGap = 0.6 }: PaginateOptions = {}): Page[] {
-  const groups: Word[][] = [];
-  let page: Word[] = [];
-  let chars = 0;
-  for (const word of words) {
-    const text = word.text.trim();
-    if (text === "") continue;
-    const previous = page[page.length - 1];
-    if (previous && (chars + 1 + text.length > maxChars || page.length >= maxWords || word.start - previous.end > maxGap)) {
-      groups.push(page);
-      page = [];
+  const spoken = words
+    .map((word) => {
+      const text = word.text.trim();
+      return text === word.text ? word : { ...word, text };
+    })
+    .filter((word) => word.text !== "");
+  // best[i] covers the first i words in the fewest pages, at the least cost; its last page starts at word `from`.
+  const best = [{ pages: 0, cost: 0, from: 0 }];
+  const offsets = [0]; // where each word starts in the whole text
+  let earliest = 0; // the first word that fits on a page ending with word i
+  spoken.forEach((word, i) => {
+    const next = offsets[i]! + word.text.length + 1;
+    offsets.push(next);
+    const charsFrom = (from: number): number => next - 1 - offsets[from]!;
+    if (i > 0 && word.start - spoken[i - 1]!.end > maxGap) earliest = i;
+    while (earliest < i && (charsFrom(earliest) > maxChars || i - earliest >= maxWords)) earliest++;
+    const before = best[earliest]!.pages;
+    const last = { pages: before + 1, cost: Infinity, from: earliest };
+    for (let from = earliest; from <= i && best[from]!.pages === before; from++) {
+      const chars = charsFrom(from);
+      const alone = from === i && chars < maxChars / 2 ? 1e6 : 0; // one short word, only when nothing else fits
+      // Over a fixed number of pages, the squares add up to least when the lengths are even.
+      const cost = best[from]!.cost + chars ** 2 + alone;
+      if (cost < last.cost) {
+        last.cost = cost;
+        last.from = from;
+      }
     }
-    chars = page.length === 0 ? text.length : chars + 1 + text.length;
-    page.push(text === word.text ? word : { ...word, text });
-  }
-  if (page.length > 0) groups.push(page);
+    last.cost += breakCost(word.text);
+    best.push(last);
+  });
+  const groups: Word[][] = [];
+  for (let end = spoken.length; end > 0; end = best[end]!.from) groups.push(spoken.slice(best[end]!.from, end));
+  groups.reverse();
   return groups.map((words, i) => {
     const last = words[words.length - 1]!;
     const next = groups[i + 1]?.[0];

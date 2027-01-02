@@ -101,6 +101,28 @@ test("paginate breaks on length, word count and pauses; a page stays up until th
   assert.deepEqual(paginate([{ text: "  ", start: 0, end: 1 }]), []);
 });
 
+test("paginate breaks where a person would, in the fewest pages the limits allow", () => {
+  const cases: [string, Parameters<typeof paginate>[1], string[]][] = [
+    ["Most people think a good night's sleep starts at bedtime.", { maxChars: 24 }, ["Most people think", "a good night's sleep", "starts at bedtime."]],
+    [
+      "Morning light resets your body clock, so get outside within an hour of waking.",
+      { maxChars: 24 },
+      ["Morning light resets", "your body clock,", "so get outside within", "an hour of waking."],
+    ],
+    // A sentence's end is a better break than a comma, in any language's quotes.
+    ["Wait for me, please. Then we can leave together.", { maxChars: 24 }, ["Wait for me, please.", "Then we can", "leave together."]],
+    ["„Komm sofort her.“ Dann ging er einfach weg.", { maxWords: 3 }, ["„Komm sofort her.“", "Dann ging er", "einfach weg."]],
+    // One short word is never alone if it fits elsewhere, not even after punctuation.
+    ["Yes. We go home", { maxChars: 12 }, ["Yes. We", "go home"]],
+    ["one two three four", { maxWords: 3 }, ["one two", "three four"]],
+    ["an unbelievable story", { maxChars: 8 }, ["an", "unbelievable", "story"]],
+  ];
+  for (const [text, options, expected] of cases) {
+    const input = cuesToWords([{ start: 0, end: 5, text }]);
+    assert.deepEqual(paginate(input, options).map((page) => page.text), expected, text);
+  }
+});
+
 /** The text of each word box, starred if it has the highlight class. */
 const boxes = (node: Node | undefined): string[] | undefined =>
   node === undefined || typeof node === "string"
