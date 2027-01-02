@@ -34,6 +34,7 @@ use crate::{
     js::{Meta, Scene},
     media::{self, AudioEvent, Format, Loudness, MediaInfo},
     tree::{Element, Kind, Node},
+    watched::Watched,
 };
 
 /// Recycled frame buffers shared between the render thread and async writer thread.
@@ -582,7 +583,8 @@ impl Renderer {
 
     fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
-        let (mut fonts, font_paths) = assets::fonts_with_paths(project)?;
+        let mut watched = Watched::default();
+        let mut fonts = assets::fonts(project, &mut watched)?;
         // The bundled Inter doesn't fill in for characters other fonts lack, so text that doesn't
         // ask for it draws as it did without it.
         let named_only: &[_] = match assets::add_inter(&mut fonts) {
@@ -629,7 +631,7 @@ impl Renderer {
                 families,
                 faces,
                 canvas,
-                font_paths,
+                watched,
             ))
         });
         let window_size = canvas.map(px);
@@ -729,9 +731,10 @@ impl Renderer {
         self.cx.update(|cx| cx.global_mut::<Assets>().probe(src))
     }
 
-    /// Project files (fonts, images, SVGs, media) this renderer has read.
-    pub fn watched_files(&mut self) -> Vec<PathBuf> {
-        self.cx.update(|cx| cx.global::<Assets>().watched_files())
+    /// Whether a project file this renderer uses (a font, image, SVG or media) changed.
+    pub fn assets_changed(&mut self) -> bool {
+        self.cx
+            .update(|cx| cx.global::<Assets>().watched.changed())
     }
 
     /// Lays `tree` out, recording every element's and text block's box. It's painted only if it

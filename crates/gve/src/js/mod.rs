@@ -37,6 +37,7 @@ pub use transpile::{declarations, library_module};
 use crate::{
     assets::{About, Warning},
     tree::{Element, Kind as ElementKind, Node, Source},
+    watched::Watched,
 };
 
 /// The scene's `meta` export.
@@ -117,15 +118,20 @@ impl Scene {
     /// Loads a scene module (`.tsx`, `.ts`, `.jsx` or `.js`). Its folder is the project root:
     /// imports can't leave it.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open(path.as_ref(), false)
+        Self::open(path.as_ref(), false, Rc::default())
+    }
+
+    /// `load`, noting in `watched` the project files it reads or can't find, even if it fails.
+    pub fn load_watched(path: &Path, watched: Rc<RefCell<Watched>>) -> Result<Self> {
+        Self::open(path, false, watched)
     }
 
     /// `load`, with each element's `source` filled in: for reports, as it costs time per element.
     pub fn load_with_sources(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open(path.as_ref(), true)
+        Self::open(path.as_ref(), true, Rc::default())
     }
 
-    fn open(path: &Path, sources: bool) -> Result<Self> {
+    fn open(path: &Path, sources: bool, watched: Rc<RefCell<Watched>>) -> Result<Self> {
         let file = path
             .file_name()
             .and_then(|f| f.to_str())
@@ -142,7 +148,7 @@ impl Scene {
             real_root,
             sources,
             loaded: RefCell::default(),
-            watched: RefCell::default(),
+            watched,
             error: RefCell::default(),
         }));
         let runtime = Runtime::new()?;
@@ -241,11 +247,6 @@ impl Scene {
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
-    }
-
-    /// Project files (outside `node_modules`) imported or required while loading this scene.
-    pub fn watched_files(&self) -> Vec<PathBuf> {
-        self.modules.0.watched.borrow().iter().cloned().collect()
     }
 
     /// Renders the scene at `t` seconds into its node tree.
@@ -567,8 +568,9 @@ struct ModuleSet {
     sources: bool,
     /// The files modules were loaded from, for mapping errors back to their sources.
     loaded: RefCell<HashMap<String, Arc<File>>>,
-    /// Project files (outside `node_modules`) read by this scene, for Studio's fast watch poll.
-    watched: RefCell<HashSet<PathBuf>>,
+    /// Project files (outside `node_modules`) this scene imports, and those that would do for
+    /// an import it can't find.
+    watched: Rc<RefCell<Watched>>,
     /// The first resolve/load failure, reported as is (QuickJS only sees a generic error).
     error: RefCell<Option<String>>,
 }
@@ -630,7 +632,8 @@ impl Modules {
         let file =
             if matches!(name, "." | "..") || name.starts_with("./") || name.starts_with("../") {
                 let file = normalize(&dir.join(name)).ok_or_else(outside)?;
-                probe(&root.join(file)).ok_or_else(|| format!("{base}: can't find \"{name}\""))?
+                self.find(&root.join(file))
+                    .ok_or_else(|| format!("{base}: can't find \"{name}\""))?
             } else {
                 self.package(base, dir, name, kind)?
             };
@@ -640,6 +643,21 @@ impl Modules {
             .strip_prefix(&self.0.real_root)
             .map_err(|_| outside())?;
         Ok(root.join(relative).to_string_lossy().into_owned())
+    }
+
+    /// `probe`, noting the project file it finds, or every one it looked for.
+    fn find(&self, file: &Path) -> Option<PathBuf> {
+        let found = probe(file);
+        if !file.components().any(|c| c.as_os_str() == "node_modules") {
+            let mut watched = self.0.watched.borrow_mut();
+            match &found {
+                Some(found) => watched.add(found),
+                None => as_file(file)
+                    .chain(as_index(file))
+                    .for_each(|missing| watched.add(&missing)),
+            }
+        }
+        found
     }
 
     /// The file a bare specifier names, from the nearest `node_modules` at or above the
@@ -653,6 +671,10 @@ impl Modules {
         };
         if name.starts_with("node:") {
             return Err(needs());
+        }
+        // Installing or updating a package changes these.
+        for file in ["package.json", "node_modules"] {
+            self.0.watched.borrow_mut().add(&self.0.root.join(file));
         }
         let cant = |why: String| format!("{base}: can't import \"{name}\": {why}");
         if name.starts_with('#') {
@@ -671,7 +693,9 @@ impl Modules {
             }
             let file = packages::inside(&scope, &target)
                 .ok_or_else(|| cant(format!("it maps to \"{target}\", outside its package")))?;
-            return probe(&file).ok_or_else(|| cant(format!("{} doesn't exist", file.display())));
+            return self
+                .find(&file)
+                .ok_or_else(|| cant(format!("{} doesn't exist", file.display())));
         }
         let (package, subpath) =
             packages::split(name).ok_or_else(|| format!("{base}: can't import \"{name}\""))?;
@@ -715,9 +739,6 @@ impl Modules {
             |_| path.to_path_buf(),
             |relative| self.0.real_root.join(relative),
         );
-        if !in_package {
-            self.0.watched.borrow_mut().insert(real.clone());
-        }
         let common_js = |source: String| {
             // A `#!` line becomes a comment, keeping line numbers.
             let source = match source.strip_prefix("#!") {
@@ -1100,27 +1121,30 @@ fn required_module<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function
 /// `file` itself or with a code or `.json` extension, else the entry its package.json names
 /// (`require("./lib")`), else its `index` file.
 fn probe(file: &Path) -> Option<PathBuf> {
-    let extensions = || EXTENSIONS.into_iter().chain(["json"]);
-    let as_file = |file: &Path| {
-        std::iter::once(file.to_path_buf())
-            .chain(extensions().map(|ext| {
-                let mut path = file.as_os_str().to_owned();
-                path.push(format!(".{ext}"));
-                PathBuf::from(path)
-            }))
-            .find(|candidate| candidate.is_file())
-    };
-    let index = |dir: &Path| {
-        extensions()
-            .map(|ext| dir.join(format!("index.{ext}")))
-            .find(|candidate| candidate.is_file())
-    };
+    let is_file = |candidate: &PathBuf| candidate.is_file();
     as_file(file)
+        .find(is_file)
         .or_else(|| {
             let main = packages::folder_main(file)?;
-            as_file(&main).or_else(|| index(&main))
+            as_file(&main).chain(as_index(&main)).find(is_file)
         })
-        .or_else(|| index(file))
+        .or_else(|| as_index(file).find(is_file))
+}
+
+/// `file`, then `file` with each extension an import may leave out.
+fn as_file(file: &Path) -> impl Iterator<Item = PathBuf> {
+    let with = |ext| {
+        let mut path = file.as_os_str().to_owned();
+        path.push(format!(".{ext}"));
+        PathBuf::from(path)
+    };
+    std::iter::once(file.to_path_buf()).chain(EXTENSIONS.into_iter().chain(["json"]).map(with))
+}
+
+/// The files that can be folder `dir`'s index.
+fn as_index(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let extensions = EXTENSIONS.into_iter().chain(["json"]);
+    extensions.map(|ext| dir.join(format!("index.{ext}")))
 }
 
 /// Whether `key` can be an export name: an identifier (reserved words are fine there).

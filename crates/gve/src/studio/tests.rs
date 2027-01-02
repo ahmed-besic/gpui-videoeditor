@@ -404,6 +404,98 @@ fn should_not_flag_elements_whose_path_shifted_when_a_sibling_was_inserted() {
     assert_eq!(flagged, ["div[0]"]);
 }
 
+/// Whether the scene loads again within `wait`.
+fn loads(events: &Receiver<Event>, wait: Duration) -> bool {
+    let end = Instant::now() + wait;
+    while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if matches!(event, Event::Loaded(_)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn should_reload_for_the_files_the_scene_uses_and_no_others() {
+    // Given Studio on a scene that uses a module, text, and images, one missing like its media
+    let scene = boxes_scene("uses");
+    let file = |name: &str| scene.with_file_name(name);
+    std::fs::write(file("lib.ts"), "export const size = 20").unwrap();
+    std::fs::write(file("words.txt"), "hello").unwrap();
+    std::fs::write(file("logo.svg"), "<svg viewBox=\"0 0 1 1\"/>").unwrap();
+    let src = r#"import { size } from "./lib"
+import words from "./words.txt"
+export const meta = { width: 400, height: 200, fps: 10, duration: 1 }
+export default () => (
+  <div style={{ fontSize: size }}>
+    {words}
+    <img src="logo.svg" /><img src="missing.svg" />
+    <video src="clip.mp4" muted /><audio src="voice.wav" />
+  </div>
+)"#;
+    std::fs::write(&scene, src).unwrap();
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    let loads = |wait| loads(&studio.events, wait);
+    // Drawn, or failed for a missing file: either way the frame's files are known.
+    let drawn = || drop(picture(&studio.ready, 0));
+    assert!(loads(Duration::from_secs(60)));
+    drawn();
+
+    // When files it doesn't use change, then it doesn't reload
+    for name in ["studio.log", "studio.txt", "out.mp4", "other.tsx"] {
+        std::fs::write(file(name), "new").unwrap();
+    }
+    assert!(!loads(Duration::from_millis(1500)));
+
+    // When one it uses changes, or a missing one is created, then it does
+    std::fs::create_dir(file("fonts")).unwrap();
+    assert!(loads(Duration::from_secs(10)), "fonts");
+    for name in [
+        "lib.ts",
+        "words.txt",
+        "logo.svg",
+        "missing.svg",
+        "clip.mp4",
+        "voice.wav",
+        "fonts/new.ttf",
+        "fonts/new.ttf",
+    ] {
+        drawn();
+        let mut text = std::fs::read_to_string(file(name)).unwrap_or_default();
+        text.push('\n');
+        std::fs::write(file(name), text).unwrap();
+        assert!(loads(Duration::from_secs(10)), "{name}");
+    }
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[test]
+fn should_load_a_broken_scene_once_the_module_it_misses_exists() {
+    // Given Studio started on a scene that imports a missing module
+    let scene = boxes_scene("misses");
+    let src = std::fs::read_to_string(&scene).unwrap();
+    std::fs::write(&scene, format!("import './parts/title'\n{src}")).unwrap();
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    while !matches!(studio.events.recv().unwrap(), Event::Failed(_)) {}
+
+    // When something else is written, then it doesn't try again
+    std::fs::write(scene.with_file_name("studio.txt"), "new").unwrap();
+    let again = studio.events.recv_timeout(Duration::from_millis(1500));
+    assert!(again.is_err());
+
+    // When the module is created, then it loads
+    std::fs::create_dir(scene.with_file_name("parts")).unwrap();
+    std::fs::write(scene.with_file_name("parts/title.tsx"), "export {}").unwrap();
+    assert!(loads(&studio.events, Duration::from_secs(10)));
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
 #[test]
 fn should_keep_the_frame_before_a_reload_until_the_playhead_moves() {
     // Given Studio paused on a frame

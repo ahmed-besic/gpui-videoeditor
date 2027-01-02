@@ -1,7 +1,7 @@
 //! Studio: a window to watch a scene while you (or an agent) edit it. It shows the exact frames
 //! an export produces: a render thread draws them offscreen with the headless renderer, and the
-//! window displays them as images, letterboxed. Saves anywhere in the project reload the scene
-//! and repaint the current frame; failures keep the last good frame under an error overlay.
+//! window displays them as images, letterboxed. Saving a file the scene uses reloads the scene
+//! and repaints the current frame; failures keep the last good frame under an error overlay.
 //!
 //! The scene's notes (`scene.notes.json`) show as pins on the video, cards in a panel and ticks
 //! on the timeline; answered ones can be accepted or reopened. A click on the paused video adds
@@ -63,6 +63,7 @@ use crate::{
     js::Meta,
     notes::{self, Note},
     render,
+    watched::Watched,
 };
 
 actions!(
@@ -109,7 +110,7 @@ pub fn run(scene: &Path, at: f64) -> Result<()> {
         .and_then(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
         .unwrap_or_default()
         .into();
-    let fonts = assets::fonts(project_dir)?;
+    let fonts = assets::fonts(project_dir, &mut Watched::default())?;
     let render = worker::spawn(scene, at)?;
     let audio = Audio::open(scene);
     let scene = scene.to_path_buf();

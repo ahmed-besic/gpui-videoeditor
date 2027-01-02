@@ -16,7 +16,7 @@ use serde::Serialize;
 use super::{
     TICK,
     ready::lock,
-    worker::{self, Event, FAST_POLL, Mode, RenderThread, Want},
+    worker::{self, Event, POLL, Mode, RenderThread, Want},
 };
 use crate::js::Meta;
 
@@ -86,16 +86,16 @@ fn measure(scene: &Path, original: &str) -> Result<Timings> {
     })?;
 
     // Saved like an editor does (write aside, rename over), so the watcher never sees a half-
-    // written file. The dot name keeps the temp file out of the project scan.
+    // written file.
     let aside = scene.with_file_name(".gve-studio-bench.tmp");
     let save = |i: u32, text: String| -> Result<Instant> {
         fs::write(&aside, text)?;
         // An agent's next save doesn't come right as the last one's frame shows.
         thread::sleep(Duration::from_millis(300));
-        // The watcher looks every FAST_POLL, on a clock that starts when it saw the last save.
+        // The watcher looks every POLL, on a clock that starts when it saw the last save.
         // Saving right after the frame would always land at the same point on it; spreading the
         // saves over one poll makes them wait as long as saves at any moment do.
-        thread::sleep(FAST_POLL.mul_f64((f64::from(i % RUNS) + 0.5) / f64::from(RUNS)));
+        thread::sleep(POLL.mul_f64((f64::from(i % RUNS) + 0.5) / f64::from(RUNS)));
         let start = Instant::now();
         fs::rename(&aside, scene)?;
         studio.reloads()?;
