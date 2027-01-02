@@ -410,8 +410,8 @@ struct Sighting {
     settles: bool,
     /// Where it is on the canvas: one problem under two paths (siblings came and went) is one.
     place: String,
-    /// The JSX line of the text on top in an overlap: letters or words from one line are one
-    /// cover. Empty for other problems.
+    /// The JSX lines of both texts in an overlap: letters or words from one line are one cover,
+    /// and another text may take over a path. Empty for other problems.
     cover: String,
     detail: String,
     text: Option<String>,
@@ -717,7 +717,8 @@ impl Pass {
                 }
                 let shape = rect(both).to_vec();
                 let [x, y, w, h] = rect(both).map(|v| v.round());
-                let cover = boxes[j].source.as_ref().unwrap_or(&boxes[j].path).clone();
+                let line = |k: usize| boxes[k].source.as_ref().unwrap_or(&boxes[k].path);
+                let cover = format!("{} under {}", line(i), line(j));
                 self.sight(
                     &boxes[i].path,
                     Problem::Overlap,
@@ -919,12 +920,12 @@ impl Pass {
 
     /// Layout problems that persist, slow frames, and nondeterminism.
     fn finish(&mut self, again: Again) {
-        // The first sighting, or for what must stay put, the first one another repeats. An
-        // overlap also tells the first of each other cover.
+        // The first sighting, or for what must stay put, the first one another repeats: of each
+        // cover, for an overlap.
         let mut found: Vec<_> = self
             .sightings
             .drain()
-            .filter_map(|(key, mut seen)| {
+            .flat_map(|(key, mut seen)| {
                 if key.1 == Problem::Layout(Flag::Offscreen) {
                     let on = &self.on_canvas;
                     seen.retain(|s| {
@@ -941,20 +942,24 @@ impl Pass {
                             .any(|o| (0.25..=0.75).contains(&(o.t - s.t)) && o.matches(s))
                 };
                 let mut covers = HashSet::new();
-                let mut staying = seen
-                    .iter()
-                    .filter(|s| !covers.contains(&s.cover) && stays(s) && covers.insert(&s.cover));
-                let mut first = staying.next()?.clone();
-                for s in staying {
-                    first.detail += &format!("; at {:.2}s {}", s.t, s.detail);
-                }
-                Some((key, first))
+                seen.iter()
+                    .filter(|s| !covers.contains(&s.cover) && stays(s) && covers.insert(&s.cover))
+                    .map(|s| (key.clone(), s.clone()))
+                    .collect::<Vec<_>>()
             })
             .collect();
         found.sort_by(|a, b| a.1.t.total_cmp(&b.1.t).then(a.0.0.cmp(&b.0.0)));
         let mut places = HashSet::new();
         found.retain(|(_, seen)| places.insert(seen.place.clone()));
-        for ((path, problem), seen) in found {
+        // One finding per covered text tells all its covers.
+        let mut told: Vec<(_, Sighting)> = Vec::new();
+        for (key, seen) in found {
+            match told.iter_mut().find(|(k, s)| *k == key && s.source == seen.source) {
+                Some((_, first)) => first.detail += &format!("; at {:.2}s {}", seen.t, seen.detail),
+                None => told.push((key, seen)),
+            }
+        }
+        for ((path, problem), seen) in told {
             let at = At::element(&seen.source, path);
             self.items
                 .push_text(problem, Some(seen.t), at, seen.text, seen.detail);

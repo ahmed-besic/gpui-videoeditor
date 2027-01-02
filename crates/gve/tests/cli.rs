@@ -704,6 +704,27 @@ fn check_names_every_text_over_another_in_one_overlap() {
 }
 
 #[test]
+fn check_names_only_what_touches_a_text_when_another_takes_over_its_path() {
+    let dir = TempDir::new("taken-over");
+    let (report, _) = check(&dir.scene(
+        r#"export const meta = { width: 1280, height: 360, fps: 30, duration: 4 }
+           export default ({ t }: { t: number }) => (
+             <div class="size-full bg-black text-white text-5xl">
+               {t < 2 && <div />}
+               <p class="absolute left-10 top-10">Title</p>
+               <p class="absolute left-10 top-10">A long subtitle over it</p>
+               {t >= 3 && <p class="absolute left-[400px] top-10">Badge</p>}
+             </div>
+           )"#,
+    ));
+    let items = report["items"].as_array().unwrap();
+    let told: Vec<_> = (items.iter())
+        .map(|i| (i["text"].as_str().unwrap(), i["message"].as_str().unwrap().contains("Badge")))
+        .collect();
+    assert_eq!(told, [("Title", false), ("A long subtitle over it", true)], "{report:#}");
+}
+
+#[test]
 fn check_points_at_the_jsx_of_each_element() {
     let dir = TempDir::new("sources");
     let row = r#"import { splitWords } from "gve"
