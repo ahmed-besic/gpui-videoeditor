@@ -118,7 +118,8 @@ export type Page = { start: number; end: number; text: string; words: Word[] };
 
 /** What it costs to end a page after this word. */
 function breakCost(word: string): number {
-  if (/[.,:;?!…]["'”’)\]]*$/.test(word)) return 0;
+  if (/[.?!…。！？]\p{P}*$/u.test(word)) return 0;
+  if (/[,:;、，：；]\p{P}*$/u.test(word)) return 60; // a comma is a weaker break than a sentence's end
   return word.length > 4 ? 100 : 130; // short words (a, the, your) lead into the next one
 }
 

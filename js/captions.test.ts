@@ -109,6 +109,9 @@ test("paginate breaks where a person would, in the fewest pages the limits allow
       { maxChars: 24 },
       ["Morning light resets", "your body clock,", "so get outside within", "an hour of waking."],
     ],
+    // A sentence's end is a better break than a comma, in any language's quotes.
+    ["Wait for me, please. Then we can leave together.", { maxChars: 24 }, ["Wait for me, please.", "Then we can", "leave together."]],
+    ["„Komm sofort her.“ Dann ging er einfach weg.", { maxWords: 3 }, ["„Komm sofort her.“", "Dann ging er", "einfach weg."]],
     // One short word is never alone if it fits elsewhere, not even after punctuation.
     ["Yes. We go home", { maxChars: 12 }, ["Yes. We", "go home"]],
     ["one two three four", { maxWords: 3 }, ["one two", "three four"]],
