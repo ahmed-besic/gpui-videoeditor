@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{HashMap, HashSet, hash_map},
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -24,6 +25,7 @@ use crate::{
     media::{self, MediaInfo, VideoDecoder},
     style::{ObjectFit, Offset, css_color},
     svg_gpu,
+    watched::Watched,
 };
 
 pub const SANS: &str = "IBM Plex Sans";
@@ -64,15 +66,16 @@ const BUNDLED: &[&[u8]] = &[
 ];
 
 /// The bundled fonts, then every font file (`FONT_EXTENSIONS`) in the project's `fonts/` folder
-/// (by name), along with the paths of those project font files. A `.ttc`/`.otc` collection is
-/// one entry with several faces.
-pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<PathBuf>)> {
+/// (by name). A `.ttc`/`.otc` collection is one entry with several faces. A file that isn't a font
+/// is skipped with a warning (GPUI would ignore it silently). Notes the folder and its fonts in
+/// `watched`.
+pub fn fonts(project: &Path, watched: &mut Watched) -> Result<Vec<Cow<'static, [u8]>>> {
     let mut fonts: Vec<_> = BUNDLED.iter().map(|f| Cow::Borrowed(*f)).collect();
-    let mut loaded_paths = Vec::new();
     let dir = project.join("fonts");
+    watched.add(&dir);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((fonts, loaded_paths)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(fonts),
         Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
     };
     let mut paths = entries
@@ -85,13 +88,13 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
     });
     paths.sort();
     for path in paths {
+        watched.add(&path);
         let file = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         match sfnt(file) {
             Ok((font, broken)) => {
                 if let Some(e) = broken {
                     eprintln!("warning: {}: skipped a broken face ({e})", path.display());
                 }
-                loaded_paths.push(path);
                 fonts.push(Cow::Owned(font));
             }
             Err(e) => eprintln!(
@@ -100,7 +103,7 @@ pub fn fonts_with_paths(project: &Path) -> Result<(Vec<Cow<'static, [u8]>>, Vec<
             ),
         }
     }
-    Ok((fonts, loaded_paths))
+    Ok(fonts)
 }
 
 const FONT_EXTENSIONS: [&str; 6] = ["ttf", "otf", "ttc", "otc", "woff", "woff2"];
@@ -157,12 +160,6 @@ fn is_private(face: &ttf_parser::Face) -> bool {
         let dot: &[u8] = if n.is_unicode() { b"\0." } else { b"." };
         n.name_id == ttf_parser::name_id::FAMILY && n.name.starts_with(dot)
     })
-}
-
-/// The bundled fonts, then every font file in the project's `fonts/` folder (by name).
-/// A file that isn't a font is skipped with a warning (GPUI would ignore it silently).
-pub fn fonts(project: &Path) -> Result<Vec<Cow<'static, [u8]>>> {
-    Ok(fonts_with_paths(project)?.0)
 }
 
 /// Adds the bundled Inter, which is upright, unless the project has its own; true if added.
@@ -312,8 +309,8 @@ pub struct Assets {
     /// Why this frame can't be rendered (a video that failed to decode, a missing audio file,
     /// a shared media key); it must not be captured.
     failure: Option<Failure>,
-    /// Project files (fonts, images, SVGs, media) this renderer has read, for Studio's fast watch.
-    watched: HashSet<PathBuf>,
+    /// Project files (fonts, images, SVGs, media) this renderer has read or misses.
+    watched: Rc<RefCell<Watched>>,
     /// Parsed Tailwind class strings, reused across frames.
     classes: HashMap<String, Rc<crate::style::Parsed>>,
     /// Diagnostics already reported; each is reported once per run.
@@ -410,7 +407,7 @@ impl Assets {
         families: Vec<String>,
         faces: Vec<Face>,
         canvas: Size<f32>,
-        font_paths: Vec<PathBuf>,
+        watched: Rc<RefCell<Watched>>,
     ) -> Self {
         Self {
             root,
@@ -430,17 +427,12 @@ impl Assets {
             decoders: HashMap::new(),
             media_keys: HashSet::new(),
             failure: None,
-            watched: font_paths.into_iter().collect(),
+            watched,
             classes: HashMap::new(),
             reported: HashSet::new(),
             collected: None,
             svg_stats: SvgStats::default(),
         }
-    }
-
-    /// Project files (fonts, images, SVGs, media) read by this renderer.
-    pub fn watched_files(&self) -> Vec<PathBuf> {
-        self.watched.iter().cloned().collect()
     }
 
     /// Registers an in-memory raster image under `key` (resolved before disk lookup in `file`).
@@ -591,7 +583,7 @@ impl Assets {
             return Ok(Media::Raster(image.clone()));
         }
         let path = self.path(src)?;
-        self.watched.insert(path.clone());
+        self.watched.borrow_mut().add(&path);
         let frame = self.frame;
         let is_svg = path
             .extension()
@@ -615,7 +607,7 @@ impl Assets {
     /// A project media file's streams, probed once.
     pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
         let path = self.path(src)?;
-        self.watched.insert(path.clone());
+        self.watched.borrow_mut().add(&path);
         cached(&mut self.probes, self.frame, path.clone(), || {
             media::probe(&path).map_err(|e| format!("{e:#}"))
         })

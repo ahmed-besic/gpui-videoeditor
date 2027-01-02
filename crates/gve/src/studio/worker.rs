@@ -1,7 +1,7 @@
 //! The render thread. The scene (QuickJS) and the headless renderer can't leave the thread that
 //! made them, so one thread owns both and turns frame requests into images: the exact frames
-//! `gve frame` and `gve render` produce. It also watches the project folder and reloads on saves,
-//! and the scene's notes file, which it reads again on its own without reloading the scene.
+//! `gve frame` and `gve render` produce. It also watches the files the scene uses and reloads on
+//! saves, and the scene's notes file, which it reads again without reloading the scene.
 //! After a reload, a still frame comes with the one shown before it and what changed since.
 //!
 //! It does one thing at a time, the most useful first, and looks for requests and saves between
@@ -10,16 +10,17 @@
 
 use std::{
     any::Any,
-    collections::BTreeMap,
+    cell::RefCell,
     fs,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
@@ -35,12 +36,11 @@ use crate::{
     notes::{self, Note},
     render::{self, Renderer},
     tree::{Element, Kind, Node},
+    watched::{Watched, stamp},
 };
 
-/// How often files the scene actually loaded are checked for saves.
-pub(super) const FAST_POLL: Duration = Duration::from_millis(10);
-/// How often the rest of the project folder is scanned for added or removed files.
-const FULL_POLL: Duration = Duration::from_secs(1);
+/// How often the files the scene uses are checked for saves.
+pub(super) const POLL: Duration = Duration::from_millis(10);
 
 /// A paused frame that takes longer than this to draw at full size shows at the preview's size
 /// first.
@@ -153,6 +153,8 @@ pub fn spawn(scene: &Path, at: f64) -> Result<RenderThread> {
                 path,
                 project,
                 scene: None,
+                modules: Rc::default(),
+                assets: Rc::default(),
                 renderers: None,
                 start: at,
                 want: None,
@@ -193,6 +195,10 @@ struct Worker {
     project: PathBuf,
     /// None until the scene loads, and after a failed reload.
     scene: Option<Scene>,
+    /// The modules and text it imports, as last loaded, also when that failed.
+    modules: Rc<RefCell<Watched>>,
+    /// The fonts, images and media the renderers use, also after they failed.
+    assets: Rc<RefCell<Watched>>,
     /// Kept across reloads while the video size stays the same, so a save repaints quickly.
     /// None until the first load and after a panic: the next request starts over.
     renderers: Option<Renderers>,
@@ -243,24 +249,11 @@ impl Worker {
         let mut notes_seen = stamp(&notes);
         let mut notes_read = notes_seen;
         self.send_notes();
-        // The notes file is read on its own: a note never reloads the scene.
-        let snapshot = |project: &Path| {
-            let mut files = snapshot(project);
-            files.remove(&notes);
-            files
-        };
-        let mut files = snapshot(&self.project);
-        let mut watched = Watched::new();
-        watched.insert(self.path.clone(), stamp(&self.path));
-        let mut fast_checked = Instant::now();
-        let mut full_checked = Instant::now();
+        let mut checked = Instant::now();
         self.guarded(|worker| worker.reload(true));
-        self.sync_watched(&mut watched, &files);
         loop {
             let wait = match self.resting {
-                true => FAST_POLL
-                    .saturating_sub(fast_checked.elapsed())
-                    .min(FULL_POLL.saturating_sub(full_checked.elapsed())),
+                true => POLL.saturating_sub(checked.elapsed()),
                 false => Duration::ZERO,
             };
             let wanted = match inbox.recv_timeout(wait) {
@@ -273,41 +266,12 @@ impl Worker {
             // `Some(assets)`: files changed; `assets` if anything but a script did (an image, a
             // font), so the renderer's caches start over too.
             let mut reload = None;
-            let polled = fast_checked.elapsed() >= FAST_POLL;
-            if full_checked.elapsed() >= FULL_POLL {
-                full_checked = Instant::now();
-                fast_checked = full_checked;
-                let now = snapshot(&self.project);
-                if now != files {
-                    reload = Some(changed(&files, &now).any(|path| !is_module(path)));
-                    files = now;
-                    for (path, current) in watched.iter_mut() {
-                        *current = files.get(path).copied().or_else(|| stamp(path));
-                    }
-                }
-            } else if fast_checked.elapsed() >= FAST_POLL {
-                fast_checked = Instant::now();
-                let mut any_changed = false;
-                let mut asset_changed = false;
-                for (path, prev) in watched.iter_mut() {
-                    let cur = stamp(path);
-                    if cur != *prev {
-                        any_changed = true;
-                        asset_changed |= !is_module(path);
-                        *prev = cur;
-                        // Keep the full snapshot in sync so the next FULL_POLL doesn't re-reload.
-                        match cur {
-                            Some(s) => {
-                                files.insert(path.clone(), s);
-                            }
-                            None => {
-                                files.remove(path);
-                            }
-                        }
-                    }
-                }
-                if any_changed {
-                    reload = Some(asset_changed);
+            let polled = checked.elapsed() >= POLL;
+            if polled {
+                checked = Instant::now();
+                let assets = self.assets.borrow().changed();
+                if assets || self.modules.borrow().changed() {
+                    reload = Some(assets);
                 }
             }
             // Read once a change has held still for a poll: a plain write creates the file
@@ -339,36 +303,8 @@ impl Worker {
             }
             if !self.resting {
                 self.guarded(Self::step);
-                self.sync_watched(&mut watched, &files);
             }
         }
-    }
-
-    /// Updates `watched` to track the entry scene plus every module and asset currently loaded.
-    /// Keeps the previous set while a reload is broken so fixing an imported file still reloads fast.
-    fn sync_watched(&mut self, watched: &mut Watched, files: &Snapshot) {
-        let Some(scene) = &self.scene else {
-            return;
-        };
-        let mut next = Watched::new();
-        let mut add = |p: PathBuf| {
-            let p = fs::canonicalize(&p).unwrap_or(p);
-            let s = watched
-                .get(&p)
-                .copied()
-                .unwrap_or_else(|| files.get(&p).copied().or_else(|| stamp(&p)));
-            next.insert(p, s);
-        };
-        add(self.path.clone());
-        for p in scene.watched_files() {
-            add(p);
-        }
-        if let Some(Renderers { sharp, preview, .. }) = &mut self.renderers {
-            for renderer in [Some(sharp), preview.as_mut()].into_iter().flatten() {
-                renderer.watched_files().into_iter().for_each(&mut add);
-            }
-        }
-        *watched = next;
     }
 
     /// Runs `work`, reporting a panic like any other failure. The scene and renderer may be
@@ -393,15 +329,19 @@ impl Worker {
         // Renderers keep images and fonts, so they go even if the scene doesn't load now.
         if assets {
             self.renderers = None;
+            self.assets = Rc::default();
         }
-        let loaded = Scene::load(&self.path).and_then(|scene| {
+        self.modules = Rc::default();
+        // Noted here too: the loader can't note anything while the project folder is missing.
+        self.modules.borrow_mut().add(&self.path);
+        let loaded = Scene::load_watched(&self.path, self.modules.clone()).and_then(|scene| {
             let size = [scene.meta.width, scene.meta.height];
             let keep = matches!(&self.renderers, Some(r) if r.size == size);
             if !keep {
                 self.renderers = None;
                 self.renderers = Some(Renderers {
                     size,
-                    sharp: Renderer::new(scene.meta, &self.project, false)?,
+                    sharp: Renderer::new_watched(scene.meta, &self.project, self.assets.clone())?,
                     preview: None,
                 });
                 if let Some(last) = &mut self.last_still {
@@ -421,6 +361,7 @@ impl Worker {
                 });
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
+                self.modules.borrow_mut().loaded();
                 self.loads += 1;
                 self.failed = None;
                 self.resting = false;
@@ -525,7 +466,11 @@ impl Worker {
             let renderer = match &mut renderers.preview {
                 _ if scale == 1. => &mut renderers.sharp,
                 Some(preview) => preview,
-                none => none.insert(Renderer::new(scene.meta, &self.project, false)?),
+                none => none.insert(Renderer::new_watched(
+                    scene.meta,
+                    &self.project,
+                    self.assets.clone(),
+                )?),
             };
             renderer.set_scale(scale);
             drawn = Some(Arc::new(image(renderer.render_frame(tree)?)));
@@ -696,61 +641,4 @@ fn tracks(tree: &Node) -> Vec<Track> {
     let mut out = Vec::new();
     walk(tree, 0, &mut out);
     out
-}
-
-/// Modification time and size of every file in the project, by path.
-type Stamp = (Option<SystemTime>, u64);
-type Snapshot = BTreeMap<PathBuf, Stamp>;
-type Watched = BTreeMap<PathBuf, Option<Stamp>>;
-
-fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some((meta.modified().ok(), meta.len()))
-}
-
-/// Paths added, changed or removed between two snapshots.
-fn changed<'a>(before: &'a Snapshot, after: &'a Snapshot) -> impl Iterator<Item = &'a PathBuf> {
-    let added_or_changed = after
-        .iter()
-        .filter(|(path, stamp)| before.get(*path) != Some(stamp))
-        .map(|(path, _)| path);
-    let removed = before.keys().filter(|path| !after.contains_key(*path));
-    added_or_changed.chain(removed)
-}
-
-fn snapshot(project: &Path) -> Snapshot {
-    fn walk(dir: &Path, out: &mut Snapshot) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "node_modules" {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(&entry.path(), out);
-            } else {
-                out.insert(entry.path(), (meta.modified().ok(), meta.len()));
-            }
-        }
-    }
-    let mut out = Snapshot::new();
-    walk(project, &mut out);
-    out
-}
-
-/// Files the scene imports as modules (the loader's extensions); a change to anything else, an
-/// image or a font, also resets the renderer.
-fn is_module(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(
-            e,
-            "tsx" | "ts" | "jsx" | "js" | "json" | "srt" | "vtt" | "txt" | "csv" | "md"
-        )
-    })
 }

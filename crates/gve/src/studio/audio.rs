@@ -3,14 +3,15 @@
 //! transport. Without an output device Studio is silent; nothing else changes.
 
 use std::{
-    fs,
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -20,10 +21,14 @@ use crate::{
     js::Meta,
     media::{self, AudioEvent},
     render,
+    watched::stamp,
 };
 
 /// The mix's rate; it's interleaved stereo.
 const MIX_RATE: f64 = 48_000.0;
+
+/// How often the mix's source files are checked for changes.
+const POLL: Duration = Duration::from_secs(1);
 
 /// What the device callback plays.
 #[derive(Default)]
@@ -150,30 +155,47 @@ fn sample_at(mix: &[f32], position: f64) -> [f32; 2] {
 }
 
 /// Runs on its own thread with its own copy of the scene: walking every frame's audio nodes
-/// would otherwise hold up rendering.
+/// would otherwise hold up rendering. It also mixes again when a source file changes: the render
+/// thread only knows those in the frames it drew.
 fn mixer(scene: &Path, requests: &Receiver<()>, deck: &Mutex<Deck>) {
+    let mut walked = Err(String::new());
     let mut mixed = None;
-    while requests.recv().is_ok() {
-        // Saves that arrived meanwhile need only one mix.
-        while requests.try_recv().is_ok() {}
-        let result = render::audio_events(scene).and_then(|(meta, events)| {
-            let key = fingerprint(meta, &events);
-            if mixed != Some(key) {
-                let (mix, _) = media::mix_samples(&events, meta.fps, meta.duration)?;
-                lock(deck).mix = Arc::new(mix);
-                mixed = Some(key);
+    loop {
+        match requests.recv_timeout(POLL) {
+            Ok(()) => {
+                // Saves that arrived meanwhile need only one mix.
+                while requests.try_recv().is_ok() {}
+                let walk = render::audio_events(scene).map_err(|e| format!("{e:#}"));
+                // The scene's own error, once however often it reloads; the previous mix stays.
+                if let Err(error) = &walk
+                    && walked.as_ref().err() != Some(error)
+                {
+                    eprintln!("studio: {error}");
+                }
+                walked = walk;
             }
-            Ok(())
-        });
-        if let Err(e) = result {
-            eprintln!("studio: audio mix failed ({e:#}); keeping the previous mix");
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let Ok((meta, events)) = &walked else {
+            continue;
+        };
+        let key = fingerprint(*meta, events);
+        if mixed == Some(key) {
+            continue;
+        }
+        mixed = Some(key);
+        match media::mix_samples(events, meta.fps, meta.duration) {
+            Ok((mix, _)) => lock(deck).mix = Arc::new(mix),
+            Err(e) => eprintln!("studio: audio mix failed ({e:#}); keeping the previous mix"),
         }
     }
 }
 
-/// Identifies a mix: the events, the timeline, and the source files' modification times.
+/// Identifies a mix: the events, the timeline, and the source files' stamps.
 fn fingerprint(meta: Meta, events: &[AudioEvent]) -> u64 {
     let mut hasher = DefaultHasher::new();
+    let mut sources = HashSet::new();
     (meta.fps.to_bits(), meta.duration.to_bits()).hash(&mut hasher);
     for event in events {
         let AudioEvent {
@@ -193,10 +215,64 @@ fn fingerprint(meta: Meta, events: &[AudioEvent]) -> u64 {
             volume.to_bits(),
         )
             .hash(&mut hasher);
-        fs::metadata(src)
-            .and_then(|m| m.modified())
-            .ok()
-            .hash(&mut hasher);
+        if sources.insert(src) {
+            stamp(src).hash(&mut hasher);
+        }
     }
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{process::Command, time::Instant};
+
+    use super::*;
+
+    #[test]
+    fn should_mix_again_when_only_a_sound_changes() {
+        // Given a mixed scene with a sound
+        let dir = std::env::temp_dir().join(format!("gve-studio-remix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scene = dir.join("scene.tsx");
+        let src = r#"export const meta = { width: 64, height: 64, fps: 10, duration: 1 }
+export default () => <audio src="beep.wav" />"#;
+        std::fs::write(&scene, src).unwrap();
+        let beep = |level: &str| {
+            let source = format!("aevalsrc={level}|{level}:d=1:s=48000");
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source])
+                .arg(dir.join("beep.wav"))
+                .status();
+            assert!(made.unwrap().success());
+        };
+        let deck = Arc::new(Mutex::new(Deck::default()));
+        let wait_for = |level: f32| {
+            let start = Instant::now();
+            loop {
+                let sample = lock(&deck).mix.get(48_000).copied();
+                if sample.is_some_and(|s| (s - level).abs() < 0.01) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "{sample:?} isn't {level}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        beep("0.1");
+        let (remix, requests) = mpsc::channel();
+        let (path, mixed) = (scene.clone(), deck.clone());
+        let thread = thread::spawn(move || mixer(&path, &requests, &mixed));
+        remix.send(()).unwrap();
+        wait_for(0.1);
+
+        // When the sound is replaced and the scene doesn't load again
+        beep("0.3");
+
+        // Then the mix has the new one
+        wait_for(0.3);
+
+        drop(remix);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

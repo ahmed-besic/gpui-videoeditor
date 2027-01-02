@@ -4,7 +4,7 @@
 //! Once a frame has audio nodes, the mix is made and encoded alongside; it's muxed in at the end.
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     fs::{self, File},
     io::{self, BufWriter, Write},
     ops::Range,
@@ -34,6 +34,7 @@ use crate::{
     js::{Meta, Scene},
     media::{self, AudioEvent, Format, Loudness, MediaInfo},
     tree::{Element, Kind, Node},
+    watched::Watched,
 };
 
 /// Recycled frame buffers shared between the render thread and async writer thread.
@@ -571,18 +572,29 @@ impl Renderer {
     /// A renderer for `meta`-sized frames of the scene in the `project` folder. A `transparent`
     /// one starts frames from transparent instead of black, and reads them back premultiplied.
     pub fn new(meta: Meta, project: &Path, transparent: bool) -> Result<Self> {
-        Self::build(meta, project, transparent, true)
+        Self::build(meta, project, transparent, true, Rc::default())
+    }
+
+    /// `new`, noting in `watched` the project files it reads or misses, even if it fails.
+    pub fn new_watched(meta: Meta, project: &Path, watched: Rc<RefCell<Watched>>) -> Result<Self> {
+        Self::build(meta, project, false, true, watched)
     }
 
     /// A layout-only renderer for `gve check` and `gve inspect`: uses the same text system and
     /// asset loading, without initializing Vulkan/wgpu or compiling shaders.
     pub fn new_layout_only(meta: Meta, project: &Path) -> Result<Self> {
-        Self::build(meta, project, false, false)
+        Self::build(meta, project, false, false, Rc::default())
     }
 
-    fn build(meta: Meta, project: &Path, transparent: bool, gpu: bool) -> Result<Self> {
+    fn build(
+        meta: Meta,
+        project: &Path,
+        transparent: bool,
+        gpu: bool,
+        watched: Rc<RefCell<Watched>>,
+    ) -> Result<Self> {
         // Bundled and project fonts only, so output doesn't depend on the machine's fonts.
-        let (mut fonts, font_paths) = assets::fonts_with_paths(project)?;
+        let mut fonts = assets::fonts(project, &mut watched.borrow_mut())?;
         // The bundled Inter doesn't fill in for characters other fonts lack, so text that doesn't
         // ask for it draws as it did without it.
         let named_only: &[_] = match assets::add_inter(&mut fonts) {
@@ -629,7 +641,7 @@ impl Renderer {
                 families,
                 faces,
                 canvas,
-                font_paths,
+                watched,
             ))
         });
         let window_size = canvas.map(px);
@@ -727,11 +739,6 @@ impl Renderer {
     /// A project media file's streams, kept for the next frame drawn.
     pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
         self.cx.update(|cx| cx.global_mut::<Assets>().probe(src))
-    }
-
-    /// Project files (fonts, images, SVGs, media) this renderer has read.
-    pub fn watched_files(&mut self) -> Vec<PathBuf> {
-        self.cx.update(|cx| cx.global::<Assets>().watched_files())
     }
 
     /// Lays `tree` out, recording every element's and text block's box. It's painted only if it

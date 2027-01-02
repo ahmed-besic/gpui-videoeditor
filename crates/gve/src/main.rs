@@ -13,6 +13,7 @@ mod style;
 mod svg_gpu;
 mod tree;
 mod update;
+mod watched;
 
 use std::{
     io::{self, Write as _},
