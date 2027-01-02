@@ -650,6 +650,81 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
 }
 
 #[test]
+fn check_names_every_text_over_another_in_one_overlap() {
+    let cover = |show: &str, text: &str| {
+        format!(r#"{{{show} && <p class="absolute left-10 top-10">{text}</p>}}"#)
+    };
+    // (what, what lies over the base line, how each cover is named, in order)
+    let cases = [
+        (
+            "covers that take turns in the same place",
+            cover("t >= 1 && t < 2", "First cover") + &cover("t >= 3", "Second cover"),
+            vec![("text overlaps", "First cover"), ("at 3.00s text overlaps", "Second cover")],
+        ),
+        (
+            "a list that grows before the cover",
+            "{Array.from({ length: Math.floor(t / 0.4) }, () => <div />)}".to_owned()
+                + &cover("true", "Cover"),
+            vec![("text overlaps", "Cover")],
+        ),
+        (
+            "a counter with an element before it that leaves",
+            "{t < 2 && <div />}".to_owned() + &cover("true", "{1000 + Math.floor(t) * 100}"),
+            vec![("text overlaps", "1000")],
+        ),
+        (
+            "words that arrive one by one",
+            r#"<div class="absolute left-10 top-10 flex">
+                 {["Every", "word", "covers"].map((w, i) => t >= i && <div>{w}</div>)}
+               </div>"#
+                .to_owned(),
+            vec![("text overlaps", "Every")],
+        ),
+    ];
+    for (name, covers, expect) in cases {
+        let dir = TempDir::new(&name.replace(' ', "-"));
+        let (report, _) = check(&dir.scene(&format!(
+            r#"export const meta = {{ width: 640, height: 360, fps: 30, duration: 4 }}
+               export default ({{ t }}: {{ t: number }}) => (
+                 <div class="size-full bg-black text-white text-5xl">
+                   <p class="absolute left-10 top-10">Base line</p>
+                   {covers}
+                 </div>
+               )"#
+        )));
+        let items = report["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{name}: {report:#}");
+        assert_eq!(items[0]["kind"], "overlap", "{name}: {report:#}");
+        let named: Vec<_> = items[0]["message"].as_str().unwrap().split("; ").collect();
+        assert_eq!(named.len(), expect.len(), "{name}: {named:?}");
+        for (named, (start, cover)) in named.iter().zip(expect) {
+            assert!(named.starts_with(start) && named.contains(cover), "{name}: {named}");
+        }
+    }
+}
+
+#[test]
+fn check_names_only_what_touches_a_text_when_another_takes_over_its_path() {
+    let dir = TempDir::new("taken-over");
+    let (report, _) = check(&dir.scene(
+        r#"export const meta = { width: 1280, height: 360, fps: 30, duration: 4 }
+           export default ({ t }: { t: number }) => (
+             <div class="size-full bg-black text-white text-5xl">
+               {t < 2 && <div />}
+               <p class="absolute left-10 top-10">Title</p>
+               <p class="absolute left-10 top-10">A long subtitle over it</p>
+               {t >= 3 && <p class="absolute left-[400px] top-10">Badge</p>}
+             </div>
+           )"#,
+    ));
+    let items = report["items"].as_array().unwrap();
+    let told: Vec<_> = (items.iter())
+        .map(|i| (i["text"].as_str().unwrap(), i["message"].as_str().unwrap().contains("Badge")))
+        .collect();
+    assert_eq!(told, [("Title", false), ("A long subtitle over it", true)], "{report:#}");
+}
+
+#[test]
 fn check_points_at_the_jsx_of_each_element() {
     let dir = TempDir::new("sources");
     let row = r#"import { splitWords } from "gve"
