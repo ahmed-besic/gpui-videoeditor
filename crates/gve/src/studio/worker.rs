@@ -154,6 +154,7 @@ pub fn spawn(scene: &Path, at: f64) -> Result<RenderThread> {
                 project,
                 scene: None,
                 modules: Rc::default(),
+                assets: Rc::default(),
                 renderers: None,
                 start: at,
                 want: None,
@@ -196,6 +197,8 @@ struct Worker {
     scene: Option<Scene>,
     /// The modules and text it imports, as last loaded, also when that failed.
     modules: Rc<RefCell<Watched>>,
+    /// The fonts, images and media the renderers use, also after they failed.
+    assets: Rc<RefCell<Watched>>,
     /// Kept across reloads while the video size stays the same, so a save repaints quickly.
     /// None until the first load and after a panic: the next request starts over.
     renderers: Option<Renderers>,
@@ -266,7 +269,7 @@ impl Worker {
             let polled = checked.elapsed() >= POLL;
             if polled {
                 checked = Instant::now();
-                let assets = self.assets_changed();
+                let assets = self.assets.borrow().changed();
                 if assets || self.modules.borrow().changed() {
                     reload = Some(assets);
                 }
@@ -304,13 +307,6 @@ impl Worker {
         }
     }
 
-    /// Whether an image, a font or media the renderers use changed.
-    fn assets_changed(&mut self) -> bool {
-        self.renderers.as_mut().is_some_and(|r| {
-            r.sharp.assets_changed() || r.preview.as_mut().is_some_and(Renderer::assets_changed)
-        })
-    }
-
     /// Runs `work`, reporting a panic like any other failure. The scene and renderer may be
     /// half-updated after one, so they're dropped and the next request loads afresh.
     fn guarded(&mut self, work: impl FnOnce(&mut Self)) {
@@ -333,6 +329,7 @@ impl Worker {
         // Renderers keep images and fonts, so they go even if the scene doesn't load now.
         if assets {
             self.renderers = None;
+            self.assets = Rc::default();
         }
         self.modules = Rc::default();
         // Noted here too: the loader can't note anything while the project folder is missing.
@@ -344,7 +341,7 @@ impl Worker {
                 self.renderers = None;
                 self.renderers = Some(Renderers {
                     size,
-                    sharp: Renderer::new(scene.meta, &self.project, false)?,
+                    sharp: Renderer::new_watched(scene.meta, &self.project, self.assets.clone())?,
                     preview: None,
                 });
                 if let Some(last) = &mut self.last_still {
@@ -364,6 +361,7 @@ impl Worker {
                 });
                 self.send(Event::Loaded(scene.meta));
                 self.scene = Some(scene);
+                self.modules.borrow_mut().loaded();
                 self.loads += 1;
                 self.failed = None;
                 self.resting = false;
@@ -468,7 +466,11 @@ impl Worker {
             let renderer = match &mut renderers.preview {
                 _ if scale == 1. => &mut renderers.sharp,
                 Some(preview) => preview,
-                none => none.insert(Renderer::new(scene.meta, &self.project, false)?),
+                none => none.insert(Renderer::new_watched(
+                    scene.meta,
+                    &self.project,
+                    self.assets.clone(),
+                )?),
             };
             renderer.set_scale(scale);
             drawn = Some(Arc::new(image(renderer.render_frame(tree)?)));

@@ -17,21 +17,38 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.modified().ok(), meta.len()))
 }
 
-/// The files with their stamps. A folder's stamp changes when an entry is added or removed.
 #[derive(Default)]
-pub struct Watched(HashMap<PathBuf, Option<Stamp>>);
+pub struct Watched {
+    /// With their stamps. A folder's stamp changes when an entry is added or removed.
+    files: HashMap<PathBuf, Option<Stamp>>,
+    until_loaded: Vec<PathBuf>,
+}
 
 impl Watched {
     /// Call before reading `path`: a write during the read then counts as a change. A missing
     /// file changes when it's created.
     pub fn add(&mut self, path: &Path) {
-        if !self.0.contains_key(path) {
-            self.0.insert(path.to_path_buf(), stamp(path));
+        if !self.files.contains_key(path) {
+            self.files.insert(path.to_path_buf(), stamp(path));
+        }
+    }
+
+    /// `add`, but `loaded` forgets it.
+    pub fn add_until_loaded(&mut self, path: &Path) {
+        if !self.files.contains_key(path) {
+            self.add(path);
+            self.until_loaded.push(path.to_path_buf());
+        }
+    }
+
+    pub fn loaded(&mut self) {
+        for path in self.until_loaded.drain(..) {
+            self.files.remove(&path);
         }
     }
 
     /// Whether any file isn't what it was when it was added.
     pub fn changed(&self) -> bool {
-        self.0.iter().any(|(path, seen)| stamp(path) != *seen)
+        self.files.iter().any(|(path, seen)| stamp(path) != *seen)
     }
 }

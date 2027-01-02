@@ -467,6 +467,10 @@ export default () => (
         assert!(loads(Duration::from_secs(10)), "{name}");
     }
 
+    // When a file appears that "./lib" now means instead of lib.ts, then it reloads
+    std::fs::write(file("lib.tsx"), "export const size = 30").unwrap();
+    assert!(loads(Duration::from_secs(10)), "lib.tsx");
+
     drop(studio.requests);
     assert!(studio.thread.join().is_ok());
     let _ = std::fs::remove_dir_all(scene.parent().unwrap());
@@ -490,6 +494,44 @@ fn should_load_a_broken_scene_once_the_module_it_misses_exists() {
     std::fs::create_dir(scene.with_file_name("parts")).unwrap();
     std::fs::write(scene.with_file_name("parts/title.tsx"), "export {}").unwrap();
     assert!(loads(&studio.events, Duration::from_secs(10)));
+
+    drop(studio.requests);
+    assert!(studio.thread.join().is_ok());
+    let _ = std::fs::remove_dir_all(scene.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn should_reload_for_workspace_packages_and_ones_being_installed() {
+    // Given a scene that imports a package linked from the project, and one not installed yet
+    let scene = boxes_scene("packages");
+    let file = |name: &str| scene.with_file_name(name);
+    let write = |name: &str, text: &str| {
+        std::fs::create_dir_all(file(name).parent().unwrap()).unwrap();
+        std::fs::write(file(name), text).unwrap();
+    };
+    write("packages/ours/package.json", r#"{ "main": "index.ts" }"#);
+    write("packages/ours/index.ts", "export default 1");
+    std::fs::create_dir(file("node_modules")).unwrap();
+    std::os::unix::fs::symlink("../packages/ours", file("node_modules/ours")).unwrap();
+    let src = std::fs::read_to_string(&scene).unwrap();
+    std::fs::write(&scene, format!("import 'ours'\nimport 'theirs'\n{src}")).unwrap();
+    let studio = worker::spawn(&scene, 0.).unwrap();
+    let fails = || while !matches!(studio.events.recv().unwrap(), Event::Failed(_)) {};
+    fails();
+
+    // When it's installed file by file, then it loads once the last one is there
+    std::fs::create_dir(file("node_modules/theirs")).unwrap();
+    write("node_modules/theirs/package.json", r#"{ "main": "index.js" }"#);
+    fails();
+    write("node_modules/theirs/index.js", "export default");
+    fails();
+    write("node_modules/theirs/index.js", "export default 2");
+    assert!(loads(&studio.events, Duration::from_secs(10)), "installed");
+
+    // When the linked package's code is saved, then it reloads
+    write("packages/ours/index.ts", "export default 10");
+    assert!(loads(&studio.events, Duration::from_secs(10)), "workspace");
 
     drop(studio.requests);
     assert!(studio.thread.join().is_ok());

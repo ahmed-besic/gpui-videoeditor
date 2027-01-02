@@ -568,8 +568,7 @@ struct ModuleSet {
     sources: bool,
     /// The files modules were loaded from, for mapping errors back to their sources.
     loaded: RefCell<HashMap<String, Arc<File>>>,
-    /// Project files (outside `node_modules`) this scene imports, and those that would do for
-    /// an import it can't find.
+    /// Files this scene imports, and those that would do for an import instead.
     watched: Rc<RefCell<Watched>>,
     /// The first resolve/load failure, reported as is (QuickJS only sees a generic error).
     error: RefCell<Option<String>>,
@@ -645,18 +644,26 @@ impl Modules {
         Ok(root.join(relative).to_string_lossy().into_owned())
     }
 
-    /// `probe`, noting the project file it finds, or every one it looked for.
+    /// `probe`, noting the file it finds and every one that would have come first. An installed
+    /// package can have hundreds of files, so those are noted only until the scene loads: one may
+    /// be half-written. A workspace package is a link to files outside `node_modules`.
     fn find(&self, file: &Path) -> Option<PathBuf> {
         let found = probe(file);
-        if !file.components().any(|c| c.as_os_str() == "node_modules") {
-            let mut watched = self.0.watched.borrow_mut();
-            match &found {
-                Some(found) => watched.add(found),
-                None => as_file(file)
-                    .chain(as_index(file))
-                    .for_each(|missing| watched.add(&missing)),
-            }
+        let real = found.as_ref().and_then(|found| fs::canonicalize(found).ok());
+        let installed = |real: &PathBuf| {
+            let inside = real.strip_prefix(&self.0.real_root).unwrap_or(real);
+            inside.components().any(|c| c.as_os_str() == "node_modules")
+        };
+        let mut watched = self.0.watched.borrow_mut();
+        if let (Some(found), true) = (&found, real.as_ref().is_some_and(installed)) {
+            watched.add_until_loaded(found);
+            return Some(found.clone());
         }
+        let first = as_file(file)
+            .chain([file.join("package.json")])
+            .chain(as_index(file))
+            .take_while(|candidate| Some(candidate) != found.as_ref());
+        first.chain(found.clone()).for_each(|file| watched.add(&file));
         found
     }
 
@@ -672,16 +679,15 @@ impl Modules {
         if name.starts_with("node:") {
             return Err(needs());
         }
-        // Installing or updating a package changes these.
-        for file in ["package.json", "node_modules"] {
-            self.0.watched.borrow_mut().add(&self.0.root.join(file));
-        }
+        // Each package.json looked for: installing or updating a package changes it.
+        let note = |dir: &PathBuf| self.0.watched.borrow_mut().add(&dir.join("package.json"));
         let cant = |why: String| format!("{base}: can't import \"{name}\": {why}");
         if name.starts_with('#') {
             // The package.json `imports` of the importing file's package (or the project).
             let scope = dir
                 .ancestors()
                 .map(|dir| self.0.root.join(dir))
+                .inspect(note)
                 .find(|dir| dir.join("package.json").is_file())
                 .ok_or_else(|| cant("there's no package.json above it with \"imports\"".into()))?;
             let target = packages::import(&scope, name, kind).map_err(cant)?;
@@ -703,6 +709,7 @@ impl Modules {
             .ancestors()
             .filter(|dir| !dir.ends_with("node_modules"))
             .map(|dir| self.0.root.join(dir).join("node_modules").join(package))
+            .inspect(note)
             .find(|dir| dir.is_dir())
         else {
             return Err(if packages::is_builtin(package) {
@@ -714,7 +721,8 @@ impl Modules {
             });
         };
         let entry = packages::entry(&dir, &subpath, kind).map_err(cant)?;
-        probe(&entry).ok_or_else(|| cant(format!("{} doesn't exist", entry.display())))
+        self.find(&entry)
+            .ok_or_else(|| cant(format!("{} doesn't exist", entry.display())))
     }
 
     /// A module's file, read and prepared (cached per process).

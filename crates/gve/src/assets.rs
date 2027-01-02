@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{HashMap, HashSet, hash_map},
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -309,7 +310,7 @@ pub struct Assets {
     /// a shared media key); it must not be captured.
     failure: Option<Failure>,
     /// Project files (fonts, images, SVGs, media) this renderer has read or misses.
-    pub watched: Watched,
+    watched: Rc<RefCell<Watched>>,
     /// Parsed Tailwind class strings, reused across frames.
     classes: HashMap<String, Rc<crate::style::Parsed>>,
     /// Diagnostics already reported; each is reported once per run.
@@ -406,7 +407,7 @@ impl Assets {
         families: Vec<String>,
         faces: Vec<Face>,
         canvas: Size<f32>,
-        watched: Watched,
+        watched: Rc<RefCell<Watched>>,
     ) -> Self {
         Self {
             root,
@@ -582,7 +583,7 @@ impl Assets {
             return Ok(Media::Raster(image.clone()));
         }
         let path = self.path(src)?;
-        self.watched.add(&path);
+        self.watched.borrow_mut().add(&path);
         let frame = self.frame;
         let is_svg = path
             .extension()
@@ -606,7 +607,7 @@ impl Assets {
     /// A project media file's streams, probed once.
     pub fn probe(&mut self, src: &str) -> Result<MediaInfo, String> {
         let path = self.path(src)?;
-        self.watched.add(&path);
+        self.watched.borrow_mut().add(&path);
         cached(&mut self.probes, self.frame, path.clone(), || {
             media::probe(&path).map_err(|e| format!("{e:#}"))
         })
