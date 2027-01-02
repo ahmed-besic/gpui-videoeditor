@@ -224,7 +224,7 @@ Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan)
 
 ## Captions
 
-`<Captions words={words} look="karaoke" />`: `words` is `{ text, start, end }[]` in seconds relative to the enclosing sequence (a transcriber's word timestamps, or `cuesToWords(parseSRT(srt))`). Pages split at `maxChars` (default 32), `maxWords` and pauses over `maxGap` (default 0.6 s); `paginate` gives the pages themselves. Defaults: `text-7xl` bold white, centered at `bottom-[12%]`; override with `class` (`bottom-[20%] text-5xl gap-x-3`) and `highlightClass`. Keep `words` a module-level constant (pages are cached per array).
+`<Captions words={words} look="karaoke" />`: `words` is `{ text, start, end }[]` in seconds relative to the enclosing sequence (a transcriber's word timestamps, or `cuesToWords(parseSRT(srt))`). Pages split at `maxChars` (default 32), `maxWords` and pauses over `maxGap` (default 0.6 s). There are as few pages as those allow, broken after punctuation and into even lengths where possible. `paginate` gives the pages themselves. Defaults: `text-7xl` bold white, centered at `bottom-[12%]`; override with `class` (`bottom-[20%] text-5xl gap-x-3`) and `highlightClass`. Keep `words` a module-level constant (pages are cached per array).
 
 `cuesToWords` estimates: it shares each cue's time among its words by their number of characters, so a highlight can run ahead of or behind the voice inside a cue (never past its ends). Short cues keep it close; a transcriber's word timestamps are exact.
 
@@ -232,10 +232,13 @@ Fast motion strobes without it (a rolling `<Counter>`, a slide push, a whip pan)
 
 **Over images, video and gradients** `check` can't test the contrast. Put a scrim between the footage and `<Captions>`: `<div class="absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-black/90 via-black/60 to-transparent" />`.
 
-**Following SRT cues exactly**: pages ignore cue boundaries. Words of two cues share a page when they fit in `maxChars` and the pause between them is at most `maxGap`, and the page stays up through that pause. To show each cue from its start to its end, give it its own sequence:
+**Following SRT cues exactly**: pages ignore cue boundaries. Words of two cues share a page when they fit in `maxChars` and the pause between them is at most `maxGap`, and the page stays up through that pause. To show each cue from its start to its end, give it its own sequence. A long cue still gets several pages:
 
 ```tsx
+import { Captions, cuesToWords, parseSRT, Sequence } from "gve"
 import srt from "./subs.srt"
+
+export const meta = { width: 1080, height: 1920, fps: 30, duration: 10 }
 
 const cues = parseSRT(srt).map(({ start, end, text }) => ({
   start,
@@ -243,15 +246,15 @@ const cues = parseSRT(srt).map(({ start, end, text }) => ({
   words: cuesToWords([{ start: 0, end: end - start, text }]),
 }))
 
-function CueCaptions() {
+export default function Video() {
   return (
-    <>
+    <div class="size-full bg-slate-950">
       {cues.map(({ start, length, words }) => (
         <Sequence name="Cue" from={start} duration={length}>
-          <Captions words={words} maxChars={Infinity} />
+          <Captions words={words} maxChars={24} />
         </Sequence>
       ))}
-    </>
+    </div>
   )
 }
 ```
