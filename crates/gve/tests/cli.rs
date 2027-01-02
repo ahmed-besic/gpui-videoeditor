@@ -650,22 +650,35 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
 }
 
 #[test]
-fn check_reports_each_pair_of_overlapping_texts_once() {
+fn check_names_every_text_over_another_in_one_overlap() {
+    let cover = |show: &str, text: &str| {
+        format!(r#"{{{show} && <p class="absolute left-10 top-10">{text}</p>}}"#)
+    };
+    // (what, what lies over the base line, how each cover is named, in order)
     let cases = [
         (
             "covers that take turns in the same place",
-            r#"{t >= 1 && t < 2 && <p id="a" class="absolute left-10 top-10">First cover</p>}
-               {t >= 3 && <p id="b" class="absolute left-10 top-10">Second cover</p>}"#,
-            vec![
-                (1., "#a > text[0] \"First cover\""),
-                (3., "#b > text[0] \"Second cover\""),
-            ],
+            cover("t >= 1 && t < 2", "First cover") + &cover("t >= 3", "Second cover"),
+            vec![("text overlaps", "First cover"), ("at 3.00s text overlaps", "Second cover")],
         ),
         (
-            "a cover that moves as an element before it leaves",
-            r#"{t < 2 && <div />}
-               <p class="absolute top-10" style={{ left: t < 2 ? 40 : 90 }}>Cover</p>"#,
-            vec![(0., "div[0] > div[2] > text[0] \"Cover\"")],
+            "a list that grows before the cover",
+            "{Array.from({ length: Math.floor(t / 0.4) }, () => <div />)}".to_owned()
+                + &cover("true", "Cover"),
+            vec![("text overlaps", "Cover")],
+        ),
+        (
+            "a counter with an element before it that leaves",
+            "{t < 2 && <div />}".to_owned() + &cover("true", "{1000 + Math.floor(t) * 100}"),
+            vec![("text overlaps", "1000")],
+        ),
+        (
+            "words that arrive one by one",
+            r#"<div class="absolute left-10 top-10 flex">
+                 {["Every", "word", "covers"].map((w, i) => t >= i && <div>{w}</div>)}
+               </div>"#
+                .to_owned(),
+            vec![("text overlaps", "Every")],
         ),
     ];
     for (name, covers, expect) in cases {
@@ -680,14 +693,12 @@ fn check_reports_each_pair_of_overlapping_texts_once() {
                )"#
         )));
         let items = report["items"].as_array().unwrap();
-        assert_eq!(items.len(), expect.len(), "{name}: {report:#}");
-        for (item, (t, over)) in items.iter().zip(expect) {
-            assert_eq!(item["kind"], "overlap", "{name}: {item:#}");
-            assert_eq!(item["t"], t, "{name}: {item:#}");
-            assert!(
-                item["message"].as_str().unwrap().contains(over),
-                "{name}: {item:#}"
-            );
+        assert_eq!(items.len(), 1, "{name}: {report:#}");
+        assert_eq!(items[0]["kind"], "overlap", "{name}: {report:#}");
+        let named: Vec<_> = items[0]["message"].as_str().unwrap().split("; ").collect();
+        assert_eq!(named.len(), expect.len(), "{name}: {named:?}");
+        for (named, (start, cover)) in named.iter().zip(expect) {
+            assert!(named.starts_with(start) && named.contains(cover), "{name}: {named}");
         }
     }
 }

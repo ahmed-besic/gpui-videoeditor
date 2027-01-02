@@ -401,6 +401,7 @@ fn frame_at(meta: Meta, t: f64) -> u32 {
 
 /// One sighting of a problem. Two sightings whose `shape`s agree within `tolerance` mean it
 /// stays put.
+#[derive(Clone)]
 struct Sighting {
     t: f64,
     shape: Vec<f32>,
@@ -409,9 +410,9 @@ struct Sighting {
     settles: bool,
     /// Where it is on the canvas: one problem under two paths (siblings came and went) is one.
     place: String,
-    /// For an overlap, the other text: where it is, and its line and text, which stay when its
-    /// path shifts. Empty for other problems.
-    over: (String, String),
+    /// The JSX line of the text on top in an overlap: letters or words from one line are one
+    /// cover. Empty for other problems.
+    cover: String,
     detail: String,
     text: Option<String>,
     source: Option<String>,
@@ -459,8 +460,7 @@ struct Pass {
     meta: Meta,
     items: Items,
     trees: Vec<(u32, Node)>,
-    /// By path, problem and, for an overlap, the other text.
-    sightings: HashMap<(String, Problem, String), Vec<Sighting>>,
+    sightings: HashMap<(String, Problem), Vec<Sighting>>,
     /// Each text visibly on the canvas in some sample: its path, source and letters.
     on_canvas: HashSet<(String, Option<String>, String)>,
     missing: Vec<Missing>,
@@ -547,7 +547,7 @@ impl Pass {
 
     fn sight(&mut self, path: &str, problem: Problem, sighting: Sighting) {
         self.sightings
-            .entry((path.to_owned(), problem, sighting.over.0.clone()))
+            .entry((path.to_owned(), problem))
             .or_default()
             .push(sighting);
     }
@@ -643,7 +643,7 @@ impl Pass {
                         tolerance,
                         settles,
                         place: format!("{x},{y},{w},{h} {flag:?}"),
-                        over: Default::default(),
+                        cover: String::new(),
                         detail: format!("{} {}", b.tag, issue.detail),
                         text: text_of(i),
                         source: b.source.clone(),
@@ -717,13 +717,7 @@ impl Pass {
                 }
                 let shape = rect(both).to_vec();
                 let [x, y, w, h] = rect(both).map(|v| v.round());
-                let source = boxes[j].source.as_ref();
-                let other = format!(
-                    "{}{}",
-                    source.map_or(String::new(), |s| format!("{s} ")),
-                    boxes[j].path
-                );
-                let name = |k: usize| format!("{:?} {:?}", boxes[k].source, text_of(k));
+                let cover = boxes[j].source.as_ref().unwrap_or(&boxes[j].path).clone();
                 self.sight(
                     &boxes[i].path,
                     Problem::Overlap,
@@ -732,12 +726,17 @@ impl Pass {
                         tolerance: loose(&shape),
                         shape,
                         settles: true,
-                        place: format!("{x},{y},{w},{h} overlap {} {}", name(i), name(j)),
+                        place: format!("{x},{y},{w},{h} overlap {cover}"),
+                        cover,
                         detail: format!(
-                            "text overlaps {other}{} by {w}×{h}px",
+                            "text overlaps {}{}{} by {w}×{h}px",
+                            boxes[j]
+                                .source
+                                .as_ref()
+                                .map_or(String::new(), |s| format!("{s} ")),
+                            boxes[j].path,
                             text_of(j).map_or(String::new(), |t| format!(" \"{t}\"")),
                         ),
-                        over: (other, name(j)),
                         text: text_of(i),
                         source: boxes[i].source.clone(),
                     },
@@ -772,7 +771,7 @@ impl Pass {
                     tolerance: vec![0.15],
                     settles: true,
                     place: format!("{} contrast", b.path),
-                    over: Default::default(),
+                    cover: String::new(),
                     detail: format!(
                         "text is hard to read: contrast {ratio:.1}:1 ({} on {}); aim for at least \
                      3:1 (4.5:1 for small text)",
@@ -920,7 +919,8 @@ impl Pass {
 
     /// Layout problems that persist, slow frames, and nondeterminism.
     fn finish(&mut self, again: Again) {
-        // The first sighting, or for what must stay put, the first one another repeats.
+        // The first sighting, or for what must stay put, the first one another repeats. An
+        // overlap also tells the first of each other cover.
         let mut found: Vec<_> = self
             .sightings
             .drain()
@@ -934,25 +934,27 @@ impl Pass {
                 seen.sort_by(|a, b| a.t.total_cmp(&b.t));
                 // Staying put: the same in neighboring samples (a grid step apart; frames a
                 // few apart match while anything moves slowly).
-                let at = seen.iter().position(|s| {
+                let stays = |s: &Sighting| {
                     !s.settles
                         || seen
                             .iter()
                             .any(|o| (0.25..=0.75).contains(&(o.t - s.t)) && o.matches(s))
-                })?;
-                Some((key, seen.swap_remove(at)))
+                };
+                let mut covers = HashSet::new();
+                let mut staying = seen
+                    .iter()
+                    .filter(|s| !covers.contains(&s.cover) && stays(s) && covers.insert(&s.cover));
+                let mut first = staying.next()?.clone();
+                for s in staying {
+                    first.detail += &format!("; at {:.2}s {}", s.t, s.detail);
+                }
+                Some((key, first))
             })
             .collect();
-        found.sort_by(|((a, _, over_a), x), ((b, _, over_b), y)| {
-            x.t.total_cmp(&y.t).then((a, over_a).cmp(&(b, over_b)))
-        });
-        // One problem under two paths is one: in the same place, or the same text over this one.
-        let (mut places, mut pairs) = (HashSet::new(), HashSet::new());
-        found.retain(|((path, problem, _), seen)| {
-            let new_pair = pairs.insert((path.clone(), *problem, seen.over.1.clone()));
-            places.insert(seen.place.clone()) && new_pair
-        });
-        for ((path, problem, _), seen) in found {
+        found.sort_by(|a, b| a.1.t.total_cmp(&b.1.t).then(a.0.0.cmp(&b.0.0)));
+        let mut places = HashSet::new();
+        found.retain(|(_, seen)| places.insert(seen.place.clone()));
+        for ((path, problem), seen) in found {
             let at = At::element(&seen.source, path);
             self.items
                 .push_text(problem, Some(seen.t), at, seen.text, seen.detail);
