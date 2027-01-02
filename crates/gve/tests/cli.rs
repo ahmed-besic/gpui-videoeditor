@@ -650,6 +650,49 @@ export default ({ t }: { t: number }) => <div>{t > 1 ? items[0].name : "ok"}</di
 }
 
 #[test]
+fn check_reports_each_pair_of_overlapping_texts_once() {
+    let cases = [
+        (
+            "covers that take turns in the same place",
+            r#"{t >= 1 && t < 2 && <p id="a" class="absolute left-10 top-10">First cover</p>}
+               {t >= 3 && <p id="b" class="absolute left-10 top-10">Second cover</p>}"#,
+            vec![
+                (1., "#a > text[0] \"First cover\""),
+                (3., "#b > text[0] \"Second cover\""),
+            ],
+        ),
+        (
+            "a cover that moves as an element before it leaves",
+            r#"{t < 2 && <div />}
+               <p class="absolute top-10" style={{ left: t < 2 ? 40 : 90 }}>Cover</p>"#,
+            vec![(0., "div[0] > div[2] > text[0] \"Cover\"")],
+        ),
+    ];
+    for (name, covers, expect) in cases {
+        let dir = TempDir::new(&name.replace(' ', "-"));
+        let (report, _) = check(&dir.scene(&format!(
+            r#"export const meta = {{ width: 640, height: 360, fps: 30, duration: 4 }}
+               export default ({{ t }}: {{ t: number }}) => (
+                 <div class="size-full bg-black text-white text-5xl">
+                   <p class="absolute left-10 top-10">Base line</p>
+                   {covers}
+                 </div>
+               )"#
+        )));
+        let items = report["items"].as_array().unwrap();
+        assert_eq!(items.len(), expect.len(), "{name}: {report:#}");
+        for (item, (t, over)) in items.iter().zip(expect) {
+            assert_eq!(item["kind"], "overlap", "{name}: {item:#}");
+            assert_eq!(item["t"], t, "{name}: {item:#}");
+            assert!(
+                item["message"].as_str().unwrap().contains(over),
+                "{name}: {item:#}"
+            );
+        }
+    }
+}
+
+#[test]
 fn check_points_at_the_jsx_of_each_element() {
     let dir = TempDir::new("sources");
     let row = r#"import { splitWords } from "gve"
